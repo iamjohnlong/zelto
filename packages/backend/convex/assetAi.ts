@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { type ActionCtx, action, internalQuery } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { aiModel, meteredModel } from "./lib/ai";
+import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { MAX_TAGS, normalizeTag } from "./lib/assetLibrary";
 import { type AssetFileRef, assetFileRefV, fileRefOf, readFile } from "./lib/assetStorage";
 import { brandInstructionsFor } from "./lib/brandKit";
@@ -115,9 +115,9 @@ export const suggestTags = action({
     const found: ImageTarget | null = await ctx.runQuery(internal.assetAi.imageFor, { assetId });
     const { target, image } = await imageBytes(ctx, found);
     const use = { projectId: target.projectId, environmentId: target.environmentId };
-    const { output } = await meteredModel(ctx, { ...use, feature: "assetTags" }, () =>
+    const { output } = await meteredModel(ctx, { ...use, feature: "assetTags" }, async () =>
       generateText({
-        model: aiModel("assist"),
+        model: aiModel(await modelFor(ctx, use.projectId, "assist")),
         output: TAGS_OUTPUT,
         messages: [
           {
@@ -170,9 +170,9 @@ export const suggestFocalPoint = action({
     const found: ImageTarget | null = await ctx.runQuery(internal.assetAi.imageFor, { assetId });
     const { target, image } = await imageBytes(ctx, found);
     const use = { projectId: target.projectId, environmentId: target.environmentId };
-    const { output } = await meteredModel(ctx, { ...use, feature: "focalPoint" }, () =>
+    const { output } = await meteredModel(ctx, { ...use, feature: "focalPoint" }, async () =>
       generateText({
-        model: aiModel("assist"),
+        model: aiModel(await modelFor(ctx, use.projectId, "assist")),
         output: POINT_OUTPUT,
         messages: [
           {

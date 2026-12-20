@@ -129,6 +129,8 @@ export const AUDIT_ACTIONS = [
   "entry.move",
   // AI budgets (convex/aiUsage.ts)
   "aiBudget.update",
+  // AI models (convex/aiModels.ts)
+  "aiModels.update",
   // Content agents (convex/contentAgents.ts, agentRuns.ts, agentSuggestions.ts)
   "agent.configure",
   "agent.run",

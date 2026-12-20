@@ -67,4 +67,4 @@ Approving goes through the same write path as editing: the draft is validated, a
 
 ## Costs
 
-AI agents call the deployment's model (`ZELTO_AI_FAST_MODEL`, Claude Haiku by default) with structured output: one call per entry (the translator: per entry and target locale). Each call is metered against the project's AI budgets as `agent:<agent>` for the person who started the run, and shows in **Settings → Usage**. A run's page shows its tokens in and out and the number of calls. The link checker and content health (without readability) make no AI calls.
+AI agents call the project's quick-tasks model (Settings → AI, see [AI.md](./AI.md#models); Claude Haiku by default) with structured output: one call per entry (the translator: per entry and target locale). Each call is metered against the project's AI budgets as `agent:<agent>` for the person who started the run, and shows in **Settings → Usage**. A run's page shows its tokens in and out and the number of calls. The link checker and content health (without readability) make no AI calls.

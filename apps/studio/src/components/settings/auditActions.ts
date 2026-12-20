@@ -707,6 +707,12 @@ export const ACTIONS: Record<string, { label: string; describe: (details: Detail
     },
     describe: () => t("auditSection.changedTheAiBudgets"),
   },
+  "aiModels.update": {
+    get label() {
+      return t("auditSection.aiModelsChanged");
+    },
+    describe: () => t("auditSection.changedTheAiModels"),
+  },
   "alias.create": {
     get label() {
       return t("auditSection.aliasCreated");

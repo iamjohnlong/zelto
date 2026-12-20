@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalQuery } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { aiModel, meteredModel } from "./lib/ai";
+import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { type AssetFileRef, assetFileRefV, fileRefOf, readFile } from "./lib/assetStorage";
 import { brandInstructionsFor } from "./lib/brandKit";
 import { fail } from "./lib/errors";
@@ -157,9 +157,9 @@ export const suggest = action({
       .map(([name, text]) => `${name}: ${text.slice(0, 2000)}`)
       .join("\n");
     const use = { projectId: target.projectId, environmentId: args.environmentId };
-    const { output } = await meteredModel(ctx, { ...use, feature: "assist" }, () =>
+    const { output } = await meteredModel(ctx, { ...use, feature: "assist" }, async () =>
       generateText({
-        model: aiModel("assist"),
+        model: aiModel(await modelFor(ctx, use.projectId, "assist")),
         output: VALUE_OUTPUT,
         instructions: [
           `You write content for the "${field.displayName}" field of a ${target.model} in a CMS.`,
@@ -256,9 +256,9 @@ export const altText = action({
     const image = await readFile(ctx, asset.file);
     if (!image) fail("NOT_FOUND", "The file is gone");
     const use = { projectId: asset.projectId, environmentId: asset.environmentId };
-    const { output } = await meteredModel(ctx, { ...use, feature: "altText" }, () =>
+    const { output } = await meteredModel(ctx, { ...use, feature: "altText" }, async () =>
       generateText({
-        model: aiModel("assist"),
+        model: aiModel(await modelFor(ctx, use.projectId, "assist")),
         output: VALUE_OUTPUT,
         messages: [
           {

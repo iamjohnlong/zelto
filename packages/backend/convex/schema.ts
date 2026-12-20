@@ -15,6 +15,7 @@ import {
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { agentTables } from "./lib/agentsSchema";
+import { aiModelTables } from "./lib/aiModelsSchema";
 import { apiExtrasTables } from "./lib/apiExtrasSchema";
 import { appTables } from "./lib/appsSchema";
 import { assetStorageTables } from "./lib/assetStorageSchema";
@@ -103,6 +104,8 @@ export default defineSchema({
   ...emailTables,
   /** Direct uploads, storage migrations and photo privacy (lib/assetStorageSchema.ts, AST-01/02). */
   ...assetStorageTables,
+  /** The language models people pick from, and each project's choices (convex/aiModels.ts). */
+  ...aiModelTables,
 
   /** Convex Auth stores credentials in its components; this row is the app's user. */
   users: defineTable({
@@ -571,6 +574,11 @@ export default defineSchema({
     pageTools: v.array(
       v.object({ name: v.string(), description: v.string(), inputSchema: v.any() }),
     ),
+    /**
+     * The conversation's model ref (lib/aiProviders.ts), chosen when it starts; later only
+     * another model of the same provider. Absent on conversations from before models were picked.
+     */
+    model: v.optional(v.string()),
     /** The page the member had open when they last sent a message (convex/copilot.ts). */
     page: v.optional(
       v.object({

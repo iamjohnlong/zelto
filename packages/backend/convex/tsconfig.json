@@ -6,6 +6,6 @@
     "types": ["vite/client", "node"],
     "paths": { "@convex-dev/rag/test": ["../test/ragTest.d.ts"] }
   },
-  "include": ["./**/*", "../test/**/*"],
+  "include": ["./**/*", "../test/**/*", "../evals/**/*"],
   "exclude": ["./_generated"]
 }

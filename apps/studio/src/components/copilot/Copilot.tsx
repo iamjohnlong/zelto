@@ -10,6 +10,15 @@ import {
   AlertDialogTitle,
   createConfirm,
 } from "@ui-sdk/solid/alert-dialog";
+import {
+  Menu,
+  MenuContent,
+  MenuGroupLabel,
+  MenuItemIndicator,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuTrigger,
+} from "@ui-sdk/solid/menu";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexMutation } from "@zelto/convex-solid";
 import { resolvePreviewUrl } from "@zelto/core";
@@ -423,7 +432,15 @@ function useSession() {
       const entry = openEntry();
       const path = location().pathname;
       const page = entry ? { path, model: entry.model, entryId: entry.entryId } : { path };
-      await send({ environmentId: environmentId(), prompt, pageTools: PAGE_TOOLS, page });
+      // The model picked in the composer's menu; none keeps the conversation's.
+      const model = store.model() ?? undefined;
+      await send({
+        environmentId: environmentId(),
+        prompt,
+        pageTools: PAGE_TOOLS,
+        page,
+        ...(model ? { model } : {}),
+      });
       if (prompt === store.text().trim()) store.setText("");
       store.setLimited(null);
     } catch (error) {
@@ -591,9 +608,12 @@ function SessionComposer(props: {
         disabled={props.session.busy()}
         placeholder={props.placeholder}
         above={
-          <Show when={props.session.openModel()}>
-            {(model) => <ContextChip icon="fileText" label={model().displayName} />}
-          </Show>
+          <>
+            <ModelMenu session={props.session} />
+            <Show when={props.session.openModel()}>
+              {(model) => <ContextChip icon="fileText" label={model().displayName} />}
+            </Show>
+          </>
         }
       />
       <Show when={props.footnote}>
@@ -611,6 +631,98 @@ function SessionComposer(props: {
         </p>
       </Show>
     </>
+  );
+}
+
+const providerOf = (ref: string) =>
+  ref.includes(":") ? ref.slice(0, ref.indexOf(":")) : "anthropic";
+
+/**
+ * The conversation's model (convex/aiModels.ts): pick one before the first message. Once the
+ * conversation has started, only models of its provider are offered; another provider needs a
+ * new chat, since it can't read this one's turns.
+ */
+function ModelMenu(props: { session: Session }) {
+  const workspace = useWorkspace();
+  const options = useQuery(() =>
+    convexQuery(api.aiModels.options, { projectId: workspace().project._id }),
+  );
+  const data = () => (options.isSuccess ? options.data : null);
+  const conversation = () => props.session.state.data;
+  const current = () =>
+    props.session.store.model() ?? conversation()?.model ?? data()?.defaults.copilot ?? null;
+  const lockedTo = () => {
+    const started = conversation();
+    if (!started || started.messages.length === 0) return null;
+    const ref = started.model ?? data()?.defaults.copilot;
+    return ref ? providerOf(ref) : null;
+  };
+  const choices = () => {
+    const known = data();
+    if (!known) return [];
+    return known.models.filter((model) => !known.pickable || known.pickable.includes(model.ref));
+  };
+  const providers = () => [...new Set(choices().map((model) => model.provider))];
+  const labelOf = (model: { family: string; version: string }) =>
+    model.version ? `${model.family} ${model.version}` : model.family;
+  const shown = () => {
+    const ref = current();
+    const model = choices().find((choice) => choice.ref === ref);
+    return model ? labelOf(model) : ref ? ref.slice(ref.indexOf(":") + 1) : "";
+  };
+  return (
+    <Show when={data() && choices().length > 0}>
+      <Menu>
+        <MenuTrigger
+          class="inline-flex max-w-full items-center gap-1 rounded-md border border-line bg-canvas px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:text-ink"
+          aria-label={t("copilotModels.modelShown", { model: shown() })}
+        >
+          <Icon name="box" class="size-3 shrink-0" />
+          <span class="truncate">{shown()}</span>
+          <Icon name="chevronDown" class="size-3 shrink-0" />
+        </MenuTrigger>
+        <MenuContent class="max-h-80 min-w-60 overflow-y-auto">
+          <Show when={lockedTo()}>
+            {(provider) => (
+              <p class="max-w-64 px-2 py-1.5 text-[11px] text-muted">
+                {t("copilotModels.startANewChatForOther", {
+                  provider:
+                    choices().find((model) => model.provider === provider())?.providerName ??
+                    provider(),
+                })}
+              </p>
+            )}
+          </Show>
+          <For each={providers()}>
+            {(provider) => (
+              <MenuRadioGroup
+                value={
+                  current() !== null && providerOf(current() ?? "") === provider
+                    ? (current() ?? undefined)
+                    : undefined
+                }
+                onValueChange={(ref) => props.session.store.setModel(String(ref))}
+              >
+                <MenuGroupLabel>
+                  {choices().find((model) => model.provider === provider)?.providerName}
+                </MenuGroupLabel>
+                <For each={choices().filter((model) => model.provider === provider)}>
+                  {(model) => (
+                    <MenuRadioItem
+                      value={model.ref}
+                      disabled={lockedTo() !== null && lockedTo() !== provider}
+                    >
+                      <MenuItemIndicator />
+                      {labelOf(model)}
+                    </MenuRadioItem>
+                  )}
+                </For>
+              </MenuRadioGroup>
+            )}
+          </For>
+        </MenuContent>
+      </Menu>
+    </Show>
   );
 }
 
@@ -879,7 +991,8 @@ function CommandSurface() {
         </Show>
       </div>
       <div class="flex items-center gap-2 border-t border-line px-3 py-2">
-        <span class="flex-1 text-[11px] text-muted">
+        <span class="flex flex-1 items-center gap-2 text-[11px] text-muted">
+          <ModelMenu session={session} />
           {t("copilotCommand.enterToSendEscToClose")}
         </span>
         <Show when={session.state.data}>

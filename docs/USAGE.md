@@ -35,7 +35,7 @@ Requests per person per minute use a token bucket: up to a minute's worth at onc
 
 When a month's usage reaches 80% of the monthly budget, the project's owners get an in-app notification, once per month (again if the budget changes).
 
-**Settings → AI** also shows whether the provider key is set (never the key), the models in use (`ZELTO_AI_MODEL`, `ZELTO_AI_FAST_MODEL`, see [AI.md](./AI.md)), and whether embeddings are configured.
+**Settings → AI** also shows which providers are set up (never their keys), the project's models (see [AI.md](./AI.md#models)), and whether embeddings are configured.
 
 ## The usage dashboard
 

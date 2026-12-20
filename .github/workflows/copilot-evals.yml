@@ -1,0 +1,50 @@
+# The Copilot's quality tests (packages/backend/evals, docs/AI.md) against real models, every
+# night and on demand. Each model's score lands in the run's summary; a model below
+# ZELTO_EVAL_MIN_SCORE fails the run. Needs the providers' keys as repository secrets
+# (ANTHROPIC_API_KEY, OPENAI_API_KEY); without any, the run is skipped.
+name: Copilot quality (nightly)
+
+on:
+  schedule:
+    - cron: "41 9 * * *"
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Model refs, comma-separated (anthropic:claude-sonnet-5-5,openai:gpt-5)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      # The input, else the repository variable, else the eval's default (Claude Sonnet).
+      ZELTO_EVAL_MODELS: ${{ inputs.models || vars.ZELTO_EVAL_MODELS }}
+    steps:
+      - name: Skip without a provider key
+        id: keys
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ]; then
+            echo "No ANTHROPIC_API_KEY or OPENAI_API_KEY secret: skipping." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.keys.outputs.run == 'true'
+        uses: actions/checkout@v4
+      - if: steps.keys.outputs.run == 'true'
+        uses: pnpm/action-setup@v4 # the version in package.json's packageManager
+      - if: steps.keys.outputs.run == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.keys.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.keys.outputs.run == 'true'
+        run: pnpm --filter @zelto/backend eval

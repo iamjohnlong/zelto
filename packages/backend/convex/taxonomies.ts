@@ -19,7 +19,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { aiModel, meteredModel } from "./lib/ai";
+import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { audit } from "./lib/audit";
 import { brandInstructionsFor } from "./lib/brandKit";
 import { NEUTRAL_LOCALE } from "./lib/entryStore";
@@ -559,9 +559,9 @@ export const suggestTags = action({
     if (!context) fail("VALIDATION_FAILED", "Write some text in the entry first");
     const limit = target.field.list ? 5 : 3;
     const use = { projectId: target.projectId, environmentId: args.environmentId };
-    const { output } = await meteredModel(ctx, { ...use, feature: "suggestTags" }, () =>
+    const { output } = await meteredModel(ctx, { ...use, feature: "suggestTags" }, async () =>
       generateText({
-        model: aiModel("assist"),
+        model: aiModel(await modelFor(ctx, use.projectId, "assist")),
         output: TAGS_OUTPUT,
         instructions: [
           `You tag ${target.model} entries in a CMS with terms of the "${target.taxonomy}" taxonomy, for the "${target.field.displayName}" field.`,

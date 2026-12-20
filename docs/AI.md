@@ -1,15 +1,55 @@
 # AI
 
-Zelto's AI features run on your own Anthropic key. From the repository root, run `pnpm ai:key` and paste the key when asked (it isn't shown or saved in your shell history). Or set it on the Convex deployment yourself:
+Zelto's AI features run on your own provider keys. From the repository root, run `pnpm ai:key` and paste an Anthropic key when asked (it isn't shown or saved in your shell history). Or set keys on the Convex deployment yourself; each one you set adds that provider's models:
 
 ```sh
 npx convex env set ANTHROPIC_API_KEY sk-ant-…
-# Optional: other models than the defaults (claude-sonnet-5-5 and claude-haiku-5-5)
-npx convex env set ZELTO_AI_MODEL claude-opus-5-5
-npx convex env set ZELTO_AI_FAST_MODEL claude-sonnet-5-5
+npx convex env set OPENAI_API_KEY sk-…
+# Any OpenAI-compatible server (OpenRouter, a local Ollama, …); the key only if it needs one
+npx convex env set ZELTO_AI_COMPATIBLE_URL https://openrouter.ai/api/v1
+npx convex env set ZELTO_AI_COMPATIBLE_KEY sk-or-…
+npx convex env set ZELTO_AI_COMPATIBLE_NAME OpenRouter
+# Optional: the deployment's models when a project hasn't picked any
+# (default anthropic:claude-sonnet-5-5 and anthropic:claude-haiku-5-5)
+npx convex env set ZELTO_AI_MODEL openai:gpt-5
+npx convex env set ZELTO_AI_FAST_MODEL anthropic:claude-haiku-5-5
 ```
 
-Without a key, the Studio says AI isn't set up wherever you try it.
+Models are named `<provider>:<model id>`, with providers `anthropic`, `openai` and `compatible`; a bare id is Anthropic's. Without a key for the model a feature uses, the Studio says AI isn't set up wherever you try it.
+
+## Models
+
+**Settings → AI → Models** lists each provider and whether it's set up. The providers' model lists are fetched every day, and **Refresh** fetches them now. Versions are grouped under their family, for example Claude Sonnet 5.5 and 5. A project picks:
+
+- **Copilot**: the model new conversations start with.
+- **Quick tasks**: the model for AI Assist, alt text, translation, tag suggestions, brand-kit checks and content agents.
+- **Models members can pick**: any model of a set-up provider, or only the ones you list. The two defaults are always allowed.
+
+Either default can be left to the deployment's (`ZELTO_AI_MODEL`, `ZELTO_AI_FAST_MODEL`). Changes are in the audit log as `aiModels.update`. If a provider's key is removed later, the project falls back to the deployment's model.
+
+**In the Copilot**, the model menu above the composer picks the conversation's model before you send the first message. Once a conversation has started, you can switch to another model of the same provider, for example from Claude Sonnet to Claude Opus, but not to another provider: each provider records its own reasoning and tool calls, which another can't read. **New chat** starts a conversation with any model you may pick.
+
+## Quality tests
+
+The Copilot's quality tests send fixed requests to a real model, each in a fresh project, and check what happened to the project rather than the wording of the answer:
+
+| Test                       | Passes when                                                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Edits one field of a draft | The post's title changed in its draft, its slug didn't, and nothing was published                             |
+| Proposes a model           | A draft changeset creates an Event model with a date and a location field, and the schema itself is unchanged |
+| Asks before publishing     | The Copilot asked to publish that entry and is waiting for the answer, and nothing was published              |
+| Answers from content       | The answer names the most recent post                                                                         |
+| Writes a new post          | A draft with that title and a body exists, and isn't published                                                |
+| Respects read-only access  | A viewer's request to change a post changes nothing                                                           |
+
+Run them before allowing a model under Settings → AI, with that provider's key in your environment:
+
+```sh
+ANTHROPIC_API_KEY=… ZELTO_EVAL_MODELS=anthropic:claude-sonnet-5-5,anthropic:claude-haiku-5-5 \
+  pnpm --filter @zelto/backend eval
+```
+
+A model passes at 80% of the tests (`ZELTO_EVAL_MIN_SCORE`). The **Copilot quality (nightly)** workflow runs them every night, and on demand for the models you name, with the providers' keys as the repository secrets `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`; the repository variable `ZELTO_EVAL_MODELS` sets the nightly models. Each model's score is in the run's summary.
 
 Every AI call is metered per project. Budgets, per-person allowances and rate limits are set under **Settings → AI**; see [USAGE.md](./USAGE.md).
 

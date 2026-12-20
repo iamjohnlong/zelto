@@ -5,6 +5,8 @@ const crons = cronJobs();
 
 crons.interval("purge expired preview tokens", { hours: 1 }, internal.previews.purgeExpired, {});
 crons.interval("purge stale presence", { minutes: 5 }, internal.presence.purgeStale, {});
+// AI models (convex/aiModels.ts): each configured provider's model list, for the pickers.
+crons.interval("fetch AI model lists", { hours: 24 }, internal.aiModels.fetchCatalogs, {});
 // Co-editing (convex/coEditing.ts): quiet carets, and documents of entries that are gone.
 crons.interval("purge co-editing leftovers", { hours: 1 }, internal.coEditing.purge, {});
 crons.interval("purge expired invitations", { hours: 24 }, internal.invitations.purgeExpired, {});

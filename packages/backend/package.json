@@ -10,7 +10,8 @@
     "test": "vitest run",
     "seed:demo": "node --env-file-if-exists=.env.local scripts/seed-demo.ts",
     "ai:key": "node scripts/set-ai-key.mjs",
-    "docs:bundle": "node scripts/bundle-docs.mjs"
+    "docs:bundle": "node scripts/bundle-docs.mjs",
+    "eval": "vitest run --config vitest.evals.config.ts"
   },
   "dependencies": {
     "@convex-dev/auth": "catalog:",

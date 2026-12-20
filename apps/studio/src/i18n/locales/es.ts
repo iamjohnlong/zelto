@@ -320,48 +320,69 @@ const es: Messages = {
   "aiLimitNotice.availableAgain": "{message} Disponible de nuevo {relativeTime}.",
   "aiLimitNotice.availableAgain2": "Disponible de nuevo {relativeTime}",
   "aiLimitNotice.slowDownAMoment": "Ve un poco más despacio",
+  "aiSection.aiAssistAltTextTranslationTags":
+    "Asistente de IA, texto alternativo, traducción, etiquetas, revisiones de marca y agentes de contenido.",
   "aiSection.aiBudgets": "Presupuestos de IA",
-  "aiSection.assistAndTranslation": "Asistencia y traducción",
   "aiSection.budgetsAndLimits": "Presupuestos y límites",
   "aiSection.budgetsAndLimitsForThisProjects":
     "Presupuestos y límites de las funciones de IA de este proyecto (AI Assist, traducción, Copilot, agentes de contenido y búsqueda semántica), y cómo está configurada la IA en este despliegue. Los presupuestos cuentan tokens de entrada y de salida.",
-  "aiSection.copilotAndAgents": "Copilot y agentes",
+  "aiSection.conversationsStartWithThisModel":
+    "Las conversaciones nuevas empiezan con este modelo.",
+  "aiSection.copilot": "Copilot",
+  "aiSection.couldntRefreshTheModels": "No se pudieron actualizar los modelos",
   "aiSection.dailyAllowancePerPersonTokens": "Asignación diaria por persona (tokens)",
   "aiSection.days": "{retentionDays} días",
+  "aiSection.deploymentDefault": "Predeterminado del despliegue ({model})",
   "aiSection.embeddings": "Embeddings",
+  "aiSection.embeddingsAndUsage": "Embeddings y uso",
   "aiSection.emptyTheDeploymentsDefault0Turns":
     "Vacío: el valor predeterminado del despliegue ({defaultUserPerMinute}). 0 desactiva el límite.",
+  "aiSection.fetchingTheModelLists": "Obteniendo las listas de modelos de los proveedores…",
   "aiSection.forEachContentAgentsRunsPer":
     "Para las ejecuciones de cada agente de contenido, al mes.",
   "aiSection.forTheWholeProjectPerCalendar": "Para todo el proyecto, por mes natural (UTC).",
-  "aiSection.keySet": "Clave de {name} configurada",
+  "aiSection.lastFetchFailed": "La última obtención falló: {error}",
   "aiSection.leaveAFieldEmptyForNo":
     "Deja un campo vacío para no poner límite. Una llamada se rechaza cuando el presupuesto se agota; la que lo sobrepasa termina igualmente.",
+  "aiSection.membersCanPickAnyModel": "Los miembros pueden elegir cualquier modelo",
+  "aiSection.modelCount": "{count, plural, one {# modelo} other {# modelos}}",
+  "aiSection.models": "Modelos",
+  "aiSection.modelsMembersCanPick": "Modelos que pueden elegir los miembros",
+  "aiSection.modelsSaved": "Modelos guardados",
   "aiSection.monthlyBudgetPerAgentTokens": "Presupuesto mensual por agente (tokens)",
   "aiSection.monthlyBudgetTokens": "Presupuesto mensual (tokens)",
   "aiSection.monthlyBudgetUsed": "Presupuesto mensual usado",
-  "aiSection.noKeySetAnthropicApiKey": "Sin clave de {name}: define ANTHROPIC_API_KEY",
   "aiSection.notConfiguredSemanticSearchIsOff":
     "Sin configurar: la búsqueda semántica está desactivada",
+  "aiSection.notFetchedYetRefreshToList": "Aún sin obtener: Actualizar lista sus modelos",
   "aiSection.ofTokens": "de {monthlyTokens} tokens",
   "aiSection.ofYourDailyAllowance": "de tu asignación diaria de {userDailyTokens}",
+  "aiSection.offWhenOnlySomeModelsAre":
+    "Desactívalo para ofrecer solo algunos modelos en el menú de modelos de Copilot.",
   "aiSection.ownersGetANotificationAt80":
     ". Los propietarios reciben una notificación al 80 % del presupuesto mensual.",
-  "aiSection.provider": "Proveedor",
+  "aiSection.quickTasks": "Tareas rápidas",
+  "aiSection.refreshModels": "Actualizar",
   "aiSection.requestsPerPersonPerMinute": "Solicitudes por persona y minuto",
   "aiSection.resets": "Se restablece {relativeTime}",
   "aiSection.saveAiBudgets": "Guardar presupuestos de IA",
   "aiSection.savedAiBudgets": "Presupuestos de IA guardados",
   "aiSection.setOnTheConvexDeploymentBy":
     "Lo define en el despliegue de Convex su propietario; las claves nunca se muestran.",
+  "aiSection.setToUseIt": "Define <code>{variable}</code> para usarlo",
+  "aiSection.theDefaultsAreAlwaysAllowed":
+    "Los predeterminados de arriba siempre están permitidos.",
   "aiSection.thisMonth": "Este mes",
   "aiSection.tokensNoMonthlyBudget": "tokens, sin presupuesto mensual",
+  "aiSection.updated": "Actualizado {relativeTime}",
   "aiSection.usageAgainstTheMonthlyBudgetAcross":
     "Uso frente al presupuesto mensual, en todos los entornos.",
   "aiSection.usageByDay": "Uso por día",
   "aiSection.usageDetailsKept": "Detalles de uso conservados",
   "aiSection.useAWholeNumberOf0OrMore": "Usa un número entero de 0 o más",
   "aiSection.whatEachMemberMayUsePer": "Lo que cada miembro puede usar al día (UTC).",
+  "aiSection.whichModelsAiFeaturesUseIn":
+    "Los modelos que usan las funciones de IA de este proyecto. Los proveedores se configuran en el despliegue de Convex con sus claves; sus listas de modelos se obtienen a diario.",
   "aiSection.youveUsedTokensToday": "Hoy has usado {usedTodayByYou} tokens",
   "aliasesCard.aNameApiClientsUseInstead":
     "Un nombre que los clientes de la API usan en lugar del API ID de un entorno, como production o staging.",
@@ -740,6 +761,7 @@ const es: Messages = {
   "auditSection.addedAVariantToAnEntry": "añadió una variante{name} a una entrada",
   "auditSection.addedTheSegment": "añadió el segmento{name}",
   "auditSection.addedTheStage": "añadió la etapa{stage}",
+  "auditSection.aiModelsChanged": "Modelos de IA cambiados",
   "auditSection.allActions": "Todas las acciones",
   "auditSection.allowedAnyQueryAgain": "volvió a permitir cualquier consulta",
   "auditSection.allowedChangesDuringTheContentFreeze":
@@ -767,6 +789,7 @@ const es: Messages = {
   "auditSection.changedAPreviewUrl": "cambió una URL de vista previa",
   "auditSection.changedARole": "cambió un rol",
   "auditSection.changedCreated": ": {changed} cambiados, {value} creados{value2}",
+  "auditSection.changedTheAiModels": "cambió los modelos de IA",
   "auditSection.changedTheBrandKit": "cambió el kit de marca",
   "auditSection.changedTheContentFreeze": "cambió la congelación de contenido{name}",
   "auditSection.changedTheGlossary": "cambió el glosario",
@@ -1866,6 +1889,9 @@ const es: Messages = {
   "copilotLayout.writingPitch":
     "Un espacio a pantalla completa: la conversación junto a una vista previa en vivo de la entrada abierta.",
   "copilotLayout.writingShort": "Escritura",
+  "copilotModels.modelShown": "Modelo: {model}",
+  "copilotModels.startANewChatForOther":
+    "Esta conversación es con {provider}. Empieza un chat nuevo para usar otro proveedor.",
   "copilotWriting.addOneToSeeTheEntry":
     "Añade una para ver la entrada en tu sitio mientras escribes.",
   "copilotWriting.exitWritingMode": "Salir del modo escritura",

@@ -34,9 +34,11 @@ import { validate } from "convex-helpers/validators";
 import { components, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import { pickCopilotModel } from "./aiModels";
 import { permissionsOf, requirePermission } from "./lib/access";
-import { admitAiUse, aiModel, aiModelNames, aiUsageHandler } from "./lib/ai";
+import { admitAiUse, aiModel, aiUsageHandler } from "./lib/ai";
 import { assertWithinBudget } from "./lib/aiBudgets";
+import { deploymentDefault, parseModelRef, providerName } from "./lib/aiProviders";
 import { proposeChangeset } from "./lib/changesets";
 import {
   exportIn,
@@ -513,12 +515,14 @@ function pageInstructions(page: PageContext | undefined): string {
 }
 
 /**
- * The agent for one turn: the server's tools, the Studio's (`studioTools`) and the page tools
- * the Studio declared. `brand` is the brand kit as instructions, for the content the Copilot
- * writes into entries' fields; `page` is the page the member has open; `usageHandler` records
- * each step's tokens (lib/ai.ts `aiUsageHandler`).
+ * The agent for one turn: the conversation's model (a model ref, lib/aiProviders.ts), the
+ * server's tools, the Studio's (`studioTools`) and the page tools the Studio declared. `brand` is
+ * the brand kit as instructions, for the content the Copilot writes into entries' fields; `page`
+ * is the page the member has open; `usageHandler` records each step's tokens (lib/ai.ts
+ * `aiUsageHandler`).
  */
 function copilotAgent(
+  model: string,
   pageTools: Doc<"copilotThreads">["pageTools"],
   options: { brand?: string; page?: PageContext; usageHandler?: UsageHandler } = {},
 ) {
@@ -532,7 +536,7 @@ function copilotAgent(
   const { brand, usageHandler } = options;
   return new Agent<CopilotCtx>(components.agent, {
     name: "Copilot",
-    languageModel: aiModel("copilot"),
+    languageModel: aiModel(model),
     instructions:
       (brand
         ? `${INSTRUCTIONS}\n\nWhen you write content into an entry's fields:\n${brand}`
@@ -602,20 +606,31 @@ export const state = query({
           return [];
         }),
       }));
-    return { status: row.status, error: row.error ?? null, messages };
+    return {
+      status: row.status,
+      error: row.error ?? null,
+      model: row.model ?? null,
+      messages,
+    };
   },
 });
 
-/** Sends the caller's message, with the page they have open, and starts the Copilot's turn. */
+/**
+ * Sends the caller's message, with the page they have open, and starts the Copilot's turn.
+ * `model` picks the conversation's model (convex/aiModels.ts) when it starts; later it may
+ * move only to another model of the same provider, since a provider can't read another's
+ * turns (their thinking and tool calls).
+ */
 export const send = mutation({
   args: {
     environmentId: v.id("environments"),
     prompt: v.string(),
     pageTools: v.array(pageToolV),
     page: v.optional(pageV),
+    model: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { environmentId, prompt, pageTools, page }) => {
+  handler: async (ctx, { environmentId, prompt, pageTools, page, model: requested }) => {
     const { userId, projectId } = await environmentAccess(ctx, environmentId);
     // AI budgets (lib/aiBudgets.ts): refuse up front, so the Studio shows why right away.
     await assertWithinBudget(ctx, { projectId, userId, feature: "copilot" });
@@ -623,6 +638,18 @@ export const send = mutation({
     if (!text) fail("VALIDATION_FAILED", "Write a message first");
     let row = await conversation(ctx, userId, environmentId);
     if (row && row.status !== "idle") fail("CONFLICT", "The Copilot is still answering");
+    const model = await pickCopilotModel(ctx, projectId, requested);
+    if (row) {
+      // Conversations from before models were picked ran on the deployment's model.
+      const current = parseModelRef(row.model ?? deploymentDefault("copilot")).provider;
+      const next = parseModelRef(model).provider;
+      if (requested !== undefined && next !== current) {
+        fail(
+          "CONFLICT",
+          `This conversation is with ${providerName(current)}. Start a new chat to use ${providerName(next)}.`,
+        );
+      }
+    }
     if (!row) {
       const threadId = await createThread(ctx, components.agent, { userId });
       const rowId = await ctx.db.insert("copilotThreads", {
@@ -631,6 +658,7 @@ export const send = mutation({
         threadId,
         status: "idle",
         pageTools,
+        model,
         ...(page ? { page } : {}),
       });
       row = await ctx.db.get(rowId);
@@ -647,6 +675,8 @@ export const send = mutation({
       error: undefined,
       pageTools,
       page,
+      // Without a pick, the conversation keeps its model.
+      ...(requested !== undefined ? { model } : {}),
     });
     await ctx.scheduler.runAfter(0, internal.copilot.respond, { conversationId: row._id });
     return null;
@@ -669,7 +699,7 @@ export const pageResults = mutation({
     if (row?.status !== "waitingForPage") {
       fail("CONFLICT", "The Copilot isn't waiting for the page");
     }
-    const agent = copilotAgent(row.pageTools);
+    const agent = copilotAgent(row.model ?? deploymentDefault("copilot"), row.pageTools);
     for (const result of results) {
       await agent.addToolOutput(ctx, {
         threadId: row.threadId,
@@ -747,7 +777,9 @@ export const respond = internalAction({
         userId: row.userId,
         feature: "copilot",
       });
-      const result = await copilotAgent(row.pageTools, {
+      // Conversations from before models were picked ran on the deployment's model.
+      const model = row.model ?? deploymentDefault("copilot");
+      const result = await copilotAgent(model, row.pageTools, {
         brand,
         page: row.page,
         usageHandler: aiUsageHandler(ctx, use),
@@ -756,7 +788,9 @@ export const respond = internalAction({
         { threadId: row.threadId, userId: row.userId },
         {
           promptMessageId: row.promptMessageId,
-          ...(adaptiveThinking() && { providerOptions: { anthropic: KEEP_THREADS_REPLAYABLE } }),
+          ...(adaptiveThinking(model) && {
+            providerOptions: { anthropic: KEEP_THREADS_REPLAYABLE },
+          }),
         },
       );
       const answered = new Set(result.toolResults.map((toolResult) => toolResult.toolCallId));
@@ -788,10 +822,13 @@ const KEEP_THREADS_REPLAYABLE = {
   thinking: { type: "adaptive", blockBinding: { prefixMismatchBehavior: "drop_block" } },
 } satisfies AnthropicProviderOptions;
 
-/** Whether the Copilot's model thinks adaptively; other models get no thinking options. */
-function adaptiveThinking(): boolean {
-  const model = anthropicModelCapabilities(aiModelNames().copilot);
-  return model?.endpoints.messages.capabilities.reasoning.adaptive === true;
+/** Whether a Claude model thinks adaptively; other models get no thinking options. */
+function adaptiveThinking(ref: string): boolean {
+  const { provider, model } = parseModelRef(ref);
+  if (provider !== "anthropic") return false;
+  return (
+    anthropicModelCapabilities(model)?.endpoints.messages.capabilities.reasoning.adaptive === true
+  );
 }
 
 /** What went wrong in a turn, in words: a ConvexError's message, not its JSON. */

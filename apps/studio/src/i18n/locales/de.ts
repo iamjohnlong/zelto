@@ -322,46 +322,66 @@ const de: Messages = {
   "aiLimitNotice.availableAgain": "{message} Wieder verfügbar {relativeTime}.",
   "aiLimitNotice.availableAgain2": "Wieder verfügbar {relativeTime}",
   "aiLimitNotice.slowDownAMoment": "Einen Moment langsamer",
+  "aiSection.aiAssistAltTextTranslationTags":
+    "KI-Assistent, Alt-Texte, Übersetzung, Tags, Markenprüfungen und Inhaltsagenten.",
   "aiSection.aiBudgets": "KI-Budgets",
-  "aiSection.assistAndTranslation": "Assist und Übersetzung",
   "aiSection.budgetsAndLimits": "Budgets und Limits",
   "aiSection.budgetsAndLimitsForThisProjects":
     "Budgets und Limits für die KI-Funktionen dieses Projekts (AI Assist, Übersetzung, Copilot, Inhaltsagenten und semantische Suche) und wie KI auf diesem Deployment eingerichtet ist. Budgets zählen Eingabe- und Ausgabe-Tokens.",
-  "aiSection.copilotAndAgents": "Copilot und Agenten",
+  "aiSection.conversationsStartWithThisModel": "Neue Gespräche beginnen mit diesem Modell.",
+  "aiSection.copilot": "Copilot",
+  "aiSection.couldntRefreshTheModels": "Modelle konnten nicht aktualisiert werden",
   "aiSection.dailyAllowancePerPersonTokens": "Tageskontingent pro Person (Tokens)",
   "aiSection.days": "{retentionDays} Tage",
+  "aiSection.deploymentDefault": "Standard des Deployments ({model})",
   "aiSection.embeddings": "Embeddings",
+  "aiSection.embeddingsAndUsage": "Embeddings und Nutzung",
   "aiSection.emptyTheDeploymentsDefault0Turns":
     "Leer: Standard des Deployments ({defaultUserPerMinute}). 0 schaltet das Limit ab.",
+  "aiSection.fetchingTheModelLists": "Modelllisten der Anbieter werden abgerufen…",
   "aiSection.forEachContentAgentsRunsPer": "Für die Läufe jedes Inhaltsagenten, pro Monat.",
   "aiSection.forTheWholeProjectPerCalendar": "Für das ganze Projekt, pro Kalendermonat (UTC).",
-  "aiSection.keySet": "{name}-Schlüssel gesetzt",
+  "aiSection.lastFetchFailed": "Der letzte Abruf ist fehlgeschlagen: {error}",
   "aiSection.leaveAFieldEmptyForNo":
     "Lass ein Feld leer für kein Limit. Ein Aufruf wird abgelehnt, sobald ein Budget aufgebraucht ist; der Aufruf, der es überschreitet, läuft noch zu Ende.",
+  "aiSection.membersCanPickAnyModel": "Mitglieder können jedes Modell wählen",
+  "aiSection.modelCount": "{count, plural, one {# Modell} other {# Modelle}}",
+  "aiSection.models": "Modelle",
+  "aiSection.modelsMembersCanPick": "Modelle, die Mitglieder wählen können",
+  "aiSection.modelsSaved": "Modelle gespeichert",
   "aiSection.monthlyBudgetPerAgentTokens": "Monatsbudget pro Agent (Tokens)",
   "aiSection.monthlyBudgetTokens": "Monatsbudget (Tokens)",
   "aiSection.monthlyBudgetUsed": "Verbrauchtes Monatsbudget",
-  "aiSection.noKeySetAnthropicApiKey": "Kein {name}-Schlüssel: Setze ANTHROPIC_API_KEY",
   "aiSection.notConfiguredSemanticSearchIsOff": "Nicht konfiguriert: Semantische Suche ist aus",
+  "aiSection.notFetchedYetRefreshToList":
+    "Noch nicht abgerufen: Aktualisieren listet seine Modelle",
   "aiSection.ofTokens": "von {monthlyTokens} Tokens",
   "aiSection.ofYourDailyAllowance": "von deinem Tageskontingent von {userDailyTokens}",
+  "aiSection.offWhenOnlySomeModelsAre":
+    "Ausschalten, um im Modellmenü des Copilot nur einige Modelle anzubieten.",
   "aiSection.ownersGetANotificationAt80":
     ". Inhaber werden bei 80 % des Monatsbudgets benachrichtigt.",
-  "aiSection.provider": "Anbieter",
+  "aiSection.quickTasks": "Schnelle Aufgaben",
+  "aiSection.refreshModels": "Aktualisieren",
   "aiSection.requestsPerPersonPerMinute": "Anfragen pro Person pro Minute",
   "aiSection.resets": "Wird zurückgesetzt {relativeTime}",
   "aiSection.saveAiBudgets": "KI-Budgets speichern",
   "aiSection.savedAiBudgets": "KI-Budgets gespeichert",
   "aiSection.setOnTheConvexDeploymentBy":
     "Vom Inhaber auf dem Convex-Deployment gesetzt; Schlüssel werden nie angezeigt.",
+  "aiSection.setToUseIt": "Setze <code>{variable}</code>, um ihn zu nutzen",
+  "aiSection.theDefaultsAreAlwaysAllowed": "Die Standards oben sind immer erlaubt.",
   "aiSection.thisMonth": "Dieser Monat",
   "aiSection.tokensNoMonthlyBudget": "Tokens, kein Monatsbudget",
+  "aiSection.updated": "Aktualisiert {relativeTime}",
   "aiSection.usageAgainstTheMonthlyBudgetAcross":
     "Verbrauch gegenüber dem Monatsbudget, über alle Umgebungen.",
   "aiSection.usageByDay": "Verbrauch pro Tag",
   "aiSection.usageDetailsKept": "Aufbewahrung der Verbrauchsdetails",
   "aiSection.useAWholeNumberOf0OrMore": "Gib eine ganze Zahl ab 0 ein",
   "aiSection.whatEachMemberMayUsePer": "Was jedes Mitglied pro Tag (UTC) verbrauchen darf.",
+  "aiSection.whichModelsAiFeaturesUseIn":
+    "Die Modelle, die die KI-Funktionen dieses Projekts nutzen. Anbieter werden im Convex-Deployment über ihre Schlüssel eingerichtet; ihre Modelllisten werden täglich abgerufen.",
   "aiSection.youveUsedTokensToday": "Du hast heute {usedTodayByYou} Tokens verbraucht",
   "aliasesCard.aNameApiClientsUseInstead":
     "Ein Name, den API-Clients statt der API-ID einer Umgebung verwenden, etwa production oder staging.",
@@ -745,6 +765,7 @@ const de: Messages = {
   "auditSection.addedAVariantToAnEntry": "hat einem Eintrag eine Variante{name} hinzugefügt",
   "auditSection.addedTheSegment": "hat das Segment{name} hinzugefügt",
   "auditSection.addedTheStage": "hat die Stufe{stage} hinzugefügt",
+  "auditSection.aiModelsChanged": "KI-Modelle geändert",
   "auditSection.allActions": "Alle Aktionen",
   "auditSection.allowedAnyQueryAgain": "hat wieder jede Abfrage erlaubt",
   "auditSection.allowedChangesDuringTheContentFreeze":
@@ -772,6 +793,7 @@ const de: Messages = {
   "auditSection.changedAPreviewUrl": "hat eine Vorschau-URL geändert",
   "auditSection.changedARole": "hat eine Rolle geändert",
   "auditSection.changedCreated": ": {changed} geändert, {value} erstellt{value2}",
+  "auditSection.changedTheAiModels": "hat die KI-Modelle geändert",
   "auditSection.changedTheBrandKit": "hat den Markenleitfaden geändert",
   "auditSection.changedTheContentFreeze": "hat die Inhaltssperre{name} geändert",
   "auditSection.changedTheGlossary": "hat das Glossar geändert",
@@ -1880,6 +1902,9 @@ const de: Messages = {
   "copilotLayout.writingPitch":
     "Ein Vollbild-Arbeitsbereich: das Gespräch neben einer Live-Vorschau des geöffneten Eintrags.",
   "copilotLayout.writingShort": "Schreiben",
+  "copilotModels.modelShown": "Modell: {model}",
+  "copilotModels.startANewChatForOther":
+    "Dieses Gespräch läuft mit {provider}. Starte einen neuen Chat, um einen anderen Anbieter zu nutzen.",
   "copilotWriting.addOneToSeeTheEntry":
     "Füge eine hinzu, um den Eintrag beim Schreiben auf deiner Website zu sehen.",
   "copilotWriting.exitWritingMode": "Schreibmodus verlassen",

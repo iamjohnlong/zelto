@@ -88,6 +88,9 @@ export interface CopilotSessionStore {
   setText: (text: string) => void;
   limited: Accessor<AppError | null>;
   setLimited: (error: AppError | null) => void;
+  /** The model ref picked for the next message (convex/aiModels.ts); null keeps the current one. */
+  model: Accessor<string | null>;
+  setModel: (ref: string | null) => void;
   /** Page tool calls already run. */
   handled: Set<string>;
   /** Answers to a step's calls, sent once every call of it has one. */
@@ -154,11 +157,14 @@ export function CopilotProvider(props: { children: JSX.Element }) {
 
   const [text, setText] = createSignal("");
   const [limited, setLimited] = createSignal<AppError | null>(null);
+  const [model, setModel] = createSignal<string | null>(null);
   const session: CopilotSessionStore = {
     text,
     setText,
     limited,
     setLimited,
+    model,
+    setModel,
     handled: new Set(),
     answers: new Map(),
     shown: { ids: null },

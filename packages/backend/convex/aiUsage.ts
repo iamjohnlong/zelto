@@ -2,7 +2,6 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { aiModelNames } from "./lib/ai";
 import {
   assertWithinBudget,
   budgetOf,
@@ -112,8 +111,8 @@ export const record = internalMutation({
 const limitV = v.union(v.number(), v.null());
 
 /**
- * Settings → AI: the budgets, this month's and the caller's usage against them, and how AI is
- * set up on the deployment (whether a key is set, never the key).
+ * Settings → AI: the budgets, this month's and the caller's usage against them, and the
+ * deployment's embeddings provider.
  */
 export const settings = query({
   args: { projectId: v.id("projects") },
@@ -125,7 +124,6 @@ export const settings = query({
       totalRow(ctx, projectId, utcMonth(now), "project"),
       totalRow(ctx, projectId, utcDay(now), `user:${userId}`),
     ]);
-    const models = aiModelNames();
     return {
       monthlyTokens: budget?.monthlyTokens ?? null,
       userDailyTokens: budget?.userDailyTokens ?? null,
@@ -136,13 +134,8 @@ export const settings = query({
       usedTodayByYou: today?.tokens ?? 0,
       monthResetsAt: nextMonthStart(now),
       dayResetsAt: nextDayStart(now),
-      provider: {
-        name: "Anthropic",
-        keySet: Boolean(process.env.ANTHROPIC_API_KEY),
-        model: models.copilot,
-        fastModel: models.assist,
-        embeddings: process.env.ZELTO_EMBEDDINGS_PROVIDER || null,
-      },
+      // Models and their providers: convex/aiModels.ts `options`.
+      embeddings: process.env.ZELTO_EMBEDDINGS_PROVIDER || null,
       retentionDays: retentionDays(),
     };
   },

@@ -168,6 +168,9 @@ const EXPLICIT: Rules<RowLevelSecurity, DataModel> = {
   savedTemplates: always(instanceAdmin),
   // The sign-up policy (lib/signups.ts): anyone signed in may read it, owners and admins set it.
   instanceSettings: { read: authenticated, insert: instanceAdmin, modify: instanceAdmin },
+  // The providers' model lists (convex/aiModels.ts): the install's, for every project's pickers;
+  // only the internal fetch writes them.
+  aiModelCatalog: { read: authenticated, insert: deny, modify: deny },
   // Sign-ups in progress: written and deleted inside the exempt sign-up wrappers (convex/auth.ts).
   signupGrants: always(deny),
   // A clone is visible from either side.

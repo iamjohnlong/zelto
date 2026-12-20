@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalQuery } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { aiModel, meteredModel } from "./lib/ai";
+import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { audit } from "./lib/audit";
 import { brandInstructionsFor, loadBrandKit } from "./lib/brandKit";
 import { fail } from "./lib/errors";
@@ -283,9 +283,9 @@ export const checkWithAi = action({
       fail("VALIDATION_FAILED", "That's too much text to check at once");
     }
     const use = { projectId: source.projectId, environmentId: args.environmentId };
-    const { output } = await meteredModel(ctx, { ...use, feature: "brandKit" }, () =>
+    const { output } = await meteredModel(ctx, { ...use, feature: "brandKit" }, async () =>
       generateText({
-        model: aiModel("assist"),
+        model: aiModel(await modelFor(ctx, use.projectId, "assist")),
         output: REVIEW_OUTPUT,
         instructions: [
           `You review ${source.language} content in a CMS against the brand kit below and point out where it doesn't follow the voice, do's and don'ts or style rules.`,

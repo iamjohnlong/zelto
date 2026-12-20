@@ -75,7 +75,9 @@ Convex functions read their configuration from the deployment's environment vari
 | Variable                                                                               | Used for                                                                                             |
 | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `ANTHROPIC_API_KEY`                                                                    | Model Copilot and AI Assist ([AI](AI.md)); without it the Studio says AI isn't set up                |
-| `ZELTO_AI_MODEL`, `ZELTO_AI_FAST_MODEL`                                                | Optional model overrides                                                                             |
+| `ZELTO_AI_MODEL`, `ZELTO_AI_FAST_MODEL`                                                | Optional: the deployment's models when a project hasn't picked any (`provider:model`)                |
+| `OPENAI_API_KEY`                                                                       | Optional: OpenAI's models for AI features ([AI](AI.md)), and OpenAI embeddings                       |
+| `ZELTO_AI_COMPATIBLE_URL`, `ZELTO_AI_COMPATIBLE_KEY`, `ZELTO_AI_COMPATIBLE_NAME`       | Optional: an OpenAI-compatible server's models for AI features ([AI](AI.md))                         |
 | `IMGPROXY_URL`, `IMGPROXY_KEY`, `IMGPROXY_SALT`, `IMGPROXY_SOURCE_URL`                 | Image transforms ([Content API](CONTENT-API.md)); in compose the source URL is `http://backend:3210` |
 | `SITE_URL`                                                                             | The Studio's public URL: OAuth redirects, magic-link pages, passkeys                                 |
 | `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` (and the Google, Discord and Apple equivalents) | OAuth sign-in                                                                                        |

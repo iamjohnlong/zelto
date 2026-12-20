@@ -19,7 +19,7 @@ import { type Infer, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { type ActionCtx, action, internalQuery } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { aiModel, meteredModel } from "./lib/ai";
+import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { brandInstructionsFor } from "./lib/brandKit";
 import { actorGuard } from "./lib/contentRules";
 import { describeEntry } from "./lib/entryView";
@@ -661,9 +661,9 @@ async function askTranslations(
     userId: source.userId,
     feature: "translate",
   };
-  const { output } = await meteredModel(ctx, use, () =>
+  const { output } = await meteredModel(ctx, use, async () =>
     generateText({
-      model: aiModel("assist"),
+      model: aiModel(await modelFor(ctx, use.projectId, "assist")),
       output: TRANSLATIONS_OUTPUT,
       maxOutputTokens: 16_000,
       instructions: [

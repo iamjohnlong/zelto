@@ -2,9 +2,19 @@ import { useQuery } from "@tanstack/solid-query";
 import { Link } from "@tanstack/solid-router";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexMutation } from "@zelto/convex-solid";
-import { Badge, Button, Card, Icon, NumberField, RelativeTime } from "@zelto/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Icon,
+  MultiSelectField,
+  NumberField,
+  RelativeTime,
+  SelectField,
+  SwitchField,
+} from "@zelto/ui";
 import type { FunctionReturnType } from "convex/server";
-import { createSignal, Loading, Show } from "solid-js";
+import { createSignal, For, Loading, Show } from "solid-js";
 import { locale, t } from "~/i18n";
 import { Trans } from "~/i18n/Trans";
 import { api } from "~/lib/convex";
@@ -14,6 +24,7 @@ import { useWorkspace } from "~/lib/workspace";
 import { DetailRow, FormError, Mono, RowsSkeleton, SettingsSection, ViewOnlyBadge } from "./parts";
 
 type Settings = FunctionReturnType<typeof api.aiUsage.settings>;
+type ModelOptions = FunctionReturnType<typeof api.aiModels.options>;
 
 /** The limits form: null is "no limit". */
 interface Draft {
@@ -55,6 +66,9 @@ export function AiSection() {
           {(saved) => (
             <>
               <MonthCard saved={saved()} />
+              <Loading fallback={<RowsSkeleton rows={4} />}>
+                <ModelsCard canWrite={canWrite()} />
+              </Loading>
               <ProviderCard saved={saved()} />
               <BudgetForm saved={saved()} canWrite={canWrite()} />
             </>
@@ -145,39 +159,233 @@ function MonthCard(props: { saved: Settings }) {
   );
 }
 
+/** The env var that sets a provider up on the Convex deployment. */
+const PROVIDER_VARS: Record<string, string> = {
+  anthropic: "ANTHROPIC_API_KEY",
+  openai: "OPENAI_API_KEY",
+  compatible: "ZELTO_AI_COMPATIBLE_URL",
+};
+
+const modelLabel = (model: ModelOptions["models"][number]) =>
+  `${model.version ? `${model.family} ${model.version}` : model.family} · ${model.providerName}`;
+
+/** The models in a picker's order: by provider, then family, newest version first. */
+const sortedModels = (models: ModelOptions["models"]) =>
+  [...models].sort(
+    (a, b) =>
+      a.providerName.localeCompare(b.providerName) ||
+      a.family.localeCompare(b.family) ||
+      b.version.localeCompare(a.version, undefined, { numeric: true }),
+  );
+
+interface ModelsDraft {
+  copilot: string | null;
+  assist: string | null;
+  allowed: string[] | null;
+}
+
+/**
+ * The providers the deployment has set up, and the project's models: the Copilot's and quick
+ * tasks' defaults, and which models members may pick for a conversation (convex/aiModels.ts).
+ */
+function ModelsCard(props: { canWrite: boolean }) {
+  const workspace = useWorkspace();
+  const options = useQuery(() =>
+    convexQuery(api.aiModels.options, { projectId: workspace().project._id }),
+  );
+  const save = useConvexMutation(api.aiModels.save);
+  const refresh = useConvexMutation(api.aiModels.refresh);
+  const saved = (): ModelsDraft => ({
+    copilot: options.data.saved.copilot,
+    assist: options.data.saved.assist,
+    allowed: options.data.saved.allowed,
+  });
+  const [draft, setDraft] = createSignal<ModelsDraft | null>(null);
+  const current = () => draft() ?? saved();
+  const patch = (next: Partial<ModelsDraft>) => setDraft({ ...current(), ...next });
+  const dirty = () => draft() !== null && JSON.stringify(draft()) !== JSON.stringify(saved());
+  const [saving, setSaving] = createSignal(false);
+  const [refreshing, setRefreshing] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  const choices = () =>
+    sortedModels(options.data.models).map((model) => ({
+      value: model.ref,
+      label: modelLabel(model),
+    }));
+  const withDefault = (ref: string) => [
+    {
+      value: "",
+      label: t("aiSection.deploymentDefault", {
+        model: choices().find((choice) => choice.value === ref)?.label ?? ref,
+      }),
+    },
+    ...choices(),
+  ];
+
+  const submit = async () => {
+    setError(null);
+    setSaving(true);
+    try {
+      await save({ projectId: workspace().project._id, ...current() });
+      setDraft(null);
+      toast(t("aiSection.modelsSaved"));
+    } catch (failure) {
+      setError(toAppError(failure).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card
+      title={t("aiSection.models")}
+      description={t("aiSection.whichModelsAiFeaturesUseIn")}
+      actions={
+        <Show when={props.canWrite}>
+          <Button
+            size="sm"
+            disabled={refreshing()}
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                await refresh({ projectId: workspace().project._id });
+                toast(t("aiSection.fetchingTheModelLists"));
+              } catch (failure) {
+                toast(t("aiSection.couldntRefreshTheModels"), {
+                  description: toAppError(failure).message,
+                });
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          >
+            <Icon name="history" class="size-3.5" />
+            {t("aiSection.refreshModels")}
+          </Button>
+        </Show>
+      }
+    >
+      <div class="flex flex-col gap-5">
+        <ul class="m-0 flex list-none flex-col divide-y divide-line rounded-lg border border-line p-0">
+          <For each={options.data.providers}>
+            {(provider) => (
+              <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-[0.8125rem]">
+                <span class="min-w-28 font-medium">{provider.name}</span>
+                <Show
+                  when={provider.configured}
+                  fallback={
+                    <span class="text-xs text-muted">
+                      <Trans
+                        message="aiSection.setToUseIt"
+                        values={{ variable: PROVIDER_VARS[provider.id] ?? "" }}
+                        tags={{ code: (children) => <Mono>{children}</Mono> }}
+                      />
+                    </span>
+                  }
+                >
+                  <Badge tone={provider.error ? "warning" : "success"}>
+                    <Icon name={provider.error ? "triangleAlert" : "check"} class="size-3" />
+                    {t("aiSection.modelCount", {
+                      count: options.data.models.filter((model) => model.provider === provider.id)
+                        .length,
+                    })}
+                  </Badge>
+                  <span class="text-xs text-muted">
+                    <Show
+                      when={provider.fetchedAt}
+                      fallback={t("aiSection.notFetchedYetRefreshToList")}
+                    >
+                      {(at) => (
+                        <Trans
+                          message="aiSection.updated"
+                          values={{ relativeTime: <RelativeTime time={at()} /> }}
+                        />
+                      )}
+                    </Show>
+                  </span>
+                  <Show when={provider.error}>
+                    {(why) => (
+                      <span class="w-full text-xs text-amber-700 dark:text-amber-300">
+                        {t("aiSection.lastFetchFailed", { error: why() })}
+                      </span>
+                    )}
+                  </Show>
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <SelectField
+            name="copilot"
+            label={t("aiSection.copilot")}
+            description={t("aiSection.conversationsStartWithThisModel")}
+            options={withDefault(options.data.defaults.copilot)}
+            value={current().copilot ?? ""}
+            onValueChange={(value) => patch({ copilot: value || null })}
+            disabled={!props.canWrite}
+          />
+          <SelectField
+            name="assist"
+            label={t("aiSection.quickTasks")}
+            description={t("aiSection.aiAssistAltTextTranslationTags")}
+            options={withDefault(options.data.defaults.assist)}
+            value={current().assist ?? ""}
+            onValueChange={(value) => patch({ assist: value || null })}
+            disabled={!props.canWrite}
+          />
+        </div>
+        <SwitchField
+          name="anyModel"
+          label={t("aiSection.membersCanPickAnyModel")}
+          description={t("aiSection.offWhenOnlySomeModelsAre")}
+          checked={current().allowed === null}
+          onCheckedChange={(any) =>
+            patch({ allowed: any ? null : [current().copilot ?? options.data.defaults.copilot] })
+          }
+          disabled={!props.canWrite}
+        />
+        <Show when={current().allowed}>
+          {(allowed) => (
+            <MultiSelectField
+              name="allowed"
+              label={t("aiSection.modelsMembersCanPick")}
+              description={t("aiSection.theDefaultsAreAlwaysAllowed")}
+              options={choices()}
+              value={allowed()}
+              onValueChange={(value) => patch({ allowed: value })}
+              disabled={!props.canWrite}
+            />
+          )}
+        </Show>
+        <FormError message={error()} />
+        <Show when={props.canWrite}>
+          <div class="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={!dirty()} onClick={() => setDraft(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button size="sm" variant="solid" disabled={!dirty() || saving()} onClick={submit}>
+              {t("common.save")}
+            </Button>
+          </div>
+        </Show>
+      </div>
+    </Card>
+  );
+}
+
 function ProviderCard(props: { saved: Settings }) {
   return (
     <Card
-      title={t("aiSection.provider")}
+      title={t("aiSection.embeddingsAndUsage")}
       description={t("aiSection.setOnTheConvexDeploymentBy")}
       flush
     >
       <dl class="m-0 divide-y divide-line">
-        <DetailRow label={t("aiSection.provider")}>
-          <Show
-            when={props.saved.provider.keySet}
-            fallback={
-              <Badge tone="warning">
-                <Icon name="key" class="size-3" />
-                {t("aiSection.noKeySetAnthropicApiKey", { name: props.saved.provider.name })}
-              </Badge>
-            }
-          >
-            <Badge tone="success">
-              <Icon name="check" class="size-3" />
-              {t("aiSection.keySet", { name: props.saved.provider.name })}
-            </Badge>
-          </Show>
-        </DetailRow>
-        <DetailRow label={t("aiSection.copilotAndAgents")}>
-          <Mono>{props.saved.provider.model}</Mono>
-        </DetailRow>
-        <DetailRow label={t("aiSection.assistAndTranslation")}>
-          <Mono>{props.saved.provider.fastModel}</Mono>
-        </DetailRow>
         <DetailRow label={t("aiSection.embeddings")}>
           <Show
-            when={props.saved.provider.embeddings}
+            when={props.saved.embeddings}
             fallback={
               <span class="text-muted">{t("aiSection.notConfiguredSemanticSearchIsOff")}</span>
             }

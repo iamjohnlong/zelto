@@ -1,35 +1,29 @@
-import { createAnthropic } from "@ai-sdk/anthropic";
 import { APICallError, type LanguageModelV4 } from "@ai-sdk/provider";
 import type { UsageHandler } from "@convex-dev/agent";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
+import { languageModelFor, type ModelRole } from "./aiProviders";
 import { fail } from "./errors";
 
 /**
- * The language models AI features use: the deployment owner's Anthropic key
- * (`ANTHROPIC_API_KEY`), with the model chosen by `ZELTO_AI_MODEL` (the Copilot) and
- * `ZELTO_AI_FAST_MODEL` (AI Assist).
+ * The language model for a model ref (`anthropic:claude-sonnet-5-5`, lib/aiProviders.ts),
+ * through the deployment's key for its provider. Tests replace it with a scripted model.
  */
-const DEFAULTS = { copilot: "claude-sonnet-5-5", assist: "claude-haiku-5-5" } as const;
-
-/** The model ids in use, for Settings → AI. */
-export function aiModelNames(): Record<keyof typeof DEFAULTS, string> {
-  return {
-    copilot: process.env.ZELTO_AI_MODEL ?? DEFAULTS.copilot,
-    assist: process.env.ZELTO_AI_FAST_MODEL ?? DEFAULTS.assist,
-  };
+export function aiModel(ref: string): LanguageModelV4 {
+  return languageModelFor(ref);
 }
 
-export function aiModel(kind: keyof typeof DEFAULTS): LanguageModelV4 {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    fail(
-      "CONFLICT",
-      "AI isn't set up: set ANTHROPIC_API_KEY on the Convex deployment (npx convex env set ANTHROPIC_API_KEY …)",
-    );
-  }
-  return createAnthropic({ apiKey })(aiModelNames()[kind]);
+/**
+ * The model a project uses for a role: its choice under Settings → AI, else the deployment's
+ * (convex/aiModels.ts).
+ */
+export async function modelFor(
+  ctx: Pick<ActionCtx, "runQuery">,
+  projectId: Id<"projects">,
+  role: ModelRole,
+): Promise<string> {
+  return await ctx.runQuery(internal.aiModels.resolve, { projectId, role });
 }
 
 /**

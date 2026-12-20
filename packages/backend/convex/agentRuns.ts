@@ -41,7 +41,7 @@ import {
   runAgentOnEntry,
   type SuggestionDraft,
 } from "./lib/agentWork";
-import { aiModel, meteredModel } from "./lib/ai";
+import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { audit } from "./lib/audit";
 import { brandInstructionsFor, loadBrandKit } from "./lib/brandKit";
 import { actorGuard } from "./lib/contentRules";
@@ -594,9 +594,9 @@ export const processBatch = internalAction({
           userId: batch.startedBy,
           feature: `agent:${batch.context.preset}`,
         },
-        () =>
+        async () =>
           generateText({
-            model: aiModel("assist"),
+            model: aiModel(await modelFor(ctx, batch.projectId, "assist")),
             output: Output.object({ schema: jsonSchema<T>(request.schema) }),
             maxOutputTokens: 8000,
             instructions: request.instructions,
