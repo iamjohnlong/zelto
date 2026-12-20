@@ -30,6 +30,7 @@ import { migrationTables } from "./lib/migrationsSchema";
 import { oauthGrantV, oauthTables } from "./lib/oauthSchema";
 import { opsTables } from "./lib/opsSchema";
 import { playgroundTables } from "./lib/playgroundSchema";
+import { copilotLayoutValidator } from "./lib/preferencesSchema";
 import { projectCopyTables } from "./lib/projectCopiesSchema";
 import {
   entryActionV,
@@ -107,6 +108,8 @@ export default defineSchema({
   users: defineTable({
     /** The Studio interface language the user chose (convex/preferences.ts); unset = the browser's. */
     language: v.optional(v.string()),
+    /** Where the Studio shows the Copilot (convex/preferences.ts); unset = the docked sidebar. */
+    copilotLayout: v.optional(copilotLayoutValidator),
   }),
 
   /**
@@ -567,6 +570,14 @@ export default defineSchema({
     error: v.optional(v.string()),
     pageTools: v.array(
       v.object({ name: v.string(), description: v.string(), inputSchema: v.any() }),
+    ),
+    /** The page the member had open when they last sent a message (convex/copilot.ts). */
+    page: v.optional(
+      v.object({
+        path: v.string(),
+        entryId: v.optional(v.string()),
+        model: v.optional(v.string()),
+      }),
     ),
   }).index("by_user_environment", ["userId", "environmentId"]),
 

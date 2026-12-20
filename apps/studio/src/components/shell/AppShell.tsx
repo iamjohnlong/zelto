@@ -32,13 +32,16 @@ import { NotificationsMenu } from "./Notifications";
 
 /**
  * The Studio's frame: a collapsible sidebar (header, navigation, account) beside the page, whose
- * header shows the sidebar toggle and breadcrumbs.
+ * header shows the sidebar toggle and breadcrumbs. `aside` is a column after the page (the
+ * docked Copilot); `pageEnd` sits at the end of the page's scrolling area (its inline ask bar).
  */
 export function AppShell(props: {
   header: JSX.Element;
   navigation: JSX.Element;
   breadcrumbs: JSX.Element;
   actions?: JSX.Element;
+  aside?: JSX.Element;
+  pageEnd?: JSX.Element;
   children: JSX.Element;
 }) {
   return (
@@ -73,7 +76,9 @@ export function AppShell(props: {
           </div>
         </header>
         <main class="min-w-0 flex-1">{props.children}</main>
+        {props.pageEnd}
       </SidebarInset>
+      {props.aside}
     </SidebarProvider>
   );
 }

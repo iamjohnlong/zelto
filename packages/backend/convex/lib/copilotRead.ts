@@ -121,7 +121,7 @@ function readable(view: EntryView, model: ModelDef, snapshot: SchemaSnapshot) {
 }
 
 /** `data` of `model` with every rich text value, in components too, as Markdown. */
-function readableData(
+export function readableData(
   model: ModelDef,
   snapshot: SchemaSnapshot,
   data: Record<string, unknown>,

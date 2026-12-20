@@ -60,6 +60,7 @@ import {
   EntryBrandContext,
   FieldBrandIssues,
 } from "~/components/brand/EntryBrand";
+import { CopilotEditMark } from "~/components/copilot/EditMark";
 import { createFreezeGuard } from "~/components/freeze/Freeze";
 import { HierarchyCrumbs } from "~/components/hierarchy/HierarchyParts";
 import {
@@ -1098,6 +1099,12 @@ export function EntryEditor(props: {
                     <FieldPresence entryId={entryId()} field={field.apiId} />
                     {/* Live editing: someone else just changed this field (liveEditing.tsx). */}
                     <RemoteEditBadge entryId={entryId()} mark={live.marks()[field.apiId]} />
+                    {/* The Copilot just changed it, with Undo and Keep (copilot/EditMark.tsx). */}
+                    <CopilotEditMark
+                      entryId={entryId()}
+                      locale={props.locale}
+                      field={field.apiId}
+                    />
                   </>
                 )}
               </Show>

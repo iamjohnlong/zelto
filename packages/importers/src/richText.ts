@@ -1,4 +1,5 @@
 import { isSafeLinkHref, type RichTextNode } from "@zelto/core";
+import { marked } from "marked";
 import { arrayOf, isRecord, stringOf } from "./guards";
 import { type MarkupNode, parseMarkup, textOf } from "./markup";
 import type { Warnings } from "./values";
@@ -117,6 +118,8 @@ const positiveInt = (value: unknown) =>
 function listItems(children: readonly RichTextNode[]): RichTextNode[] {
   const items: RichTextNode[] = [];
   for (const child of children) {
+    // Whitespace between items, like the line breaks between HTML's <li> tags, is no item.
+    if (child.type === "text" && !child.text?.trim()) continue;
     if (child.type === "bulletList" || child.type === "orderedList") {
       // A list straight inside a list belongs to the item before it.
       const previous = items.at(-1);
@@ -351,6 +354,18 @@ export function htmlToRichText(html: string, warnings?: Warnings): RichTextNode 
   return toDocument(
     parseMarkup(html, { xml: false }).children.flatMap((node) => fromHtml(node, [], warnings)),
   );
+}
+
+/**
+ * Markdown (CommonMark and GitHub's tables, strikethrough and task lists) to a document, through
+ * HTML; undefined when it holds no content. What rich text can't hold is dropped with a warning,
+ * like images.
+ */
+export function markdownToRichText(
+  markdown: string,
+  warnings?: Warnings,
+): RichTextNode | undefined {
+  return htmlToRichText(marked.parse(markdown, { async: false, gfm: true }), warnings);
 }
 
 // --- Portable Text (Sanity) ---------------------------------------------------------------

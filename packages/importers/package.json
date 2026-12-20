@@ -16,7 +16,8 @@
     "convex": "catalog:",
     "convex-helpers": "catalog:",
     "fflate": "catalog:",
-    "htmlparser2": "catalog:"
+    "htmlparser2": "catalog:",
+    "marked": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

@@ -5,7 +5,13 @@ import { Loading, Show } from "solid-js";
 import { z } from "zod";
 import { AppOverlays } from "~/components/apps/AppOverlays";
 import { CommandMenu } from "~/components/CommandMenu";
-import { CopilotButton } from "~/components/copilot/Copilot";
+import {
+  CopilotButton,
+  CopilotDock,
+  CopilotInline,
+  CopilotOverlays,
+} from "~/components/copilot/Copilot";
+import { CopilotProvider } from "~/components/copilot/layout";
 import { StatusScreen } from "~/components/NotFound";
 import { ShellSkeleton } from "~/components/Spinner";
 import { AppShell } from "~/components/shell/AppShell";
@@ -75,21 +81,27 @@ function ProjectLayout() {
           below is created until it has loaded. */}
         <Show when={workspace.data}>
           <WorkspaceContext value={() => workspace.data}>
-            <AppShell
-              header={<ProjectSwitcher />}
-              navigation={<ProjectNavigation />}
-              breadcrumbs={<ProjectBreadcrumbs />}
-              actions={
-                <>
-                  <CommandMenu />
-                  <CopilotButton />
-                </>
-              }
-            >
-              <Outlet />
-              {/* Dialogs and pickers apps open (components/apps, docs/APPS.md). */}
-              <AppOverlays />
-            </AppShell>
+            {/* The Copilot in the layout the person chose (components/copilot/layout.tsx). */}
+            <CopilotProvider>
+              <AppShell
+                header={<ProjectSwitcher />}
+                navigation={<ProjectNavigation />}
+                breadcrumbs={<ProjectBreadcrumbs />}
+                actions={
+                  <>
+                    <CommandMenu />
+                    <CopilotButton />
+                  </>
+                }
+                aside={<CopilotDock />}
+                pageEnd={<CopilotInline />}
+              >
+                <Outlet />
+                {/* Dialogs and pickers apps open (components/apps, docs/APPS.md). */}
+                <AppOverlays />
+                <CopilotOverlays />
+              </AppShell>
+            </CopilotProvider>
           </WorkspaceContext>
         </Show>
       </Loading>
