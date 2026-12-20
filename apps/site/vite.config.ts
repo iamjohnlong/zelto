@@ -11,11 +11,11 @@ import { defineConfig, type Plugin } from "vite";
 function links(command: "build" | "serve"): Record<string, string> {
   const env = process.env;
   return {
-    SITE_URL: (env.SITE_URL ?? "https://zelto.example.com").replace(/\/$/, ""),
+    SITE_URL: (env.SITE_URL ?? "https://zelto.dev").replace(/\/$/, ""),
     REPO_URL: (env.SITE_REPO_URL ?? "https://github.com/iamjohnlong/zelto").replace(/\/$/, ""),
     DOCS_URL: (
       env.SITE_DOCS_URL ??
-      (command === "serve" ? "http://localhost:3002" : "https://docs.zelto.example.com")
+      (command === "serve" ? "http://localhost:3002" : "https://docs.zelto.dev")
     ).replace(/\/$/, ""),
   };
 }

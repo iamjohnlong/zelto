@@ -1102,7 +1102,7 @@ const sweepAlphaId = await entry(
     summary:
       "A showcase entry that fills every field type Zelto supports, from rich text to two-way references.",
     notes:
-      "## Editor notes\n\n- Covers **every** field type\n- Published in English and German\n\nSee the [Zelto docs](https://docs.zelto.example.com) for details.",
+      "## Editor notes\n\n- Covers **every** field type\n- Published in English and German\n\nSee the [Zelto docs](https://docs.zelto.dev) for details.",
     slug: "sweep-alpha",
     content: {
       type: "doc",
@@ -1118,7 +1118,7 @@ const sweepAlphaId = await entry(
             {
               type: "link",
               attrs: {
-                href: "https://docs.zelto.example.com",
+                href: "https://docs.zelto.dev",
                 target: "_blank",
                 rel: "noopener noreferrer nofollow",
                 class: null,
@@ -1179,7 +1179,7 @@ const sweepAlphaId = await entry(
     accent: "#3b82f6",
     place: { lat: 52.520008, lng: 13.404954 },
     contact: "editors@zelto.example.com",
-    website: "https://zelto.example.com",
+    website: "https://zelto.dev",
     meta: { audience: "editors", level: 3, tags: ["showcase", "sweep"] },
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the code field holds TypeScript source
     snippet: "export function greet(name: string): string {\n  return `Hello, ${name}!`;\n}",

@@ -2,8 +2,8 @@
 
 Zelto is an open-source (MIT) alternative to Hygraph, built on [Convex](https://convex.dev): a headless, GraphQL-first, real-time CMS you can host yourself. Every feature is free and self-hostable; nothing is gated behind a plan. It covers Hygraph's feature set (content modeling, localization, stages, releases, workflows, permissions, federation) and goes past it with schema changesets shared by the visual builder, schema-as-code and an AI Copilot, live content over WebSockets, and unlimited locales, stages and environments.
 
-- Website: <https://zelto.example.com>
-- Documentation: <https://docs.zelto.example.com> (the same pages as [`docs/`](docs/FEATURES.md), built by `apps/docs`)
+- Website: <https://zelto.dev>
+- Documentation: <https://docs.zelto.dev> (the same pages as [`docs/`](docs/FEATURES.md), built by `apps/docs`)
 - Repository: <https://github.com/iamjohnlong/zelto>
 
 ## Highlights
@@ -82,9 +82,9 @@ The full list, with a phase for each feature, is the [feature catalog](docs/FEAT
 
 ### AI
 
-All AI runs on your own provider key, with budgets per project, user and agent ([AI](docs/AI.md)).
+All AI runs on your own provider keys (Anthropic, OpenAI or any OpenAI-compatible server), with the models and versions each project picks, and budgets per project, user and agent ([AI](docs/AI.md)).
 
-- Model Copilot designs and edits the schema from a description or sample data, as a changeset you review.
+- The Copilot designs and edits the schema from a description or sample data, as a changeset you review. It reads, edits and writes entries' drafts in your name, asks before it publishes, and answers questions from Zelto's docs. Five layouts (docked sidebar, floating panel, inline ask bar, command bar, writing mode with a live preview) hold the same conversation, and nightly quality tests check it against real models.
 - AI Assist on fields; content agents (translator, SEO and GEO, summarizer, tagger, link checker, content health) that end in a field-level diff review ([GEO](docs/GEO.md)).
 - A Studio agent bridge so an agent can work with the open screen, plus semantic search and related content ([semantic search](docs/SEMANTIC-SEARCH.md)).
 
@@ -118,7 +118,7 @@ ZELTO_USERNAME=owner ZELTO_PASSWORD='choose-a-password' pnpm --filter @zelto/bac
 
 It signs up that user if the install has none, creates the `demo` project, and only adds what's missing, so it's safe to run again. Then sign in to the Studio as that user and open the starter at http://localhost:3001.
 
-To use the AI features locally, set your Anthropic key with `pnpm ai:key` (it isn't shown on screen).
+To use the AI features locally, set your Anthropic key with `pnpm ai:key` (it isn't shown on screen). Other providers are in [docs/AI.md](docs/AI.md).
 
 Other tasks: `pnpm typecheck`, `pnpm test`, `pnpm lint`, `pnpm build`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a change needs.
 
@@ -223,7 +223,7 @@ The workspace uses pnpm workspaces with a version catalog (`pnpm-workspace.yaml`
 
 ## Documentation
 
-The full documentation is at <https://docs.zelto.example.com>. Good places to start:
+The full documentation is at <https://docs.zelto.dev>. Good places to start:
 
 - [Feature catalog](docs/FEATURES.md), [roadmap](docs/ROADMAP.md) and [architecture](docs/ARCHITECTURE.md)
 - [Installing the packages](docs/INSTALLING.md) and [framework starters](docs/STARTERS.md)

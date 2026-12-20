@@ -285,7 +285,7 @@ Next steps (in packages/backend${deployKey ? ", with CONVEX_DEPLOY_KEY still set
        pnpm exec convex env set ${deployKey ? "" : "--prod "}SITE_URL ${studioUrl ?? "<studio url>"}
      Use the Studio's final origin: a custom domain, if you add one, changes it.
   2. Optional:
-       pnpm exec convex env set ANTHROPIC_API_KEY sk-ant-…   # Model Copilot, AI Assist
+       pnpm exec convex env set ANTHROPIC_API_KEY sk-ant-…   # Copilot, AI Assist (or OPENAI_API_KEY; docs/AI.md)
        pnpm exec convex env set AUTH_GITHUB_ID …              # and AUTH_GITHUB_SECRET; Google, Discord, Apple alike
        pnpm exec convex env set AUTH_RESEND_KEY …             # and AUTH_EMAIL_FROM: email sign-in links
      OAuth callbacks: ${siteUrl}/oauth/<provider>/callback. OAuth credentials take effect on

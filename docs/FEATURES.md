@@ -235,15 +235,16 @@ Zelto is an open-source (MIT) headless, GraphQL-native, federated CMS built on C
 
 ## 15. AI & agents
 
-All AI features use the user's own provider key via the Convex Agent component. Usage is budgeted per project, and every write is reviewable.
+All AI features use the user's own provider keys (Anthropic, OpenAI, any OpenAI-compatible server) via the Convex Agent component, with the models and versions each project picks under Settings → AI. Usage is budgeted per project, and every write is reviewable.
 
 - **AI-01 (P1):** Model Copilot (see MOD-11). Its tools are:
   - `getSchema`, `proposeChangeset`, `explainChangeset`;
   - `generateSampleEntries`;
   - `readEntries`, `updateEntry` and `createEntry` (drafts, undoable), and `publishEntry` (publishes only when the person confirms);
   - `inferSchemaFromSample` (JSON, CSV, URL: `inferSchemaFromUrl`);
-  - `importFromExport` (Contentful, Sanity, Hygraph, Strapi, Payload, WordPress).
-    Its schema changes are always a draft changeset. Origin: ST (AI modeling), N (changeset-native, multi-source import).
+  - `importFromExport` (Contentful, Sanity, Hygraph, Strapi, Payload, WordPress);
+  - `readDocs` (Zelto's own documentation, to answer how-to questions).
+    Its schema changes are always a draft changeset. It shows in one of five layouts each person picks (docked sidebar, floating panel, inline ask bar, command bar, writing mode with a live preview), and marks the fields it changes in the open editor with Undo and Keep. Each conversation picks its model when it starts, and can later move only to another model of the same provider. Quality tests run its scenarios against real models every night. Origin: ST (AI modeling), N (changeset-native, multi-source import).
 - **AI-02 (P1):** AI Assist on fields: generate, rewrite, shorten, expand, fix grammar, SEO title and description, alt text. Per-field instructions. Origin: H, S, C.
 - **AI-03 (P2):** content agents: Translator (with glossary), SEO & GEO expert, Summarizer, Tagger, Link checker, Content health (decay, broken links, missing alt text).
   - They run manually, in bulk (up to 500 entries), on a schedule, or as workflow steps.

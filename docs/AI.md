@@ -55,7 +55,7 @@ Every AI call is metered per project. Budgets, per-person allowances and rate li
 
 ## Copilot
 
-**✦ Copilot** in a project's header (or ⌘J) opens a chat beside the page you're on. Each member has one conversation per environment; **New chat** starts over.
+**✦ Copilot** in a project's header (or ⌘J) opens a chat beside the page you're on. Each member has one conversation per environment; **New chat** starts over. Replies are formatted: headings, lists, tables, task lists, quotes, links (which open in a new tab) and code blocks with a copy button.
 
 **Layouts.** The ▾ next to **✦ Copilot** chooses where the Copilot shows. Hovering a layout in the picker previews it, and clicking keeps it. The choice is saved with your account, so it follows you to other browsers.
 
