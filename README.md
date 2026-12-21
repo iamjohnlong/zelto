@@ -227,6 +227,7 @@ The full documentation is at <https://docs.zelto.dev>. Good places to start:
 
 - [Feature catalog](docs/FEATURES.md), [roadmap](docs/ROADMAP.md) and [architecture](docs/ARCHITECTURE.md)
 - [Installing the packages](docs/INSTALLING.md) and [framework starters](docs/STARTERS.md)
+- [Selling with Stripe Checkout](docs/STRIPE-CHECKOUT.md): a small store without a commerce platform
 - [Self-hosting](docs/SELF-HOSTING.md), [deploying to Convex Cloud](docs/DEPLOY.md), [backups](docs/BACKUPS.md)
 - [GraphQL Content API](docs/CONTENT-API.md) and [Management API](docs/MANAGEMENT-API.md)
 - [Schema as code (CLI)](docs/SCHEMA-AS-CODE.md) and [TypeScript types](docs/TYPEGEN.md)

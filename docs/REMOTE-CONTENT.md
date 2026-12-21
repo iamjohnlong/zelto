@@ -131,6 +131,8 @@ Zelto uses its own cache table instead of the Action Cache component: stale-if-e
 
 ## Presets
 
+The presets read products that live in a commerce platform. To keep them in Zelto instead and take payments with Stripe Checkout, see [Selling with Stripe Checkout](./STRIPE-CHECKOUT.md).
+
 **Settings → Remote sources → Add source** offers three commerce presets. A preset asks only for its inputs (secret inputs are stored as secrets of the same name) and is configuration only: everything it fills in stays editable.
 
 | Preset        | Inputs                                                  | What it sets up                                                                                                                                                               |

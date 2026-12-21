@@ -91,6 +91,7 @@ const GROUPS: { name: string; docs: string[] }[] = [
       "docs/WEBHOOKS.md",
       "docs/TYPEGEN.md",
       "docs/STARTERS.md",
+      "docs/STRIPE-CHECKOUT.md",
       "docs/IMPORT-EXPORT.md",
     ],
   },
