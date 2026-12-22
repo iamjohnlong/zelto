@@ -140,3 +140,587 @@ body {
 mark {
   @apply rounded-sm bg-brand-soft text-inherit;
 }
+
+/* ── Code blocks (highlighted at build time by Shiki, render.ts) ───────────────────────────── */
+:root {
+  --code-bg: #fbfbfc;
+  --code-head: #f4f4f6;
+  --code-font:
+    ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+}
+[data-theme="dark"] {
+  --code-bg: #0d0d10;
+  --code-head: #131317;
+}
+.doc .code-block {
+  position: relative;
+  margin-block: 1.25rem;
+  overflow: hidden;
+  border: 1px solid var(--docs-line);
+  border-radius: 0.875rem;
+  background: var(--code-bg);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.04),
+    0 8px 24px -12px rgb(24 24 27 / 0.12);
+}
+[data-theme="dark"] .doc .code-block {
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.03) inset,
+    0 12px 32px -16px rgb(0 0 0 / 0.7);
+}
+.doc .code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.9rem;
+  border-bottom: 1px solid var(--docs-line);
+  background: var(--code-head);
+}
+.doc .code-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--docs-muted);
+}
+.doc .code-lang::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--lang, var(--docs-muted));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--lang, var(--docs-muted)) 18%, transparent);
+}
+.code-block[data-lang="ts"],
+.code-block[data-lang="typescript"],
+.code-block[data-lang="tsx"] {
+  --lang: #3178c6;
+}
+.code-block[data-lang="js"],
+.code-block[data-lang="javascript"],
+.code-block[data-lang="jsx"] {
+  --lang: #eab308;
+}
+.code-block[data-lang="sh"],
+.code-block[data-lang="bash"],
+.code-block[data-lang="shell"] {
+  --lang: #22c55e;
+}
+.code-block[data-lang="json"],
+.code-block[data-lang="jsonc"] {
+  --lang: #f59e0b;
+}
+.code-block[data-lang="graphql"] {
+  --lang: #e535ab;
+}
+.code-block[data-lang="yaml"],
+.code-block[data-lang="yml"] {
+  --lang: #ef4444;
+}
+.code-block[data-lang="html"] {
+  --lang: #e34c26;
+}
+.code-block[data-lang="vue"] {
+  --lang: #42b883;
+}
+.code-block[data-lang="http"],
+.code-block[data-lang="caddyfile"],
+.code-block[data-lang="cron"] {
+  --lang: #06b6d4;
+}
+.code-block[data-lang="markdown"],
+.code-block[data-lang="md"],
+.code-block[data-lang="diff"] {
+  --lang: #8b5cf6;
+}
+.doc .code-block pre {
+  margin: 0;
+  overflow-x: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.95rem 1.1rem;
+  font-family: var(--code-font);
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  tab-size: 2;
+}
+.doc .code-block pre code {
+  font-family: inherit;
+  font-size: inherit;
+}
+.doc .code-block.is-bare pre {
+  padding-right: 5.5rem;
+}
+.shiki span {
+  color: var(--shiki-light);
+  font-style: var(--shiki-light-font-style);
+  font-weight: var(--shiki-light-font-weight);
+}
+[data-theme="dark"] .shiki span {
+  color: var(--shiki-dark);
+  font-style: var(--shiki-dark-font-style);
+  font-weight: var(--shiki-dark-font-weight);
+}
+.doc pre::-webkit-scrollbar {
+  height: 8px;
+}
+.doc pre::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--docs-muted) 35%, transparent);
+}
+
+/* Buttons in code and diagram headers. */
+.doc :is(.code-copy, .diagram-actions button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 0.5rem;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--docs-muted);
+  transition:
+    color 150ms,
+    background-color 150ms;
+}
+.doc :is(.code-copy, .diagram-actions button):hover {
+  background: color-mix(in oklab, var(--docs-ink) 7%, transparent);
+  color: var(--docs-ink);
+}
+.doc :is(.code-copy, .diagram-actions button):focus-visible {
+  outline: 2px solid var(--docs-brand);
+  outline-offset: 1px;
+}
+.doc .icon {
+  width: 0.9rem;
+  height: 0.9rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.doc :is(.code-copy, .diagram-copy).is-copied {
+  color: #16a34a;
+}
+[data-theme="dark"] .doc :is(.code-copy, .diagram-copy).is-copied {
+  color: #4ade80;
+}
+.doc .diagram-source-toggle[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--docs-brand) 14%, transparent);
+  color: var(--docs-brand);
+}
+.doc .code-block.is-bare .code-copy {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  border: 1px solid var(--docs-line);
+  background: var(--code-head);
+  opacity: 0;
+}
+.doc .code-block.is-bare:is(:hover, :focus-within) .code-copy {
+  opacity: 1;
+}
+
+/* ── Diagrams (drawn at build time by Mermaid, render.ts; motion and focus in enhance.ts) ──── */
+:root {
+  --dg-canvas: #fcfcfd;
+  --dg-dot: #e2e2e7;
+  --dg-glow: rgb(99 102 241 / 0.09);
+  --dg-node: #ffffff;
+  --dg-node-border: #c7c9f5;
+  --dg-text: #18181b;
+  --dg-line: #a1a1aa;
+  --dg-flow: #6366f1;
+  --dg-a: #6366f1;
+  --dg-b: #d946ef;
+  --dg-shadow: drop-shadow(0 1px 1px rgb(24 24 27 / 0.05))
+    drop-shadow(0 6px 14px rgb(79 70 229 / 0.1));
+}
+[data-theme="dark"] {
+  --dg-canvas: #0c0c0f;
+  --dg-dot: #25252c;
+  --dg-glow: rgb(129 140 248 / 0.14);
+  --dg-node: #16161b;
+  --dg-node-border: #3a3b6b;
+  --dg-text: #f4f4f5;
+  --dg-line: #5b5b66;
+  --dg-flow: #a5b4fc;
+  --dg-a: #818cf8;
+  --dg-b: #e879f9;
+  --dg-shadow: drop-shadow(0 8px 18px rgb(0 0 0 / 0.55));
+}
+:is(.diagram, .diagram-dialog) {
+  --mermaid-fontFamily: "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif;
+  --mermaid-strokeWidth: 1.5px;
+  --mermaid-background: var(--dg-canvas);
+  --mermaid-mainBkg: var(--dg-node);
+  --mermaid-primaryColor: var(--dg-node);
+  --mermaid-primaryBorderColor: var(--dg-node-border);
+  --mermaid-nodeBorder: var(--dg-node-border);
+  --mermaid-primaryTextColor: var(--dg-text);
+  --mermaid-nodeTextColor: var(--dg-text);
+  --mermaid-textColor: var(--dg-text);
+  --mermaid-titleColor: var(--dg-text);
+  --mermaid-lineColor: var(--dg-line);
+  --mermaid-arrowheadColor: var(--dg-line);
+  --mermaid-edgeLabelBackground: var(--dg-node);
+  --mermaid-flowchartEdgeLabelBackground: var(--dg-node);
+  --mermaid-flowchartEdgeLabelColor: var(--docs-muted);
+  --mermaid-clusterBkg: color-mix(in oklab, var(--dg-a) 4%, var(--dg-canvas));
+  --mermaid-clusterBorder: var(--dg-node-border);
+  --mermaid-stateBkg: var(--dg-node);
+  --mermaid-stateLabelColor: var(--dg-text);
+  --mermaid-stateEdgeLabelBackground: var(--dg-node);
+  --mermaid-stateEdgeLabelColor: var(--docs-muted);
+  --mermaid-transitionColor: var(--dg-line);
+  --mermaid-transitionLabelColor: var(--docs-muted);
+  --mermaid-actorBkg: var(--dg-node);
+  --mermaid-actorBorder: var(--dg-node-border);
+  --mermaid-actorTextColor: var(--dg-text);
+  --mermaid-actorLineColor: color-mix(in oklab, var(--dg-line) 55%, transparent);
+  --mermaid-signalColor: var(--dg-line);
+  --mermaid-signalTextColor: var(--dg-text);
+  --mermaid-noteBkgColor: color-mix(in oklab, #f59e0b 12%, var(--dg-node));
+  --mermaid-noteBorderColor: color-mix(in oklab, #f59e0b 45%, var(--dg-node));
+  --mermaid-noteTextColor: var(--dg-text);
+  --mermaid-gradientStart: var(--dg-a);
+  --mermaid-gradientStop: var(--dg-b);
+  --mermaid-dropShadow: var(--dg-shadow);
+}
+
+.doc .diagram {
+  position: relative;
+  isolation: isolate;
+  margin-block: 1.75rem;
+  overflow: hidden;
+  border: 1px solid var(--docs-line);
+  border-radius: 1rem;
+  background:
+    radial-gradient(circle at 1px 1px, var(--dg-dot) 1px, transparent 0) 0 0 / 18px 18px,
+    radial-gradient(70% 90% at 50% 0%, var(--dg-glow), transparent 70%),
+    var(--dg-canvas);
+  box-shadow: 0 18px 40px -28px rgb(79 70 229 / 0.35);
+}
+/* A gradient hairline over the border. */
+.doc .diagram::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    120deg,
+    color-mix(in oklab, var(--dg-a) 70%, transparent),
+    transparent 30%,
+    transparent 70%,
+    color-mix(in oklab, var(--dg-b) 70%, transparent)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.doc .diagram-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4rem 0.45rem 0.4rem 0.9rem;
+  border-bottom: 1px solid color-mix(in oklab, var(--docs-line) 70%, transparent);
+  background: color-mix(in oklab, var(--dg-canvas) 70%, transparent);
+  backdrop-filter: blur(6px);
+}
+.diagram-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--docs-muted);
+}
+.diagram-dot {
+  position: relative;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, var(--dg-a), var(--dg-b));
+}
+.diagram-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+}
+.doc .diagram-actions {
+  display: inline-flex;
+  gap: 0.15rem;
+}
+.doc .diagram-canvas {
+  display: grid;
+  place-items: center;
+  overflow-x: auto;
+  padding: 1.75rem 1.5rem;
+}
+.doc .diagram.is-source .diagram-canvas {
+  display: none;
+}
+.doc .diagram-source {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in oklab, var(--code-bg) 85%, transparent);
+  padding: 1rem 1.25rem;
+  font-family: var(--code-font);
+}
+
+/* Inside the SVG: rounded shapes, Inter, the participants' colors, and focus. */
+:is(.diagram, .diagram-dialog) svg {
+  font-weight: 500;
+  overflow: visible;
+}
+.doc .diagram-canvas svg {
+  height: auto;
+}
+:is(.diagram, .diagram-dialog) svg .edgeLabel rect {
+  rx: 8px;
+  ry: 8px;
+  stroke: color-mix(in oklab, var(--docs-line) 80%, transparent);
+}
+:is(.diagram, .diagram-dialog) svg :is(.node, .cluster) rect:not(.label-container *) {
+  rx: 10px;
+  ry: 10px;
+}
+:is(.diagram, .diagram-dialog) svg .participant {
+  --hue: #6366f1;
+}
+:is(.diagram, .diagram-dialog) svg .participant[data-hue="1"] {
+  --hue: #14b8a6;
+}
+:is(.diagram, .diagram-dialog) svg .participant[data-hue="2"] {
+  --hue: #f59e0b;
+}
+:is(.diagram, .diagram-dialog) svg .participant[data-hue="3"] {
+  --hue: #0ea5e9;
+}
+:is(.diagram, .diagram-dialog) svg .participant[data-hue="4"] {
+  --hue: #f43f5e;
+}
+:is(.diagram, .diagram-dialog) svg .participant[data-hue="5"] {
+  --hue: #8b5cf6;
+}
+:is(.diagram, .diagram-dialog) svg rect.actor {
+  fill: color-mix(in oklab, var(--hue) 11%, var(--dg-node));
+  stroke: color-mix(in oklab, var(--hue) 60%, var(--dg-node));
+  rx: 12px;
+  ry: 12px;
+}
+:is(.diagram, .diagram-dialog) svg .actor-line {
+  stroke-dasharray: 2 6;
+  stroke-linecap: round;
+}
+
+/* The light that travels along edges and messages. */
+:is(.diagram, .diagram-dialog) svg .flow {
+  fill: none;
+  stroke: var(--dg-flow);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 10 300;
+  stroke-dashoffset: 12;
+  opacity: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px var(--dg-flow)) drop-shadow(0 0 8px var(--dg-flow));
+}
+/* Motion only for those who haven't asked for less: the light along the edges, the entrance
+   once a diagram scrolls into view (enhance.ts), and the pulse of the header's dot. */
+@media (prefers-reduced-motion: no-preference) {
+  :is(.diagram, .diagram-dialog) svg.is-revealed .flow {
+    animation: dg-flow 2.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    animation-delay: calc(var(--i, 0) * 0.45s + 0.9s);
+  }
+  :is(.diagram, .diagram-dialog) svg.mermaid-sequence.is-revealed .flow {
+    animation-duration: calc(var(--steps, 1) * 1.15s);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+    animation-delay: calc(var(--i, 0) * 1.15s + 0.9s);
+  }
+  :is(.diagram, .diagram-dialog)
+    svg.is-waiting
+    :is(.nodes > g, .clusters > g, .participant, .edgePaths, .edgeLabels, .messages, .notes) {
+    opacity: 0;
+  }
+  :is(.diagram, .diagram-dialog) svg.is-revealed :is(.nodes > g, .clusters > g, .participant) {
+    animation: dg-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+    animation-delay: calc(var(--i, 0) * 70ms);
+  }
+  :is(.diagram, .diagram-dialog) svg.is-revealed :is(.edgePaths, .edgeLabels, .messages, .notes) {
+    animation: dg-fade 0.8s ease backwards;
+    animation-delay: 0.3s;
+  }
+  .diagram-dot::after {
+    animation: dg-ping 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.diagram, .diagram-dialog) svg .flow {
+    display: none;
+  }
+}
+
+/* Focus: pointing at a shape keeps it and what it connects to, and dims the rest. */
+:is(.diagram, .diagram-dialog)
+  svg
+  :is(.nodes > g, .participant, .edgePaths > g, .edgeLabel, .message) {
+  transition: opacity 200ms ease;
+}
+:is(.diagram, .diagram-dialog)
+  svg.is-focusing
+  :is(.nodes > g, .participant, .edgePaths > g, .edgeLabel, .message):not(.is-related, .is-focus) {
+  opacity: 0.16;
+}
+:is(.diagram, .diagram-dialog) svg :is(.nodes > g, .participant) {
+  cursor: default;
+}
+:is(.diagram, .diagram-dialog) svg .is-focus > :is(rect, path, circle, polygon),
+:is(.diagram, .diagram-dialog) svg .participant.is-focus rect.actor {
+  stroke: var(--dg-flow);
+  stroke-width: 2.5px;
+}
+:is(.diagram, .diagram-dialog)
+  svg
+  :is(.edgePaths > g, .message).is-related
+  > :is(path, line, polygon):not(.flow) {
+  stroke: var(--dg-flow);
+}
+:is(.diagram, .diagram-dialog)
+  svg
+  :is(.edgePaths > g, .message).is-related
+  > :is(.marker, .arrowhead) {
+  fill: var(--dg-flow);
+}
+
+/* Full screen (enhance.ts). */
+.diagram-dialog {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 1px 1px, var(--dg-dot) 1px, transparent 0) 0 0 / 22px 22px,
+    radial-gradient(60% 60% at 50% 0%, var(--dg-glow), transparent 70%),
+    var(--dg-canvas);
+  color: var(--docs-ink);
+}
+.diagram-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: dg-fade 0.25s ease;
+}
+.diagram-dialog::backdrop {
+  background: rgb(0 0 0 / 0.4);
+  backdrop-filter: blur(4px);
+}
+.diagram-dialog-bar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.6rem 0.75rem 0.6rem 1.1rem;
+  border-bottom: 1px solid var(--docs-line);
+  background: color-mix(in oklab, var(--dg-canvas) 80%, transparent);
+  backdrop-filter: blur(8px);
+}
+.diagram-hint {
+  margin-right: auto;
+  font-size: 0.75rem;
+  color: var(--docs-muted);
+}
+.diagram-zoom {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--docs-line);
+  border-radius: 0.6rem;
+  background: var(--dg-node);
+}
+.diagram-zoom button,
+.diagram-close {
+  min-width: 2.1rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--docs-muted);
+}
+.diagram-dialog-bar .diagram-close {
+  border-radius: 0.6rem;
+}
+.diagram-zoom .diagram-zoom-level {
+  min-width: 3.6rem;
+  border-inline: 1px solid var(--docs-line);
+}
+.diagram-zoom button:hover,
+.diagram-dialog-bar .diagram-close:hover {
+  background: color-mix(in oklab, var(--docs-ink) 7%, transparent);
+  color: var(--docs-ink);
+}
+.diagram-stage {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+}
+.diagram-stage.is-dragging {
+  cursor: grabbing;
+}
+.diagram-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+@keyframes dg-flow {
+  0% {
+    stroke-dashoffset: 12;
+    opacity: 0;
+  }
+  12%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+@keyframes dg-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+  }
+}
+@keyframes dg-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes dg-ping {
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}

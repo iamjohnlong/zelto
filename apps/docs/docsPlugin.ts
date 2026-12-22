@@ -6,8 +6,9 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
-import { Marked } from "marked";
+import { Marked, type Tokens } from "marked";
 import type { Plugin, ViteDevServer } from "vite";
+import { createRenderer } from "./render.ts";
 
 const VIRTUAL_ID = "virtual:zelto-docs";
 const RESOLVED_ID = `\0${VIRTUAL_ID}`;
@@ -123,6 +124,9 @@ export interface DocSection {
   text: string;
 }
 
+/** A ```mermaid block, drawn before the parse (render.ts). */
+type DiagramToken = Tokens.Code & { diagram?: string };
+
 interface Source {
   file: string;
   markdown: string;
@@ -149,7 +153,12 @@ function plain(markdown: string): string {
     .trim();
 }
 
-function loadSources(root: string, base: string, repoUrl: string | undefined): Source[] {
+async function loadSources(
+  root: string,
+  base: string,
+  repoUrl: string | undefined,
+): Promise<Source[]> {
+  const render = await createRenderer();
   const files = [
     "README.md",
     "CONTRIBUTING.md",
@@ -177,89 +186,106 @@ function loadSources(root: string, base: string, repoUrl: string | undefined): S
     return file.startsWith("docs/research/") ? listed.length + 1 : listed.length;
   };
 
-  const sources = files.map((file): Source => {
-    const markdown = readFileSync(join(root, file), "utf8");
-    const headings: DocHeading[] = [];
-    const sections: DocSection[] = [];
-    const seen: Record<string, number> = {};
-    const slug = known[file] ?? "";
+  const sources = await Promise.all(
+    files.map(async (file): Promise<Source> => {
+      const markdown = readFileSync(join(root, file), "utf8");
+      const headings: DocHeading[] = [];
+      const sections: DocSection[] = [];
+      const seen: Record<string, number> = {};
+      const slug = known[file] ?? "";
 
-    const marked = new Marked({
-      gfm: true,
-      renderer: {
-        heading({ tokens, depth }) {
-          const text = this.parser
-            .parseInline(tokens, this.parser.textRenderer)
-            .replace(/&(amp|lt|gt|quot|#39);/g, (_, name: string) => ENTITIES[name] ?? "");
-          let id = anchor(text);
-          const count = seen[id] ?? 0;
-          seen[id] = count + 1;
-          if (count > 0) id = `${id}-${count}`;
-          headings.push({ depth, id, text });
-          const inner = this.parser.parseInline(tokens);
-          return `<h${depth} id="${id}">${inner}<a class="anchor" href="#${id}" aria-label="Link to this section">#</a></h${depth}>\n`;
+      const marked = new Marked({
+        gfm: true,
+        renderer: {
+          heading({ tokens, depth }) {
+            const text = this.parser
+              .parseInline(tokens, this.parser.textRenderer)
+              .replace(/&(amp|lt|gt|quot|#39);/g, (_, name: string) => ENTITIES[name] ?? "");
+            let id = anchor(text);
+            const count = seen[id] ?? 0;
+            seen[id] = count + 1;
+            if (count > 0) id = `${id}-${count}`;
+            headings.push({ depth, id, text });
+            const inner = this.parser.parseInline(tokens);
+            return `<h${depth} id="${id}">${inner}<a class="anchor" href="#${id}" aria-label="Link to this section">#</a></h${depth}>\n`;
+          },
+          code(token) {
+            return (token as DiagramToken).diagram ?? render.code(token.text, token.lang);
+          },
+          link({ href, tokens }) {
+            const inner = this.parser.parseInline(tokens);
+            if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("#")) {
+              const external = /^https?:/i.test(href);
+              return `<a href="${href}"${external ? ' rel="noopener" target="_blank"' : ""}>${inner}</a>`;
+            }
+            // A repository-relative link: another doc becomes its page, anything else its source.
+            const [path = "", hash] = href.split("#");
+            const target = posix
+              .normalize(posix.join(posix.dirname(file), path))
+              .replace(/\/$/, "");
+            const page = known[target];
+            if (page !== undefined) {
+              return `<a href="${base}${page ? `${page}/` : ""}${hash ? `#${hash}` : ""}">${inner}</a>`;
+            }
+            return repoUrl
+              ? `<a href="${repoUrl}/${target}" rel="noopener" target="_blank">${inner}</a>`
+              : `<span class="repo-path" title="${target}">${inner}</span>`;
+          },
         },
-        link({ href, tokens }) {
-          const inner = this.parser.parseInline(tokens);
-          if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("#")) {
-            const external = /^https?:/i.test(href);
-            return `<a href="${href}"${external ? ' rel="noopener" target="_blank"' : ""}>${inner}</a>`;
-          }
-          // A repository-relative link: another doc becomes its page, anything else its source.
-          const [path = "", hash] = href.split("#");
-          const target = posix.normalize(posix.join(posix.dirname(file), path)).replace(/\/$/, "");
-          const page = known[target];
-          if (page !== undefined) {
-            return `<a href="${base}${page ? `${page}/` : ""}${hash ? `#${hash}` : ""}">${inner}</a>`;
-          }
-          return repoUrl
-            ? `<a href="${repoUrl}/${target}" rel="noopener" target="_blank">${inner}</a>`
-            : `<span class="repo-path" title="${target}">${inner}</span>`;
-        },
-      },
-    });
+      });
 
-    const tokens = marked.lexer(markdown);
-    const html = marked
-      .parser(tokens)
-      .replace(/<table>/g, '<div class="table-wrap"><table>')
-      .replace(/<\/table>/g, "</table></div>");
+      const tokens = marked.lexer(markdown);
+      // Diagrams render asynchronously, so they're drawn before the synchronous parse.
+      const diagrams: DiagramToken[] = [];
+      marked.walkTokens(tokens, (token) => {
+        if (token.type === "code" && token.lang === "mermaid") diagrams.push(token as DiagramToken);
+      });
+      await Promise.all(
+        diagrams.map(async (token, i) => {
+          token.diagram = await render.diagram(token.text, `${slug || "index"}-diagram-${i}`);
+        }),
+      );
+      const html = marked
+        .parser(tokens)
+        .replace(/<table>/g, '<div class="table-wrap"><table>')
+        .replace(/<\/table>/g, "</table></div>");
 
-    // Search sections follow the rendered headings, so their ids match the page's anchors.
-    let section: DocSection = { slug, id: "", heading: "", text: "" };
-    let headingIndex = 0;
-    let description = "";
-    for (const token of tokens) {
-      const heading = token.type === "heading" ? headings[headingIndex++] : undefined;
-      if (heading) {
-        sections.push(section);
-        section = { slug, id: heading.id, heading: heading.text, text: "" };
-      } else {
-        if (!description && token.type === "paragraph") description = plain(token.raw);
-        section.text += ` ${plain(token.raw)}`;
+      // Search sections follow the rendered headings, so their ids match the page's anchors.
+      let section: DocSection = { slug, id: "", heading: "", text: "" };
+      let headingIndex = 0;
+      let description = "";
+      for (const token of tokens) {
+        const heading = token.type === "heading" ? headings[headingIndex++] : undefined;
+        if (heading) {
+          sections.push(section);
+          section = { slug, id: heading.id, heading: heading.text, text: "" };
+        } else {
+          if (!description && token.type === "paragraph") description = plain(token.raw);
+          section.text += ` ${plain(token.raw)}`;
+        }
       }
-    }
-    sections.push(section);
-    const title = headings.find((heading) => heading.depth === 1)?.text;
+      sections.push(section);
+      const title = headings.find((heading) => heading.depth === 1)?.text;
 
-    return {
-      file,
-      markdown,
-      html,
-      sections: sections
-        .filter((s) => s.heading || s.text.trim())
-        .map((s) => ({ ...s, text: s.text.trim() })),
-      page: {
-        slug,
-        title: title || file,
-        group: file.startsWith("docs/research/")
-          ? "Research"
-          : (GROUPS.find((group) => group.docs.includes(file))?.name ?? "More"),
-        description: description.length > 200 ? `${description.slice(0, 197)}…` : description,
-        headings,
-      },
-    };
-  });
+      return {
+        file,
+        markdown,
+        html,
+        sections: sections
+          .filter((s) => s.heading || s.text.trim())
+          .map((s) => ({ ...s, text: s.text.trim() })),
+        page: {
+          slug,
+          title: title || file,
+          group: file.startsWith("docs/research/")
+            ? "Research"
+            : (GROUPS.find((group) => group.docs.includes(file))?.name ?? "More"),
+          description: description.length > 200 ? `${description.slice(0, 197)}…` : description,
+          headings,
+        },
+      };
+    }),
+  );
 
   return sources.sort(
     (a, b) => rank(a.file) - rank(b.file) || a.page.title.localeCompare(b.page.title, "en"),
@@ -293,7 +319,7 @@ function llmsFullTxt(sources: Source[]): string {
 
 export function zeltoDocs(options: { root: string; repoUrl?: string; siteUrl?: string }): Plugin {
   let base = "/";
-  let sources: Source[] | undefined;
+  let sources: Promise<Source[]> | undefined;
   const load = () => {
     sources ??= loadSources(options.root, base, options.repoUrl?.replace(/\/$/, ""));
     return sources;
@@ -302,9 +328,10 @@ export function zeltoDocs(options: { root: string; repoUrl?: string; siteUrl?: s
 
   /** Serves llms.txt, llms-full.txt and the raw Markdown in dev, like the build emits them. */
   function serveText(server: ViteDevServer) {
-    server.middlewares.use((req, res, next) => {
+    server.middlewares.use(async (req, res, next) => {
       const path = (req.url ?? "").split("?")[0]?.slice(base.length) ?? "";
-      const all = load();
+      if (!/\.(md|txt)$/.test(path)) return next();
+      const all = await load();
       const md = all.find((s) => `${s.page.slug || "index"}.md` === path);
       const body =
         path === "llms.txt"
@@ -326,9 +353,9 @@ export function zeltoDocs(options: { root: string; repoUrl?: string; siteUrl?: s
     resolveId(id) {
       return id.startsWith(VIRTUAL_ID) ? `\0${id}` : undefined;
     },
-    load(id) {
+    async load(id) {
       if (!id.startsWith(RESOLVED_ID)) return;
-      const all = load();
+      const all = await load();
       if (id === `${RESOLVED_ID}/sections`) {
         return `export default ${JSON.stringify(all.flatMap((s) => s.sections))};`;
       }
@@ -366,8 +393,8 @@ export function zeltoDocs(options: { root: string; repoUrl?: string; siteUrl?: s
     },
     // After Vite has written index.html, so it can be copied per page.
     enforce: "post",
-    generateBundle(_options, bundle) {
-      const all = load();
+    async generateBundle(_options, bundle) {
+      const all = await load();
       for (const source of all) {
         this.emitFile({
           type: "asset",

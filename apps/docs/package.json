@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "catalog:",
     "@solidjs/web": "catalog:",
     "solid-js": "catalog:"
   },
@@ -20,6 +21,8 @@
     "@types/node": "catalog:",
     "@typescript/native": "catalog:",
     "marked": "catalog:",
+    "mermaid": "catalog:",
+    "shiki": "catalog:",
     "tailwindcss": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:"

@@ -142,6 +142,8 @@ catalog:
 
   # Docs site (apps/docs): Markdown → HTML at build time
   marked: 18.4.0
+  mermaid: 13.0.0
+  shiki: 4.6.1
 
   # Edge cache Worker (packages/edge); 4.172.x and its workerd are under a day old
   wrangler: 4.171.1

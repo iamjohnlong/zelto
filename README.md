@@ -125,9 +125,9 @@ Other tasks: `pnpm typecheck`, `pnpm test`, `pnpm lint`, `pnpm build`. See [CONT
 <details>
 <summary>Running the apps on their own</summary>
 
-- Docs site: `pnpm --filter @zelto/docs dev`. `pnpm --filter @zelto/docs build` writes a static site to `apps/docs/dist` (each page as its own HTML file, plus `llms.txt`, `llms-full.txt` and every page's Markdown) for any static host; set `DOCS_BASE` to serve it under a path and `DOCS_SITE_URL` for absolute links in `llms.txt`.
+- Docs site: `pnpm --filter @zelto/docs dev`. `pnpm --filter @zelto/docs build` writes a static site to `apps/docs/dist` (each page as its own HTML file with its code highlighted and its Mermaid diagrams drawn, plus `llms.txt`, `llms-full.txt` and every page's Markdown) for any static host; set `DOCS_BASE` to serve it under a path and `DOCS_SITE_URL` for absolute links in `llms.txt`.
 - Studio production build without Docker: `pnpm --filter @zelto/studio build`, then `pnpm --filter @zelto/studio start` (port `PORT`, default 3000).
-- Marketing site: `pnpm --filter @zelto/site dev`. `pnpm --filter @zelto/site build` writes a static page to `apps/site/dist`. Its links come from `SITE_URL` (its own origin, for the canonical URL and social image), `SITE_REPO_URL` and `SITE_DOCS_URL`; the defaults are placeholders.
+- Marketing site: `pnpm --filter @zelto/site dev`. `pnpm --filter @zelto/site build` writes a static page to `apps/site/dist`. Its links come from `SITE_URL` (its own origin, for the canonical URL and social image), `SITE_REPO_URL` and `SITE_DOCS_URL`; they default to https://zelto.dev, the GitHub repository and https://docs.zelto.dev.
 
 Unfinished Studio features sit behind flags, off by default. Turn one on with its variable in `apps/studio/.env.local` and restart `pnpm dev`:
 

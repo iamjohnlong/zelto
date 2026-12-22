@@ -1,6 +1,7 @@
 import { loadPage, loadSections, pages } from "virtual:zelto-docs";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { DocSection } from "../docsPlugin";
+import { installEnhancements, revealDiagrams } from "./enhance";
 
 const BASE = import.meta.env.BASE_URL;
 
@@ -40,7 +41,9 @@ export function App(props: { initialHtml: string }) {
   const known = createMemo(() => pages.some((candidate) => candidate.slug === slug()));
   const page = createMemo(() => pages.find((candidate) => candidate.slug === content().slug));
   let searchInput: HTMLInputElement | undefined;
+  let article: HTMLElement | undefined;
   let indexRequested = false;
+  let stopRevealing = () => {};
 
   const results = createMemo(() => {
     const terms = query().toLowerCase().split(/\s+/).filter(Boolean);
@@ -124,7 +127,10 @@ export function App(props: { initialHtml: string }) {
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
     window.addEventListener("popstate", onPop);
+    const removeEnhancements = installEnhancements();
     return () => {
+      removeEnhancements();
+      stopRevealing();
       document.removeEventListener("click", onClick);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("popstate", onPop);
@@ -140,6 +146,8 @@ export function App(props: { initialHtml: string }) {
         location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
       if (target) target.scrollIntoView();
       else window.scrollTo(0, 0);
+      stopRevealing();
+      if (article) stopRevealing = revealDiagrams(article);
     });
   });
 
@@ -292,7 +300,13 @@ export function App(props: { initialHtml: string }) {
               </div>
             }
           >
-            <article class="doc max-w-3xl" innerHTML={content().html} />
+            <article
+              ref={(element) => {
+                article = element;
+              }}
+              class="doc max-w-3xl"
+              innerHTML={content().html}
+            />
           </Show>
         </main>
 
