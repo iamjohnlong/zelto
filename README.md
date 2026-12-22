@@ -105,7 +105,9 @@ Prerequisites:
 
 ```sh
 pnpm install
-pnpm dev        # `convex dev` (backend), the Studio (:3000), the starter (:3001), the docs site (:3002) and the marketing site (:3003)
+# `convex dev` (backend), the Studio (:3000), the starter (:3001),
+# the docs site (:3002) and the marketing site (:3003)
+pnpm dev
 ```
 
 The first `pnpm dev` starts a local Convex backend and writes its URL to `packages/backend/.env.local`. Open the Studio at http://localhost:3000 and sign up: the first account owns the install.
@@ -113,7 +115,8 @@ The first `pnpm dev` starts a local Convex backend and writes its URL to `packag
 To fill a fresh install with demo content (every field type, localized entries, the field-type showcase and the starter's preview links), with `pnpm dev` running:
 
 ```sh
-ZELTO_USERNAME=owner ZELTO_PASSWORD='choose-a-password' pnpm --filter @zelto/backend seed:demo
+ZELTO_USERNAME=owner ZELTO_PASSWORD='choose-a-password' \
+  pnpm --filter @zelto/backend seed:demo
 ```
 
 It signs up that user if the install has none, creates the `demo` project, and only adds what's missing, so it's safe to run again. Then sign in to the Studio as that user and open the starter at http://localhost:3001.
@@ -143,7 +146,8 @@ Run Zelto on your own server with Docker Compose: the open-source Convex backend
 
 ```sh
 cp docker/env.example .env   # set your URLs and ports
-./docker/setup.sh            # admin key, deploys the functions, builds and starts the Studio
+# admin key, deploys the functions, builds and starts the Studio
+./docker/setup.sh
 ```
 
 TLS with Caddy, Postgres, upgrades and the deployment settings are in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md); scheduled backups and restore in [docs/BACKUPS.md](docs/BACKUPS.md).
@@ -153,8 +157,10 @@ TLS with Caddy, Postgres, upgrades and the deployment settings are in [docs/SELF
 One command deploys the backend to Convex Cloud and the Studio, as a static site, to Vercel, Netlify or Cloudflare:
 
 ```sh
-export CONVEX_DEPLOY_KEY='prod:…'   # Convex dashboard → production deployment → Settings → Deploy keys
-pnpm deploy:cloud --host vercel     # or netlify, cloudflare; --dry-run prints the commands
+# Convex dashboard → production deployment → Settings → Deploy keys
+export CONVEX_DEPLOY_KEY='prod:…'
+# or netlify, cloudflare; --dry-run prints the commands
+pnpm deploy:cloud --host vercel
 ```
 
 It checks the deploy key and the host login first, then prints the Studio URL and the deployment settings to set next (`SITE_URL`, AI and OAuth keys). Deploy buttons, Git-connected builds and a GitHub Actions workflow are in [docs/DEPLOY.md](docs/DEPLOY.md).
@@ -197,25 +203,40 @@ Five example sites read the demo content, with live preview and click-to-edit ([
 ## Repository layout
 
 ```
-apps/studio/              Editor app: TanStack Start + Solid 2, ui-sdk components, Tailwind v4
-apps/docs/                Documentation site: renders docs/*.md, with search and llms.txt
+apps/studio/              Editor app: TanStack Start + Solid 2, ui-sdk
+                          components, Tailwind v4
+apps/docs/                Documentation site: renders docs/*.md, with search and
+                          llms.txt
 apps/site/                Marketing site: one static page (Vite + Tailwind)
-packages/core/            Pure TypeScript: schema validators, changeset engine, entry validation, indexing (bundled into the packages that use it)
+packages/core/            Pure TypeScript: schema validators, changeset engine,
+                          entry validation, indexing (bundled into the packages
+                          that use it)
 packages/backend/         Convex schema and functions
-packages/convex-solid/    Convex ↔ TanStack Solid Query bindings and Convex Auth for Solid
+packages/convex-solid/    Convex ↔ TanStack Solid Query bindings and Convex Auth
+                          for Solid
 packages/ui/              Zelto component kit on ui-sdk (@ui-sdk/solid)
-packages/client/          GraphQL Content API client, live queries, rich text rendering
-packages/management/      Typed Management API client (schema, settings, tokens, environments)
-packages/cli/             The `zelto` CLI: schema as code, migrations, environments, import/export, typegen
-packages/importers/       Export bundles and importers from other CMSs (bundled into the CLI)
-packages/app-sdk/         Build Studio apps: the iframe protocol, the SDK, React and Solid bindings
-packages/visual-editing/  Click-to-edit for previews: content source maps, overlay, Studio bridge
-packages/edge/            Optional Cloudflare Worker that caches the Content API at the edge
-examples/starter/         TanStack Start (Solid) site reading the demo content live
+packages/client/          GraphQL Content API client, live queries, rich text
+                          rendering
+packages/management/      Typed Management API client (schema, settings, tokens,
+                          environments)
+packages/cli/             The `zelto` CLI: schema as code, migrations,
+                          environments, import/export, typegen
+packages/importers/       Export bundles and importers from other CMSs (bundled
+                          into the CLI)
+packages/app-sdk/         Build Studio apps: the iframe protocol, the SDK, React
+                          and Solid bindings
+packages/visual-editing/  Click-to-edit for previews: content source maps,
+                          overlay, Studio bridge
+packages/edge/            Optional Cloudflare Worker that caches the Content API
+                          at the edge
+examples/starter/         TanStack Start (Solid) site reading the demo content
+                          live
 examples/starter-*/       The same site on Next.js, Astro, SvelteKit and Nuxt
 examples/app-hello/       A tiny Studio app (docs/APPS.md)
-docker/                   Self-hosting: Dockerfile, production server, setup and backup scripts
-scripts/                  Repository scripts: cloud deploy, dev helpers, package builds
+docker/                   Self-hosting: Dockerfile, production server, setup and
+                          backup scripts
+scripts/                  Repository scripts: cloud deploy, dev helpers, package
+                          builds
 docs/                     The documentation (served by apps/docs)
 ```
 

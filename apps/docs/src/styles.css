@@ -252,8 +252,14 @@ mark {
   font-family: inherit;
   font-size: inherit;
 }
-.doc .code-block.is-bare pre {
-  padding-right: 5.5rem;
+/* Examples are written to 80 columns, which fit the column from 1024px up. Beside the sidebar on
+   narrower screens, and for the rare line that can't be broken (a URL, a crontab entry), lines
+   wrap instead of scrolling. Phones, without the sidebar, scroll. */
+@media (min-width: 768px) {
+  .doc .code-block pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }
 .shiki span {
   color: var(--shiki-light);

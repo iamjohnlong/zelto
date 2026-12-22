@@ -8,9 +8,18 @@ Settings → **Validators** → **New validator**. A validator has a name, a des
 
 ```ts
 interface Context {
-  /** The whole entry as the API returns it (in the locale being checked), by field apiId. */
+  /**
+   * The whole entry as the API returns it (in the locale being checked), by
+   * field apiId.
+   */
   entry: Record<string, unknown>;
-  field: { apiId: string; displayName: string; type: string; list: boolean; path: string };
+  field: {
+    apiId: string;
+    displayName: string;
+    type: string;
+    list: boolean;
+    path: string;
+  };
   model: string;
   locale: string;
   mode: "draft" | "publish";
@@ -19,7 +28,10 @@ interface Context {
 export function validate(value: unknown, context: Context) {
   const digits = String(value).replace(/-/g, "");
   if (!/^\d{13}$/.test(digits)) return "An ISBN has 13 digits";
-  const sum = [...digits].reduce((total, d, i) => total + Number(d) * (i % 2 ? 3 : 1), 0);
+  const sum = [...digits].reduce(
+    (total, d, i) => total + Number(d) * (i % 2 ? 3 : 1),
+    0,
+  );
   return sum % 10 === 0 || "The check digit is wrong";
 }
 ```

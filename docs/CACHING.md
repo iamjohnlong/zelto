@@ -104,9 +104,11 @@ Cached copies keep their `Cache-Tag`, so Cloudflare's purge-by-tag API reaches t
 
 ```sh
 cd packages/edge
-# 1. Point it at your deployment: set ORIGIN_URL in wrangler.jsonc to https://<deployment>.convex.site
+# 1. Point it at your deployment: set ORIGIN_URL in wrangler.jsonc to
+#    https://<deployment>.convex.site
 # 2. The purge bookkeeping
-npx wrangler kv namespace create PURGE_TAGS   # put the id it prints in wrangler.jsonc
+# put the id it prints in wrangler.jsonc
+npx wrangler kv namespace create PURGE_TAGS
 # 3. The shared secret, at least 32 random characters
 npx wrangler secret put PURGE_SECRET
 # 4. Deploy, and route your API hostname (e.g. api.example.com/*) to the Worker

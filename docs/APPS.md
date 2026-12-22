@@ -30,15 +30,31 @@ To edit a field with an app, open the field in **Schema** and pick the app under
   "icon": "icon.svg",
   "permissions": ["content:read", "content:update", "schema:read"],
   "locations": [
-    { "type": "field", "path": "field.html", "fieldTypes": ["int", "float"], "height": 40 },
+    {
+      "type": "field",
+      "path": "field.html",
+      "fieldTypes": ["int", "float"],
+      "height": 40
+    },
     { "type": "fieldCell", "path": "cell.html" },
     { "type": "sidebar", "path": "sidebar.html", "title": "Word count" },
     { "type": "entryAction", "path": "action.html", "title": "Text tools" },
     { "type": "bulkAction", "path": "bulk.html", "title": "Selection summary" },
     { "type": "page", "path": "page.html", "title": "Schema overview" },
-    { "type": "dashboard", "path": "page.html?view=widget", "title": "Schema at a glance" }
+    {
+      "type": "dashboard",
+      "path": "page.html?view=widget",
+      "title": "Schema at a glance"
+    }
   ],
-  "config": [{ "key": "maxStars", "label": "Number of stars", "type": "number", "default": 5 }]
+  "config": [
+    {
+      "key": "maxStars",
+      "label": "Number of stars",
+      "type": "number",
+      "default": 5
+    }
+  ]
 }
 ```
 
@@ -80,9 +96,13 @@ To edit a field with an app, open the field in **Schema** and pick the app under
 ```ts
 import { connect } from "@zelto/app-sdk";
 
-const sdk = await connect(); // handshakes with the Studio; rejects with TIMEOUT outside it
+// handshakes with the Studio; rejects with TIMEOUT outside it
+const sdk = await connect();
 sdk.autoResize(); // keeps the frame as tall as the page
-sdk.on("theme", ({ theme }) => (document.documentElement.dataset.theme = theme));
+sdk.on(
+  "theme",
+  ({ theme }) => (document.documentElement.dataset.theme = theme),
+);
 
 // Field locations
 sdk.field?.value();
@@ -94,8 +114,12 @@ sdk.entry?.data();
 await sdk.entry?.setField("title", "Hello");
 
 // Dialogs, toasts, pickers, navigation
-const result = await sdk.dialog.open("pick.html", { title: "Pick", params: { n: 1 } });
-await sdk.dialog.close({ picked: 1 }); // inside the dialog; last, since it removes the frame
+const result = await sdk.dialog.open("pick.html", {
+  title: "Pick",
+  params: { n: 1 },
+});
+// inside the dialog; last, since it removes the frame
+await sdk.dialog.close({ picked: 1 });
 await sdk.toast("Saved", { tone: "success" });
 const entryIds = await sdk.pickEntries({ models: ["Post"], multiple: true });
 const assetIds = await sdk.pickAssets({ mimeTypes: ["image/*"] });

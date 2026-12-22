@@ -32,7 +32,13 @@ defineModel({
   apiId: "Offer",
   variants: true,
   fields: [
-    { apiId: "headline", type: "string", required: true, localized: true, variant: true },
+    {
+      apiId: "headline",
+      type: "string",
+      required: true,
+      localized: true,
+      variant: true,
+    },
     { apiId: "discount", type: "int", variant: true },
     { apiId: "slug", type: "slug", unique: true, filterable: true },
   ],
@@ -109,8 +115,10 @@ The [live client](./CONTENT-API.md#javascript-client-and-live-queries) runs Grap
 ### REST
 
 ```sh
-curl "$SITE/rest/v1/offers/<id>?segments=vip_customers,students" -H "Authorization: Bearer $TOKEN"
-curl "$SITE/rest/v1/offers?variants=students" -H "Authorization: Bearer $TOKEN"   # or variants=*
+curl "$SITE/rest/v1/offers/<id>?segments=vip_customers,students" \
+  -H "Authorization: Bearer $TOKEN"
+# or variants=*
+curl "$SITE/rest/v1/offers?variants=students" -H "Authorization: Bearer $TOKEN"
 ```
 
 - `segments` (comma-separated, most specific first) merges the matching variant into `fields` and adds `variant: { id, name, segments, updatedAt, publishedAt, localizations }`, or `variant: null` when none matched.

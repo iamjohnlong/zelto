@@ -40,11 +40,20 @@ export default defineConfig({
       fields: [
         { apiId: "title", type: "string", required: true, localized: true },
         { apiId: "slug", type: "slug", unique: true, slugSource: "title" },
-        { apiId: "category", type: "enum", enumeration: "Category", filterable: true },
+        {
+          apiId: "category",
+          type: "enum",
+          enumeration: "Category",
+          filterable: true,
+        },
         { apiId: "author", type: "reference", models: ["Author"] },
       ],
     },
-    { apiId: "Author", titleField: "name", fields: [{ apiId: "name", type: "string" }] },
+    {
+      apiId: "Author",
+      titleField: "name",
+      fields: [{ apiId: "name", type: "string" }],
+    },
   ],
 });
 ```
@@ -64,7 +73,9 @@ export default defineConfig({
 import { defineConfig, defineTaxonomy } from "@zelto/cli";
 
 export default defineConfig({
-  taxonomies: [defineTaxonomy({ apiId: "Topics", description: "What a page is about" })],
+  taxonomies: [
+    defineTaxonomy({ apiId: "Topics", description: "What a page is about" }),
+  ],
   models: [
     {
       apiId: "DocPage",
@@ -72,8 +83,20 @@ export default defineConfig({
       titleField: "title",
       fields: [
         { apiId: "title", type: "string", required: true },
-        { apiId: "slug", type: "slug", unique: true, filterable: true, slugSource: "title" },
-        { apiId: "topic", type: "taxonomy", taxonomy: "Topics", filterable: true, leafOnly: true },
+        {
+          apiId: "slug",
+          type: "slug",
+          unique: true,
+          filterable: true,
+          slugSource: "title",
+        },
+        {
+          apiId: "topic",
+          type: "taxonomy",
+          taxonomy: "Topics",
+          filterable: true,
+          leafOnly: true,
+        },
       ],
     },
   ],
@@ -100,17 +123,30 @@ models: [
     apiId: "Hero",
     kind: "component",
     fields: [
-      { apiId: "heading", type: "string", localized: true }, // translated per item
+      // translated per item
+      { apiId: "heading", type: "string", localized: true },
       { apiId: "image", type: "asset" }, // shared by every locale
     ],
   },
   {
     apiId: "Page",
     fields: [
-      // Shared items: same blocks in every locale, their localized fields translated.
-      { apiId: "blocks", type: "component", list: true, components: ["Hero"] },
+      // Shared items: same blocks in every locale, their localized fields
+      // translated.
+      {
+        apiId: "blocks",
+        type: "component",
+        list: true,
+        components: ["Hero"],
+      },
       // Items per locale: each locale has its own blocks.
-      { apiId: "promos", type: "component", list: true, components: ["Hero"], localized: true },
+      {
+        apiId: "promos",
+        type: "component",
+        list: true,
+        components: ["Hero"],
+        localized: true,
+      },
     ],
   },
 ],
@@ -132,7 +168,13 @@ fields: [
     remoteType: "Product",
     remoteRequest: { path: "/products/{{doc.sku}}" },
   },
-  { apiId: "related", type: "externalReference", list: true, remoteSource: "rsc_…", remoteType: "Product" },
+  {
+    apiId: "related",
+    type: "externalReference",
+    list: true,
+    remoteSource: "rsc_…",
+    remoteType: "Product",
+  },
 ],
 ```
 
@@ -149,7 +191,12 @@ A remote field can't be `required`, `unique`, `filterable`, `searchable` or `loc
 Groups arrange a model's (or component's) fields in the Studio's entry editor. They are layout only: the GraphQL, REST and live APIs don't see them, and adding, changing or removing a group never touches content.
 
 ```ts
-import { defineConfig, defineField, defineGroup, defineModel } from "@zelto/cli";
+import {
+  defineConfig,
+  defineField,
+  defineGroup,
+  defineModel,
+} from "@zelto/cli";
 
 export default defineConfig({
   models: [
@@ -162,7 +209,12 @@ export default defineConfig({
       fields: [
         defineField({ apiId: "title", type: "string" }),
         defineField({ apiId: "rating", type: "int", group: "details" }),
-        defineField({ apiId: "seo", type: "component", components: ["Seo"], group: "seo" }),
+        defineField({
+          apiId: "seo",
+          type: "component",
+          components: ["Seo"],
+          group: "seo",
+        }),
       ],
     }),
   ],
@@ -238,7 +290,9 @@ export default defineConfig({
     {
       name: "Translator",
       permissions: ["content:read", "content:update"],
-      contentRules: [{ actions: ["update"], models: ["Post"], locales: ["de"] }],
+      contentRules: [
+        { actions: ["update"], models: ["Post"], locales: ["de"] },
+      ],
       fieldAccess: [{ model: "Post", field: "slug", access: "readOnly" }],
     },
   ],
@@ -265,19 +319,30 @@ export default defineConfig({
           editable: false,
           returnTo: "DRAFT",
         },
-        { apiId: "APPROVED", color: "#16a34a", roles: ["editor"], publishStages: ["PUBLISHED"] },
+        {
+          apiId: "APPROVED",
+          color: "#16a34a",
+          roles: ["editor"],
+          publishStages: ["PUBLISHED"],
+        },
       ],
     },
   ],
   previewUrls: [
-    { model: "Post", name: "Site", template: "https://example.com/blog/{slug}?preview={token}" },
+    {
+      model: "Post",
+      name: "Site",
+      template: "https://example.com/blog/{slug}?preview={token}",
+    },
   ],
   validators: [
     {
       name: "ISBN",
       description: "ISBN-13 with a valid check digit",
       source: `export function validate(value: string) {
-        return /^\\d{13}$/.test(value.replace(/-/g, "")) || "An ISBN has 13 digits";
+        return (
+          /^\\d{13}$/.test(value.replace(/-/g, "")) || "An ISBN has 13 digits"
+        );
       }`,
       runOn: { draft: false, publish: true },
     },

@@ -15,7 +15,8 @@ The dev deployment of `pnpm dev` is the one in `packages/backend/.env.local`:
 
 ```sh
 cd packages/backend
-npx convex export --include-file-storage --path ../../backups/dev-$(date +%F).zip
+npx convex export --include-file-storage \
+  --path ../../backups/dev-$(date +%F).zip
 ```
 
 To restore into it, which **replaces all of its data**:
@@ -67,7 +68,8 @@ CONVEX_SELF_HOSTED_URL=https://api.cms.example.com
 CONVEX_SELF_HOSTED_ADMIN_KEY=convex-self-hosted|…
 EOF
 cd packages/backend
-npx convex export --env-file ../../selfhosted.env --include-file-storage --path backup.zip
+npx convex export --env-file ../../selfhosted.env --include-file-storage \
+  --path backup.zip
 ```
 
 ## Restore
@@ -80,7 +82,8 @@ Import into a deployment that already has Zelto's functions deployed, so the sch
 2. Put the snapshot in `./backups` and import it, replacing everything in the deployment:
 
    ```sh
-   docker compose --profile backup run --rm backup import --replace-all -y /backups/zelto-20261206T231500Z.zip
+   docker compose --profile backup run --rm backup \
+     import --replace-all -y /backups/zelto-20261206T231500Z.zip
    ```
 
 3. Sign in to the Studio with an account from the backup and check the projects and assets.

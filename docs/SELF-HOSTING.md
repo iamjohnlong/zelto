@@ -38,8 +38,10 @@ The same steps by hand:
 
 ```sh
 docker compose up -d --wait backend
-docker compose exec backend ./generate_admin_key.sh   # put the key in .env: CONVEX_SELF_HOSTED_ADMIN_KEY=…
-docker compose run --rm --build deploy                # env vars + `npx convex deploy`
+# put the key in .env: CONVEX_SELF_HOSTED_ADMIN_KEY=…
+docker compose exec backend ./generate_admin_key.sh
+# env vars + `npx convex deploy`
+docker compose run --rm --build deploy
 docker compose up -d --build --wait                   # dashboard + Studio
 ```
 
@@ -183,7 +185,10 @@ The Studio uploads straight to the bucket, so the bucket needs a CORS rule for t
 To try it locally, run an S3-compatible server and point `R2_ENDPOINT` at `http://127.0.0.1:9000` (an IP, so path-style URLs are used). The MinIO images are no longer on Docker Hub; RustFS works the same way:
 
 ```sh
-docker run -d --name zelto-s3 -p 9000:9000 -e RUSTFS_ACCESS_KEY=zelto -e RUSTFS_SECRET_KEY=… rustfs/rustfs
+docker run -d --name zelto-s3 -p 9000:9000 \
+  -e RUSTFS_ACCESS_KEY=zelto \
+  -e RUSTFS_SECRET_KEY=… \
+  rustfs/rustfs
 ```
 
 Create the bucket and its CORS rule with any S3 client (region `us-east-1` for the bucket). Existing files move with `npx convex run assetMigration:start '{"to":"r2"}'` ([ASSETS.md](./ASSETS.md#moving-files-between-storages)).
@@ -206,9 +211,11 @@ To keep files, exports and search indexes in S3 or an S3-compatible store (R2, M
 ## Upgrading
 
 ```sh
-docker compose --profile backup run --rm backup backup   # a backup first
+# a backup first
+docker compose --profile backup run --rm backup backup
 git pull
-./docker/setup.sh                                        # deploys the new functions, rebuilds the Studio
+# deploys the new functions, rebuilds the Studio
+./docker/setup.sh
 ```
 
 The backend and dashboard images are pinned to a tested Convex release in `compose.yaml`; set `CONVEX_VERSION` in `.env` to another commit tag of `ghcr.io/convex/convex-backend` to move on. Read Convex's [upgrade notes](https://github.com/get-convex/convex-backend/blob/main/self-hosted/advanced/upgrading.md) before changing it; they recommend an export and import across some versions.
@@ -222,7 +229,8 @@ This was chosen over `vite preview`, which is meant for checking a build locally
 The image (`docker/Dockerfile`, target `app`) installs the workspace with pnpm, builds the app, and keeps only its production dependencies (`pnpm deploy --prod`), so the runtime image has no compilers or dev tools. To run the Studio without Docker:
 
 ```sh
-VITE_CONVEX_URL=https://api.cms.example.com VITE_CONVEX_SITE_URL=https://site.cms.example.com \
+VITE_CONVEX_URL=https://api.cms.example.com \
+  VITE_CONVEX_SITE_URL=https://site.cms.example.com \
   pnpm --filter @zelto/studio build
 PORT=3000 pnpm --filter @zelto/studio start
 ```

@@ -20,7 +20,10 @@ If the repository is public, `pnpm add github:iamjohnlong/zelto#client-v0.1.0` w
 ```ts
 import { createClient, richTextToHtml } from "@zelto/client";
 
-const zelto = createClient({ url: "https://happy-otter-123.convex.cloud", token });
+const zelto = createClient({
+  url: "https://happy-otter-123.convex.cloud",
+  token,
+});
 
 const { posts } = await zelto.request<{ posts: { title: string }[] }>(
   "query ($locales: [Locale!]) { posts(first: 5, locales: $locales) { title } }",
@@ -28,7 +31,9 @@ const { posts } = await zelto.request<{ posts: { title: string }[] }>(
 );
 
 // Live: called again whenever the result changes.
-const subscription = zelto.subscribe("{ posts { title } }", undefined, (data) => render(data));
+const subscription = zelto.subscribe("{ posts { title } }", undefined, (data) =>
+  render(data),
+);
 subscription.unsubscribe();
 ```
 
@@ -39,11 +44,17 @@ subscription.unsubscribe();
 ```ts
 import { createHttpClient } from "@zelto/client";
 
-const zelto = createHttpClient({ url: "https://happy-otter-123.convex.site", token });
-
-await zelto.request("mutation ($title: String!) { createPost(data: { title: $title }) { id } }", {
-  title: "Hello",
+const zelto = createHttpClient({
+  url: "https://happy-otter-123.convex.site",
+  token,
 });
+
+await zelto.request(
+  "mutation ($title: String!) { createPost(data: { title: $title }) { id } }",
+  {
+    title: "Hello",
+  },
+);
 ```
 
 Scripts that manage content can also use the `content` namespace of [`@zelto/management`](../management/README.md#content), over REST.

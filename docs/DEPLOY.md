@@ -18,8 +18,10 @@ To run everything on your own server instead, see [Self-hosting](SELF-HOSTING.md
 
     ```sh
     cd packages/backend
-    pnpm exec convex login                                      # once per machine
-    pnpm exec convex dev --configure new --project zelto --once   # or: --configure existing --project <name>
+    # once per machine
+    pnpm exec convex login
+    # or: --configure existing --project <name>
+    pnpm exec convex dev --configure new --project zelto --once
     ```
 
     Linking writes the project's development deployment into `packages/backend/.env.local`, so `pnpm dev` then runs against that cloud deployment instead of a local backend. To keep a local backend for development, deploy from a second checkout (`git worktree add ../zelto-deploy main`). With a login, `convex env` commands for production take `--prod`.
@@ -36,7 +38,8 @@ The provider CLIs are pinned and run through `pnpm dlx`; nothing is installed in
 ## `pnpm deploy:cloud`
 
 ```text
-pnpm deploy:cloud --host vercel|netlify|cloudflare [--project <name>] [--dry-run]
+pnpm deploy:cloud --host vercel|netlify|cloudflare [--project <name>]
+  [--dry-run]
 ```
 
 | Option             | Meaning                                                                                                                            |
@@ -52,7 +55,9 @@ It first checks `CONVEX_DEPLOY_KEY` and the host login and stops with a list of 
 1. **Backend and Studio build, against the same deployment.** In `packages/backend`:
 
    ```sh
-   pnpm exec convex deploy --cmd 'node ../../scripts/deploy/build-studio.mjs' --cmd-url-env-var-name VITE_CONVEX_URL
+   pnpm exec convex deploy \
+     --cmd 'node ../../scripts/deploy/build-studio.mjs' \
+     --cmd-url-env-var-name VITE_CONVEX_URL
    ```
 
    `convex deploy` typechecks and pushes the functions and schema to the deployment of `CONVEX_DEPLOY_KEY`, and runs the `--cmd` with the deployment's URL in `VITE_CONVEX_URL` and its HTTP actions URL in `VITE_CONVEX_SITE_URL` (the CLI picks that name because the backend package uses Vite). [`scripts/deploy/build-studio.mjs`](../scripts/deploy/build-studio.mjs) builds the Studio as a static site with those two URLs inlined; it derives the `.convex.site` URL from a `.convex.cloud` one if the second variable is ever missing. If the build fails, nothing is pushed.
@@ -68,10 +73,13 @@ It first checks `CONVEX_DEPLOY_KEY` and the host login and stops with a list of 
 3. **The Studio URL and the next steps**, printed at the end:
 
    ```sh
-   cd packages/backend                                     # CONVEX_DEPLOY_KEY still set
+   # CONVEX_DEPLOY_KEY still set
+   cd packages/backend
    pnpm exec convex env set SITE_URL https://studio.example.com
-   pnpm exec convex env set ANTHROPIC_API_KEY sk-ant-…     # optional: Model Copilot, AI Assist
-   pnpm exec convex env set AUTH_GITHUB_ID …               # optional: OAuth, see AUTH.md
+   # optional: Model Copilot, AI Assist
+   pnpm exec convex env set ANTHROPIC_API_KEY sk-ant-…
+   # optional: OAuth, see AUTH.md
+   pnpm exec convex env set AUTH_GITHUB_ID …
    ```
 
    `SITE_URL` is the Studio's public origin. Convex Auth needs it for OAuth redirects, email sign-in links and passkeys ([Sign-in methods](AUTH.md)); username and password sign-in works without it. Set it to the Studio's final origin: on Vercel that is the project's production domain (`https://<project>.vercel.app` or your own), not the per-deployment URL the CLI prints. After adding a custom domain, set it again. OAuth callbacks go to `https://<deployment>.convex.site/oauth/<provider>/callback`, and OAuth credentials take effect on the next push, so run `pnpm deploy:cloud` again after setting them.
@@ -110,9 +118,11 @@ Every URL gets a 200 response with the shell, so a URL that matches no Studio ro
 ### Trying the static build locally
 
 ```sh
-VITE_CONVEX_URL=http://127.0.0.1:3210 VITE_CONVEX_SITE_URL=http://127.0.0.1:3211 \
+VITE_CONVEX_URL=http://127.0.0.1:3210 \
+  VITE_CONVEX_SITE_URL=http://127.0.0.1:3211 \
   node scripts/deploy/build-studio.mjs
-pnpm dlx wrangler@4.171.0 dev --port 8787     # Cloudflare's asset rules, locally; no account needed
+# Cloudflare's asset rules, locally; no account needed
+pnpm dlx wrangler@4.171.0 dev --port 8787
 ```
 
 Open http://127.0.0.1:8787 (against the `pnpm dev` backend). `pnpm dlx wrangler@4.171.0 deploy --dry-run` checks `wrangler.toml` and the build without uploading.
@@ -152,7 +162,8 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4 # the version comes from package.json's packageManager
+      # the version comes from package.json's packageManager
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
           node-version: 26.14.0 # the root package.json's devEngines runtime
@@ -163,7 +174,8 @@ jobs:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           # Netlify:    NETLIFY_AUTH_TOKEN, NETLIFY_SITE_ID     (--host netlify)
-          # Cloudflare: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (--host cloudflare)
+          # Cloudflare: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+          #             (--host cloudflare)
 ```
 
 Set `SITE_URL` and the other deployment variables once, as in step 3 above; they stay on the deployment between deploys.

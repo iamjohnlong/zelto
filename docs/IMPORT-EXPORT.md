@@ -93,8 +93,14 @@ An entry:
   "createdAt": "2026-03-01T10:00:00.000Z",
   "updatedAt": "2026-03-02T10:00:00.000Z",
   "documents": {
-    "DRAFT": { "*": { "slug": "hello", "author": "k12c…" }, "en": { "title": "Hello, revised" } },
-    "PUBLISHED": { "*": { "slug": "hello", "author": "k12c…" }, "en": { "title": "Hello" } }
+    "DRAFT": {
+      "*": { "slug": "hello", "author": "k12c…" },
+      "en": { "title": "Hello, revised" }
+    },
+    "PUBLISHED": {
+      "*": { "slug": "hello", "author": "k12c…" },
+      "en": { "title": "Hello" }
+    }
   },
   "parent": "k31a…",
   "position": 2
@@ -117,15 +123,31 @@ A component field that isn't localized has [shared items with translated fields]
     "DRAFT": {
       "*": {
         "blocks": [
-          { "id": "cmp_k3j9x0abc123", "component": "Hero", "data": { "image": "k99d…" } },
-          { "id": "cmp_7fz1m2qq0d9w", "component": "Hero", "data": { "image": "k99e…" } }
+          {
+            "id": "cmp_k3j9x0abc123",
+            "component": "Hero",
+            "data": { "image": "k99d…" }
+          },
+          {
+            "id": "cmp_7fz1m2qq0d9w",
+            "component": "Hero",
+            "data": { "image": "k99e…" }
+          }
         ]
       },
       "en": {
         "title": "Home",
         "blocks": [
-          { "id": "cmp_k3j9x0abc123", "component": "Hero", "data": { "heading": "Welcome" } },
-          { "id": "cmp_7fz1m2qq0d9w", "component": "Hero", "data": { "heading": "Our story" } }
+          {
+            "id": "cmp_k3j9x0abc123",
+            "component": "Hero",
+            "data": { "heading": "Welcome" }
+          },
+          {
+            "id": "cmp_7fz1m2qq0d9w",
+            "component": "Hero",
+            "data": { "heading": "Our story" }
+          }
         ],
         "promos": [
           {
@@ -138,7 +160,11 @@ A component field that isn't localized has [shared items with translated fields]
       "de": {
         "title": "Startseite",
         "blocks": [
-          { "id": "cmp_k3j9x0abc123", "component": "Hero", "data": { "heading": "Willkommen" } },
+          {
+            "id": "cmp_k3j9x0abc123",
+            "component": "Hero",
+            "data": { "heading": "Willkommen" }
+          },
           { "id": "cmp_7fz1m2qq0d9w", "component": "Hero", "data": {} }
         ]
       }

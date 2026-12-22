@@ -95,7 +95,11 @@ Localized fields take the locale's value, falling back along the locale's fallba
 Enumerations, taxonomies, booleans, references and colors are facet attributes, along with `model`, `stage` and `locale`. Ask the engine for counts with its own API (Meilisearch `facets`, Typesense `facet_by`, Algolia `facets`), or through the proxy:
 
 ```bash
-curl "$CONVEX_SITE_URL/rest/v1/search?project=demo&q=phone&facets=category,topics&filter.topics=electronics"
+curl -G "$CONVEX_SITE_URL/rest/v1/search" \
+  -d project=demo \
+  -d q=phone \
+  -d facets=category,topics \
+  -d filter.topics=electronics
 ```
 
 ## Sync guarantees

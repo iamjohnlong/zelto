@@ -82,9 +82,18 @@ Each request is JSON:
   "project": { "id": "kh73…", "slug": "demo" },
   "environment": "main",
   "actor": { "type": "member", "id": "kx72…" },
-  "entry": { "id": "j972…", "model": "Post", "stage": "PUBLISHED", "locales": ["de", "en"] },
+  "entry": {
+    "id": "j972…",
+    "model": "Post",
+    "stage": "PUBLISHED",
+    "locales": ["de", "en"]
+  },
   "cacheTags": ["entry:j972…", "m:mdl_k3j9x0abc123"],
-  "data": { "title": "Roadmap: what's next after 1.0", "slug": "roadmap", "…": "…" }
+  "data": {
+    "title": "Roadmap: what's next after 1.0",
+    "slug": "roadmap",
+    "…": "…"
+  }
 }
 ```
 
@@ -138,7 +147,8 @@ export async function POST(request: Request) {
   if (!(await verifyWebhook({ secret, body, headers: request.headers }))) {
     return new Response("Bad signature", { status: 401 });
   }
-  for (const tag of JSON.parse(body).cacheTags ?? []) revalidateTag(tag, { expire: 0 });
+  for (const tag of JSON.parse(body).cacheTags ?? [])
+    revalidateTag(tag, { expire: 0 });
   return new Response(null, { status: 204 });
 }
 ```
@@ -154,7 +164,8 @@ export async function POST(request: Request) {
   const body = await request.text();
   const genuine = await verifyWebhook({
     secret: process.env.ZELTO_WEBHOOK_SECRET ?? "",
-    headers: request.headers, // or signature: request.headers.get("Zelto-Signature")
+    // or signature: request.headers.get("Zelto-Signature")
+    headers: request.headers,
     body,
     // toleranceSeconds: 300 (the default)
   });
@@ -179,7 +190,10 @@ Receivers on your machine can't be reached from a cloud deployment. `zelto liste
 
 ```sh
 ZELTO_URL=https://<deployment>.convex.site ZELTO_TOKEN=zlt_… \
-  zelto listen --forward http://localhost:3001/api/webhook [--events entry.publish,entry.unpublish] [--models Post] [--webhook "Rebuild website"]
+  zelto listen --forward http://localhost:3001/api/webhook \
+    [--events entry.publish,entry.unpublish] \
+    [--models Post] \
+    [--webhook "Rebuild website"]
 ```
 
 It starts a session (a webhook marked **CLI listener** in the Studio) for the token's environment, prints the session's signing secret, subscribes to its deliveries over the deployment's WebSocket and POSTs each one, signed like a real delivery, to `--forward`. Every forward shows in the session's delivery log, where **Redeliver** sends it again. `--webhook` copies an existing webhook's filters and payload template so you can try them locally. The token needs `settings:write`. The session ends with Ctrl+C, or 90 seconds after the CLI stops (it beats every 30 seconds). If the deployment's own URL isn't reachable from your machine, pass `--convex-url`.

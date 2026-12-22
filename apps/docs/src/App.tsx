@@ -287,7 +287,7 @@ export function App(props: { initialHtml: string }) {
           </For>
         </nav>
 
-        <main class="min-w-0 flex-1 px-5 py-10 md:px-12">
+        <main class="min-w-0 flex-1 px-5 py-10 md:px-8 xl:px-12">
           <Show
             when={known()}
             fallback={

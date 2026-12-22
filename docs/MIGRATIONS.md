@@ -34,9 +34,19 @@ import { defineMigration } from "@zelto/cli";
 export default defineMigration({
   name: "2026-12-default-author",
   async run({ createEntry, forEachEntry, log, dryRun }) {
-    const authorId = await createEntry("Author", { name: "Editorial team" }, { publish: true });
-    await forEachEntry("Post", (entry) => (entry.data.author ? null : { author: authorId }));
-    log(dryRun ? "Would link posts to the new author." : `Linked posts to ${authorId}.`);
+    const authorId = await createEntry(
+      "Author",
+      { name: "Editorial team" },
+      { publish: true },
+    );
+    await forEachEntry("Post", (entry) =>
+      entry.data.author ? null : { author: authorId },
+    );
+    log(
+      dryRun
+        ? "Would link posts to the new author."
+        : `Linked posts to ${authorId}.`,
+    );
   },
 });
 ```

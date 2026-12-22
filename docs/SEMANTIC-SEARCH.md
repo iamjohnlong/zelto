@@ -61,7 +61,8 @@ Vectors live in the [Convex RAG component](https://www.convex.dev/components/rag
 ```
 
 ```bash
-curl -G "$CONVEX_SITE_URL/rest/v1/posts" -H "Authorization: Bearer $ZELTO_TOKEN" \
+curl -G "$CONVEX_SITE_URL/rest/v1/posts" \
+  -H "Authorization: Bearer $ZELTO_TOKEN" \
   --data-urlencode 'where={"_similar":{"id":"<entry id>","limit":10}}'
 ```
 

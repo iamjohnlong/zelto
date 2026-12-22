@@ -66,8 +66,10 @@ Zelto doesn't speak SAML itself. Put a SAML-to-OIDC bridge in front of the OIDC 
 1. In `.env`, set the bridge's variables (they are listed in `docker/env.example`):
 
    ```sh
-   SAML_BRIDGE_URL=https://sso.example.com       # its public URL = the OIDC issuer
-   SAML_BRIDGE_ADMIN=admin@example.com:<password>  # Admin Portal sign-in
+   # its public URL = the OIDC issuer
+   SAML_BRIDGE_URL=https://sso.example.com
+   # Admin Portal sign-in
+   SAML_BRIDGE_ADMIN=admin@example.com:<password>
    SAML_BRIDGE_API_KEY=$(openssl rand -hex 24)
    SAML_BRIDGE_NEXTAUTH_SECRET=$(openssl rand -base64 32)
    SAML_BRIDGE_DB_PASSWORD=$(openssl rand -hex 16)

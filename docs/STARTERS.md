@@ -23,11 +23,16 @@ Every starter has the same pages: a home page built from page blocks, a blog lis
 The root `pnpm dev` starts the Studio, the backend and the TanStack Start starter only. The others start on their own:
 
 ```sh
-cp examples/starter-next/.env.example examples/starter-next/.env.local   # then fill it in
-pnpm --filter @zelto/example-starter-next start:dev        # http://localhost:3005
-pnpm --filter @zelto/example-starter-astro start:dev       # http://localhost:3006
-pnpm --filter @zelto/example-starter-sveltekit start:dev   # http://localhost:3007
-pnpm --filter @zelto/example-starter-nuxt start:dev        # http://localhost:3008
+# then fill it in
+cp examples/starter-next/.env.example examples/starter-next/.env.local
+# http://localhost:3005
+pnpm --filter @zelto/example-starter-next start:dev
+# http://localhost:3006
+pnpm --filter @zelto/example-starter-astro start:dev
+# http://localhost:3007
+pnpm --filter @zelto/example-starter-sveltekit start:dev
+# http://localhost:3008
+pnpm --filter @zelto/example-starter-nuxt start:dev
 ```
 
 Each needs the deployment's **HTTP actions URL** (`ZELTO_URL`, `https://<deployment>.convex.site`; `http://127.0.0.1:3211` locally) and an API token that reads published content (`ZELTO_TOKEN`). For live updates they also take the **Convex deployment URL** and a published-only token under the framework's public prefix (`NEXT_PUBLIC_`, `PUBLIC_`, `NUXT_PUBLIC_`): that token ships to the browser. Each README lists its variables, its preview URL template and its deploy notes.
@@ -39,7 +44,8 @@ Each needs the deployment's **HTTP actions URL** (`ZELTO_URL`, `https://<deploym
 The starters are workspace packages: they use the repository's version catalog and `workspace:*` for `@zelto/client`, `@zelto/visual-editing` and `@zelto/cli`. To use one outside this repository, copy it out and point those at version tags ([installing the packages](./INSTALLING.md)):
 
 ```sh
-git clone --depth 1 --filter=blob:none --sparse git@github.com:iamjohnlong/zelto.git zelto
+git clone --depth 1 --filter=blob:none --sparse \
+  git@github.com:iamjohnlong/zelto.git zelto
 git -C zelto sparse-checkout set examples/starter-next
 cp -r zelto/examples/starter-next my-site && rm -rf zelto
 cd my-site
@@ -60,7 +66,8 @@ The CLI has no `init` command yet.
 The TanStack Start starter builds for Vercel with [Nitro](https://nitro.build)'s Vite plugin and its `vercel` preset, the way TanStack Start documents Vercel hosting. The preset is on only when `VERCEL` is set, which Vercel does in its builds: `pnpm dev`, `pnpm build` and `pnpm start` (`docker/serve.mjs`) are unchanged. To try the Vercel build locally, without a Vercel project:
 
 ```sh
-VERCEL=1 pnpm --filter @zelto/example-starter build   # writes examples/starter/.vercel/output
+# writes examples/starter/.vercel/output
+VERCEL=1 pnpm --filter @zelto/example-starter build
 ```
 
 ### Project settings
@@ -105,24 +112,33 @@ The same setup without the Vercel dashboard, with the CLI logged in (`pnpm dlx v
 
 ```sh
 V="pnpm dlx vercel@68.6.0"
-$V link --yes --project my-blog                 # creates the project; in a Git checkout it also connects the repository
-$V api /v9/projects/my-blog -X PATCH -F rootDirectory=examples/starter   # for builds started by Git pushes
+# creates the project; in a Git checkout it also connects the repository
+$V link --yes --project my-blog
+# for builds started by Git pushes
+$V api /v9/projects/my-blog -X PATCH -F rootDirectory=examples/starter
 
 # Environment variables (repeat each for --environment preview).
-echo 1 | $V env add ENABLE_EXPERIMENTAL_COREPACK --environment production --type config --yes   # pnpm from packageManager
-echo "https://<deployment>.convex.cloud" | $V env add VITE_ZELTO_URL --environment production --type config --yes
-# The published-only token is meant to reach the browser, so it's `config`, not `secret`;
-# the CLI asks you to choose because the name looks like a credential.
-$V env add VITE_ZELTO_TOKEN --environment production --type config --yes < token.txt
+# pnpm from packageManager
+echo 1 | $V env add ENABLE_EXPERIMENTAL_COREPACK \
+  --environment production --type config --yes
+echo "https://<deployment>.convex.cloud" | $V env add VITE_ZELTO_URL \
+  --environment production --type config --yes
+# The published-only token is meant to reach the browser, so it's `config`,
+# not `secret`; the CLI asks you to choose because the name looks like a
+# credential.
+$V env add VITE_ZELTO_TOKEN --environment production --type config --yes \
+  < token.txt
 
-# First deploy, built on your machine (later pushes to the connected branch build on Vercel):
+# First deploy, built on your machine (later pushes to the connected branch
+# build on Vercel):
 $V pull --yes --environment production
 $V build --prod
 $V deploy --prebuilt --prod --yes
 
 # Domains: --force moves a domain that another project of yours holds.
 $V domains add www.example.com my-blog --force
-$V domains add example.com my-blog --force --redirect www.example.com --redirect-status-code 308
+$V domains add example.com my-blog --force --redirect www.example.com \
+  --redirect-status-code 308
 ```
 
 A domain that another domain redirects to can't move until that redirect does: move the redirecting domain (here the bare `example.com`) first.

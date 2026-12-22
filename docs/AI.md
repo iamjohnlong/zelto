@@ -5,7 +5,8 @@ Zelto's AI features run on your own provider keys. From the repository root, run
 ```sh
 npx convex env set ANTHROPIC_API_KEY sk-ant-…
 npx convex env set OPENAI_API_KEY sk-…
-# Any OpenAI-compatible server (OpenRouter, a local Ollama, …); the key only if it needs one
+# Any OpenAI-compatible server (OpenRouter, a local Ollama, …);
+# the key only if it needs one
 npx convex env set ZELTO_AI_COMPATIBLE_URL https://openrouter.ai/api/v1
 npx convex env set ZELTO_AI_COMPATIBLE_KEY sk-or-…
 npx convex env set ZELTO_AI_COMPATIBLE_NAME OpenRouter
@@ -45,7 +46,8 @@ The Copilot's quality tests send fixed requests to a real model, each in a fresh
 Run them before allowing a model under Settings → AI, with that provider's key in your environment:
 
 ```sh
-ANTHROPIC_API_KEY=… ZELTO_EVAL_MODELS=anthropic:claude-sonnet-5-5,anthropic:claude-haiku-5-5 \
+ANTHROPIC_API_KEY=… \
+  ZELTO_EVAL_MODELS=anthropic:claude-sonnet-5-5,anthropic:claude-haiku-5-5 \
   pnpm --filter @zelto/backend eval
 ```
 

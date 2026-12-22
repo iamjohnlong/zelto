@@ -106,7 +106,9 @@ export async function createCheckout(request: Request): Promise<Response> {
   if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
     return new Response("Empty or oversized cart", { status: 400 });
   }
-  const skus = items.flatMap((item) => (item.variant ? [item.sku, item.variant] : [item.sku]));
+  const skus = items.flatMap((item) =>
+    item.variant ? [item.sku, item.variant] : [item.sku],
+  );
   const { products, stocks } = await zelto.request<{
     products: Product[];
     stocks: { sku: string; quantity: number }[];
@@ -125,15 +127,22 @@ export async function createCheckout(request: Request): Promise<Response> {
       !Number.isInteger(item.quantity) ||
       item.quantity < 1
     ) {
-      return new Response(`Unknown item ${item.variant ?? item.sku}`, { status: 400 });
+      return new Response(`Unknown item ${item.variant ?? item.sku}`, {
+        status: 400,
+      });
     }
-    if (product.availability !== "inStock" && product.availability !== "preorder") {
+    if (
+      product.availability !== "inStock" &&
+      product.availability !== "preorder"
+    ) {
       return new Response(`${product.name} isn't available`, { status: 409 });
     }
     const counted = variant?.sku ?? product.sku; // the Stock entry's sku
     const left = stocks.find((s) => s.sku === counted)?.quantity;
     if (left !== undefined && left < item.quantity) {
-      return new Response(`Only ${left} of ${product.name} left`, { status: 409 });
+      return new Response(`Only ${left} of ${product.name} left`, {
+        status: 409,
+      });
     }
     const price = variant?.price ?? product.price;
     currencies.add(price.currency);
@@ -141,7 +150,8 @@ export async function createCheckout(request: Request): Promise<Response> {
       quantity: item.quantity,
       price_data: {
         currency: price.currency.toLowerCase(),
-        unit_amount: Math.round(price.amount * 100), // cents; the template's currencies all have them
+        // In cents: the template's currencies all have them.
+        unit_amount: Math.round(price.amount * 100),
         product_data: {
           name: variant ? `${product.name}, ${variant.name}` : product.name,
           images: product.images.slice(0, 8).map((image) => image.url),
@@ -150,7 +160,8 @@ export async function createCheckout(request: Request): Promise<Response> {
       },
     });
   }
-  if (currencies.size > 1) return new Response("One currency per checkout", { status: 400 });
+  if (currencies.size > 1)
+    return new Response("One currency per checkout", { status: 400 });
 
   const origin = new URL(request.url).origin;
   const session = await stripe.checkout.sessions.create({
@@ -181,16 +192,20 @@ const writer = createHttpClient({
   fetchOptions: { cache: "no-store" },
 });
 
-const SALE = `query Sale($session: String!) { sale(where: { session: $session }) { id } }`;
+const SALE = `query Sale($session: String!) {
+  sale(where: { session: $session }) { id }
+}`;
 const STOCK = `query Stock($skus: [String!]!) {
   stocks(where: { sku_in: $skus }, stage: DRAFT, first: 100) { sku quantity }
 }`;
+type Stock = { sku: string; quantity: number };
 
 export async function stripeWebhook(request: Request): Promise<Response> {
   let event: Stripe.Event;
   try {
     event = await stripe.webhooks.constructEventAsync(
-      await request.text(), // the raw body: a parsed and re-serialized one fails the check
+      // The raw body: a parsed and re-serialized one fails the check.
+      await request.text(),
       request.headers.get("stripe-signature") ?? "",
       process.env.STRIPE_WEBHOOK_SECRET!,
     );
@@ -207,13 +222,17 @@ export async function stripeWebhook(request: Request): Promise<Response> {
 }
 
 async function recorded(session: string): Promise<boolean> {
-  return (await writer.request<{ sale: { id: string } | null }>(SALE, { session })).sale !== null;
+  type Result = { sale: { id: string } | null };
+  const { sale } = await writer.request<Result>(SALE, { session });
+  return sale !== null;
 }
 
 async function recordSale(sessionId: string): Promise<void> {
   const session = await stripe.checkout.sessions.retrieve(sessionId);
-  // A bank debit can complete unpaid; async_payment_succeeded follows when the money arrives.
-  if (session.payment_status === "unpaid" || (await recorded(sessionId))) return;
+  // A bank debit can complete unpaid; async_payment_succeeded follows
+  // when the money arrives.
+  if (session.payment_status === "unpaid") return;
+  if (await recorded(sessionId)) return;
 
   const lineItems = await stripe.checkout.sessions.listLineItems(sessionId, {
     limit: 100,
@@ -224,13 +243,15 @@ async function recordSale(sessionId: string): Promise<void> {
     const sku = (item.price?.product as Stripe.Product).metadata.sku;
     if (sku) sold.set(sku, (sold.get(sku) ?? 0) + (item.quantity ?? 0));
   }
-  const { stocks } = await writer.request<{ stocks: { sku: string; quantity: number }[] }>(STOCK, {
+  const { stocks } = await writer.request<{ stocks: Stock[] }>(STOCK, {
     skus: [...sold.keys()],
   });
 
   const declarations = ["$session: String!", "$items: Json!", "$total: Float!"];
   const fields = [
-    "createSale(data: { session: $session, items: $items, total: $total }) { id }",
+    "createSale(data: { session: $session, items: $items, total: $total }) {",
+    "  id",
+    "}",
     "publishSale(where: { session: $session }) { id }",
   ];
   const variables: Record<string, unknown> = {
@@ -241,20 +262,27 @@ async function recordSale(sessionId: string): Promise<void> {
   stocks.forEach((stock, i) => {
     declarations.push(`$sku${i}: String!`, `$quantity${i}: Int!`);
     variables[`sku${i}`] = stock.sku;
-    variables[`quantity${i}`] = Math.max(0, stock.quantity - (sold.get(stock.sku) ?? 0));
+    variables[`quantity${i}`] = Math.max(
+      0,
+      stock.quantity - (sold.get(stock.sku) ?? 0),
+    );
     fields.push(
-      `update${i}: updateStock(where: { sku: $sku${i} }, data: { quantity: $quantity${i} }) { id }`,
+      `update${i}: updateStock(`,
+      `  where: { sku: $sku${i} }`,
+      `  data: { quantity: $quantity${i} }`,
+      ") { id }",
       `publish${i}: publishStock(where: { sku: $sku${i} }) { id }`,
     );
   });
+  const mutation = `mutation RecordSale(${declarations.join(", ")}) {
+${fields.join("\n")}
+}`;
   try {
-    await writer.request(
-      `mutation RecordSale(${declarations.join(", ")}) {\n${fields.join("\n")}\n}`,
-      variables,
-    );
+    await writer.request(mutation, variables);
   } catch (error) {
-    // Stripe can deliver an event more than once, even at the same time. When another delivery
-    // recorded this sale first, this request fails as a whole and its stock changes are undone.
+    // Stripe can deliver an event more than once, even at the same time.
+    // When another delivery recorded this sale first, this request fails
+    // as a whole and its stock changes are undone.
     if (error instanceof ZeltoError && (await recorded(sessionId))) return;
     throw error; // answered with a 500, so Stripe retries
   }

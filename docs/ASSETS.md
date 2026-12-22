@@ -134,9 +134,12 @@ Asset files live in Convex file storage, or in a Cloudflare R2 bucket (or any S3
 Instance owners and admins move every asset file to the deployment's storage in Settings → Assets → Move files, or from a terminal:
 
 ```sh
-npx convex run assetMigration:start '{"to":"r2"}'                        # every asset
-npx convex run assetMigration:start '{"to":"r2","assetIds":["…"]}'       # some assets
-npx convex run assetMigration:start '{"to":"convex","projectId":"…"}'    # one project, back to Convex
+# every asset
+npx convex run assetMigration:start '{"to":"r2"}'
+# some assets
+npx convex run assetMigration:start '{"to":"r2","assetIds":["…"]}'
+# one project, back to Convex
+npx convex run assetMigration:start '{"to":"convex","projectId":"…"}'
 npx convex run assetMigration:status
 npx convex run assetMigration:stop '{"migrationId":"…"}'
 npx convex run assetMigration:resume '{"migrationId":"…"}'

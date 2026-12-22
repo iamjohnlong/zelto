@@ -88,7 +88,8 @@ The overlay also strips them from text copied off the page.
 
    ```ts
    import { enableVisualEditing } from "@zelto/visual-editing";
-   const overlay = enableVisualEditing(); // overlay.disable() when leaving preview mode
+   // overlay.disable() when leaving preview mode
+   const overlay = enableVisualEditing();
    ```
 
    Without a bundler, serve `dist/zelto-visual-editing.js` from your site
@@ -96,7 +97,10 @@ The overlay also strips them from text copied off the page.
    itself, and `window.ZeltoVisualEditing` holds the API:
 
    ```html
-   <script src="/zelto-visual-editing.js" data-studio-origin="https://studio.example.com"></script>
+   <script
+     src="/zelto-visual-editing.js"
+     data-studio-origin="https://studio.example.com"
+   ></script>
    ```
 
 3. Mark what stega can't carry, again in preview mode only:

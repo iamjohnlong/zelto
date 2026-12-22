@@ -119,11 +119,22 @@ query {
 ```graphql
 mutation Setup(: [JSON!]!) {
   proposeChangeset(ops: $ops, title: "Add rating") { id destructive }
-  createToken(input: { name: "Website", permissions: ["content:read"], stages: ["PUBLISHED"], ipAllowlist: ["203.0.113.0/24"] }) {
+  createToken(
+    input: {
+      name: "Website"
+      permissions: ["content:read"]
+      stages: ["PUBLISHED"]
+      ipAllowlist: ["203.0.113.0/24"]
+    }
+  ) {
     token              # the secret, shown only here
     apiToken { id prefix expiresAt }
   }
-  applySettings(changes: [{ createStage: { apiId: "QA", displayName: "QA", color: "#f59e0b" } }]) {
+  applySettings(
+    changes: [
+      { createStage: { apiId: "QA", displayName: "QA", color: "#f59e0b" } }
+    ]
+  ) {
     applied
     hashes { stages }
   }

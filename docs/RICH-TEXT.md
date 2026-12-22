@@ -38,7 +38,8 @@ The toolbar and the `/` menu insert assets (from the library, or uploaded) and c
 `@zelto/client` renders rich text to HTML (`richTextToHtml(json, { assets, renderComponent, renderAsset, renderEmbed })`) and Markdown, and has React and Solid components that take the field as queried and override any node, mark or embed:
 
 ```tsx
-import { RichText } from "@zelto/client/solid"; // or "@zelto/client/react" (className)
+// or "@zelto/client/react" (className)
+import { RichText } from "@zelto/client/solid";
 
 <RichText
   class="prose"
@@ -46,7 +47,11 @@ import { RichText } from "@zelto/client/solid"; // or "@zelto/client/react" (cla
   renderers={{
     components: { Callout: (props) => <aside>{props.item.title}</aside> },
     entry: (props) => <AuthorCard author={props.entry} />,
-    marks: { link: (props) => <a href={String(props.mark.attrs?.href)}>{props.children}</a> },
+    marks: {
+      link: (props) => (
+        <a href={String(props.mark.attrs?.href)}>{props.children}</a>
+      ),
+    },
   }}
 />;
 ```
@@ -56,7 +61,11 @@ Renderers are typed from the query: `components.Callout` gets the `Callout` item
 **Vue** has the same component in `@zelto/client/vue`. A renderer is a function returning vnodes, or an SFC that declares the props it takes (`item` and `inline` for a component, `entry` for an entry, `asset`, `alt` and `caption` for an asset):
 
 ```vue
-<RichText class="prose" :content="post.body" :renderers="{ entry: AuthorCard, components: { Callout } }" />
+<RichText
+  class="prose"
+  :content="post.body"
+  :renderers="{ entry: AuthorCard, components: { Callout } }"
+/>
 ```
 
 **Svelte, Astro and anything else:** `richTextTree(post.body)` returns the same markup as plain data: `{ kind: "element", tag, attrs, children }` and `{ kind: "text", text }` nodes, with embedded entries (`{ kind: "entry", entry }`) and components (`{ kind: "component", item, inline }`) as their own nodes carrying their data. Assets come as their default `figure`. One small recursive component renders it; the [SvelteKit](../examples/starter-sveltekit/src/lib/components/RichText.svelte) and [Astro](../examples/starter-astro/src/components/RichText.astro) starters each have one.

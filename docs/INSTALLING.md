@@ -46,7 +46,8 @@ Several at once work the same way, one URL per package:
 
 ```sh
 pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 \
-         git+ssh://git@github.com/iamjohnlong/zelto.git#visual-editing-v0.1.0 convex
+  git+ssh://git@github.com/iamjohnlong/zelto.git#visual-editing-v0.1.0 \
+  convex
 pnpm add -D git+ssh://git@github.com/iamjohnlong/zelto.git#cli-v0.1.0
 ```
 
@@ -114,7 +115,9 @@ A public repository needs nothing. For a private one, the CI runner needs read a
 - **A token.** A fine-grained personal access token with read access to the repository's contents works over HTTPS. Rewrite the SSH URLs to it before installing, so `package.json` keeps the SSH form:
 
   ```sh
-  git config --global url."https://x-access-token:${ZELTO_TOKEN}@github.com/iamjohnlong/zelto".insteadOf "ssh://git@github.com/iamjohnlong/zelto"
+  git config --global \
+    url."https://x-access-token:${ZELTO_TOKEN}@github.com/iamjohnlong/zelto".insteadOf \
+    "ssh://git@github.com/iamjohnlong/zelto"
   ```
 
 ## A token for scripts
@@ -149,14 +152,18 @@ cp node_modules/@zelto/visual-editing/dist/zelto-visual-editing.js public/
 or take it from the tag without installing anything:
 
 ```sh
-git clone --depth 1 --branch visual-editing-v0.1.0 git@github.com:iamjohnlong/zelto.git zelto-visual-editing
+git clone --depth 1 --branch visual-editing-v0.1.0 \
+  git@github.com:iamjohnlong/zelto.git zelto-visual-editing
 cp zelto-visual-editing/dist/zelto-visual-editing.js public/
 ```
 
 Then load it from there:
 
 ```html
-<script src="/zelto-visual-editing.js" data-studio-origin="https://studio.example.com"></script>
+<script
+  src="/zelto-visual-editing.js"
+  data-studio-origin="https://studio.example.com"
+></script>
 ```
 
 While the repository is public, jsDelivr's GitHub CDN serves the files from a tag as well (`https://cdn.jsdelivr.net/gh/iamjohnlong/zelto@visual-editing-v0.1.0/dist/zelto-visual-editing.js`). It can't read a private repository.

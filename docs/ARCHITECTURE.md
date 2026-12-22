@@ -19,11 +19,15 @@ flowchart LR
 pnpm workspaces with a version catalog, so the whole tree uses one Solid 2 version. Turborepo runs `dev`, `build`, `typecheck`, `test` and `codegen` across packages.
 
 ```
-apps/studio/            TanStack Start editor app (Solid 2, Router, Query, Form, Table, Tailwind v4)
-packages/core/          Pure TS: schema validators (convex/values), changeset ops, applyOps, diffSchemas, entry validation, indexing
+apps/studio/            TanStack Start editor app (Solid 2, Router, Query, Form,
+                        Table, Tailwind v4)
+packages/core/          Pure TS: schema validators (convex/values), changeset
+                        ops, applyOps, diffSchemas, entry validation, indexing
 packages/backend/       Convex functions and schema (convex/)
-packages/convex-solid/  Convex ↔ TanStack Solid Query adapter, paginated queries, Convex Auth for Solid
-packages/ui/            Zelto component kit: styled wrappers over ui-sdk (@ui-sdk/solid) behaviors
+packages/convex-solid/  Convex ↔ TanStack Solid Query adapter, paginated
+                        queries, Convex Auth for Solid
+packages/ui/            Zelto component kit: styled wrappers over ui-sdk
+                        (@ui-sdk/solid) behaviors
 docs/                   Product and architecture docs
 ```
 Planned packages:

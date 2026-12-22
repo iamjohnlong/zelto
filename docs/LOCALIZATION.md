@@ -100,8 +100,16 @@ Reads resolve translations the same way as top-level fields. With `locales: [de,
 {
   "title": "Startseite",
   "blocks": [
-    { "id": "cmp_k3j9x0abc123", "heading": "Willkommen", "image": { "url": "…" } },
-    { "id": "cmp_7fz1m2qq0d9w", "heading": "Our story", "image": { "url": "…" } }
+    {
+      "id": "cmp_k3j9x0abc123",
+      "heading": "Willkommen",
+      "image": { "url": "…" }
+    },
+    {
+      "id": "cmp_7fz1m2qq0d9w",
+      "heading": "Our story",
+      "image": { "url": "…" }
+    }
   ]
 }
 ```
@@ -115,7 +123,11 @@ mutation {
     locale: de
     data: {
       blocks: [
-        { id: "cmp_k3j9x0abc123", component: "Hero", data: { heading: "Willkommen", image: "…" } }
+        {
+          id: "cmp_k3j9x0abc123"
+          component: "Hero"
+          data: { heading: "Willkommen", image: "…" }
+        }
         {
           id: "cmp_7fz1m2qq0d9w"
           component: "Hero"

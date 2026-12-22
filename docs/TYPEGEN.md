@@ -31,7 +31,8 @@ export default defineConfig({
 
 ```sh
 zelto typegen
-# Wrote src/lib/zelto.gen.ts from demo/main: 10 models and components, 4 enumerations, 6 operations, 5 fragments.
+# Wrote src/lib/zelto.gen.ts from demo/main: 10 models and components,
+# 4 enumerations, 6 operations, 5 fragments.
 ```
 
 | Option                         | Config key          | Does                                                                                                                                              |
@@ -62,10 +63,15 @@ const POST = graphql(`query Post($slug: String!, $locales: [Locale!]) {
   post(where: { slug: $slug }, locales: $locales) { id title ...Byline }
 }`);
 
-const BYLINE = graphql(`fragment Byline on Post { author { name } publishedAt }`);
+const BYLINE = graphql(
+  `fragment Byline on Post { author { name } publishedAt }`,
+);
 
 const zelto = createClient({ url, token });
-const { post } = await zelto.request(POST, { slug: "hello", locales: ["de", "en"] });
+const { post } = await zelto.request(POST, {
+  slug: "hello",
+  locales: ["de", "en"],
+});
 //      ^? { id: string; title: string | null; author: { name: string | null } | null; publishedAt: string | null } | null
 
 zelto.subscribe(POST, { slug: "hello" }, (data) => render(data.post));
@@ -115,8 +121,12 @@ const rest = createRestClient<RestCollections>({
   url: "https://your-deployment.convex.site",
   token,
 });
-const { data } = await rest.list("posts", { populate: 1, where: { category: "Guides" } });
-data[0]?.fields.author; // string | Author | null: the author entry, populated one level
+const { data } = await rest.list("posts", {
+  populate: 1,
+  where: { category: "Guides" },
+});
+// string | Author | null: the author entry, populated one level
+data[0]?.fields.author;
 const settings = await rest.get("siteSettings"); // SiteSettings | null
 ```
 

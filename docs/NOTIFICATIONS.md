@@ -77,7 +77,12 @@ Zelto-Signature: t=1765360800,v1=<hex HMAC-SHA256>
   "subject": "owner mentioned you",
   "html": "<!doctype html>…",
   "text": "owner mentioned you…",
-  "headers": [{ "name": "List-Unsubscribe", "value": "<https://…/email/unsubscribe?token=…>" }]
+  "headers": [
+    {
+      "name": "List-Unsubscribe",
+      "value": "<https://…/email/unsubscribe?token=…>"
+    }
+  ]
 }
 ```
 
@@ -105,7 +110,9 @@ createServer(async (request, response) => {
     subject: email.subject,
     html: email.html,
     text: email.text,
-    headers: Object.fromEntries((email.headers ?? []).map((h) => [h.name, h.value])),
+    headers: Object.fromEntries(
+      (email.headers ?? []).map((h) => [h.name, h.value]),
+    ),
   });
   response.writeHead(204).end();
 }).listen(8787);

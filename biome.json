@@ -46,6 +46,12 @@
   },
   "overrides": [
     {
+      "includes": ["**/*.md"],
+      "formatter": {
+        "lineWidth": 80
+      }
+    },
+    {
       "includes": ["examples/starter-next/**"],
       "linter": {
         "domains": {

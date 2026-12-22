@@ -14,7 +14,9 @@ Every environment serves its content over GraphQL. The schema is generated from 
 curl "$CONVEX_SITE_URL/graphql" \
   -H "Authorization: Bearer $ZELTO_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"query":"{ posts(first: 5, orderBy: publishedOn_DESC) { id title slug } }"}'
+  -d '{
+  "query": "{ posts(first: 5, orderBy: publishedOn_DESC) { id title slug } }"
+}'
 ```
 
 ## Public access without a token
@@ -234,13 +236,18 @@ Files live in each environment's asset library (**Assets** in the Studio): uploa
 **Image transforms.** `url(transform: { width, height, fit, format, quality, dpr, blur })` returns a signed [imgproxy](https://imgproxy.net) URL: `fit` is `COVER` (crop to fill, around the focal point; the default), `CONTAIN` or `STRETCH`; `format` is `WEBP`, `AVIF`, `JPG` or `PNG`. Zelto doesn't process images itself. Run imgproxy with a key and salt and set them on the Convex deployment:
 
 ```bash
-docker run -p 8080:8080 -e IMGPROXY_KEY=$KEY -e IMGPROXY_SALT=$SALT ghcr.io/imgproxy/imgproxy
+docker run -p 8080:8080 \
+  -e IMGPROXY_KEY=$KEY \
+  -e IMGPROXY_SALT=$SALT \
+  ghcr.io/imgproxy/imgproxy
 npx convex env set IMGPROXY_URL https://img.example.com
 npx convex env set IMGPROXY_KEY $KEY      # hex
 npx convex env set IMGPROXY_SALT $SALT    # hex
-# Optional: where imgproxy reaches the deployment's files, when that differs from their public
-# URL (e.g. http://host.docker.internal:3210 for a local backend; imgproxy then also needs
-# IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES=true and IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES=true).
+# Optional: where imgproxy reaches the deployment's files, when that differs
+# from their public URL (e.g. http://host.docker.internal:3210 for a local
+# backend; imgproxy then also needs
+# IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES=true and
+# IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES=true).
 npx convex env set IMGPROXY_SOURCE_URL http://host.docker.internal:3210
 ```
 
@@ -277,7 +284,13 @@ Singletons have `upsert…`, `delete…`, `publish…`, `unpublish…`, `schedul
 
 ```graphql
 mutation {
-  createPost(data: { title: "Hello", author: { connect: { id: "j97…" } }, category: Guides }) {
+  createPost(
+    data: {
+      title: "Hello"
+      author: { connect: { id: "j97…" } }
+      category: Guides
+    }
+  ) {
     id
     slug
   }
@@ -301,7 +314,9 @@ mutation {
       title: "Hello"
       author: { create: { name: "Ada", handle: "ada" } }
       tags: { connect: [{ slug: "news" }, { id: "k12…" }] }
-      blocks: { create: [{ Hero: { heading: "Hi" } }, { Quote: { text: "…" } }] }
+      blocks: {
+        create: [{ Hero: { heading: "Hi" } }, { Quote: { text: "…" } }]
+      }
     }
   ) {
     id
@@ -313,7 +328,11 @@ mutation {
         connect: [{ where: { slug: "launch" }, position: { before: "k12…" } }]
         disconnect: [{ slug: "news" }]
       }
-      blocks: { update: [{ Hero: { where: { id: "cmp_…" }, data: { heading: "Hello" } } }] }
+      blocks: {
+        update: [
+          { Hero: { where: { id: "cmp_…" }, data: { heading: "Hello" } } }
+        ]
+      }
     }
   ) {
     id
@@ -386,16 +405,27 @@ curl -X PATCH "$CONVEX_SITE_URL/rest/v1/posts/j97…?locale=en" \
 `PATCH /posts/{id}` and a singleton's `PUT` change only the fields sent; fields left out keep their values. A component field that is sent replaces all its items. Items sent without an `id` are new items with new `cmp_…` ids, so sending items without ids drops the old ones, their identity, and any translations attached to them. To change items in place, read the draft, change the values, and send the items back with their `id`s:
 
 ```ts
-// With @zelto/management's content namespace (a plain fetch works the same way).
-const draft = await zelto.content.get("siteSettings", { stage: "DRAFT", locale: "en" });
-const roles = draft.fields.roles.map((role) => ({ ...role, title: role.title.trim() })); // ids kept
-await zelto.content.upsert("siteSettings", { roles }, { locale: "en" }); // same ids: same items
+// With @zelto/management's content namespace
+// (a plain fetch works the same way).
+const draft = await zelto.content.get("siteSettings", {
+  stage: "DRAFT",
+  locale: "en",
+});
+const roles = draft.fields.roles.map((role) => ({
+  ...role,
+  title: role.title.trim(),
+})); // ids kept
+// same ids: same items
+await zelto.content.upsert("siteSettings", { roles }, { locale: "en" });
 ```
 
 Publishing answers the entry in the target stage and `"unchanged"`: `true` when the stage already held exactly the draft's content (its shared fields and each published locale), in which case nothing is written, no version or revision is made and no `entry.publish` webhook fires. A changed draft, a locale not yet in the stage, or a first publish answers `false`.
 
 ```json
-{ "data": { "id": "j97…", "stage": "PUBLISHED", "fields": { … } }, "unchanged": true }
+{
+  "data": { "id": "j97…", "stage": "PUBLISHED", "fields": { … } },
+  "unchanged": true
+}
 ```
 
 Lists add `"meta": { "first": 25, "skip": 0, "pageInfo": { "hasNextPage", "hasPreviousPage", "startCursor", "endCursor" } }` (`last` instead of `first` when paging backwards). Page on with `after=<endCursor>` (or `last` and `before=<startCursor>`): the cursors work as in [GraphQL](#pagination-and-connections). `count=true` adds `meta.count` and `meta.countCapped`. Errors are `{ "error": { "code", "message", "details" } }` with the status of their code: 400 `BAD_REQUEST` and `QUERY_TOO_BROAD`, 401 `UNAUTHENTICATED`, 403 `FORBIDDEN`, 404 `NOT_FOUND`, 405 `METHOD_NOT_ALLOWED`, 409 `UNIQUE_VIOLATION` and `SINGLETON_EXISTS`, 422 `VALIDATION_FAILED`, 423 `CONTENT_FROZEN`.
@@ -467,16 +497,28 @@ A list takes the owning model's `where`, `orderBy`, `first`, `skip`, `after`, `b
 
 ```graphql
 {
-  posts(where: { title_contains_i: "launch", tags_contains_some: ["news"], tags_length_lt: 4 }) {
+  posts(
+    where: {
+      title_contains_i: "launch"
+      tags_contains_some: ["news"]
+      tags_length_lt: 4
+    }
+  ) {
     title
   }
-  seo: pages(where: { seo: { metaTitle_starts_with_i: "zelto", noIndex: false } }) {
+  seo: pages(
+    where: { seo: { metaTitle_starts_with_i: "zelto", noIndex: false } }
+  ) {
     title
   }
-  heroes: pages(where: { blocks_some: { Hero: { heading_contains_i: "spring" } } }) {
+  heroes: pages(
+    where: { blocks_some: { Hero: { heading_contains_i: "spring" } } }
+  ) {
     title
   }
-  found: posts(where: { _search: "rocket launch", publishedOn_gte: "2026-01-01" }) {
+  found: posts(
+    where: { _search: "rocket launch", publishedOn_gte: "2026-01-01" }
+  ) {
     title
   }
   prose: posts(where: { content_contains_i: "convex" }) {
@@ -486,7 +528,8 @@ A list takes the owning model's `where`, `orderBy`, `first`, `skip`, `after`, `b
 ```
 
 ```bash
-curl -G "$CONVEX_SITE_URL/rest/v1/pages" -H "Authorization: Bearer $ZELTO_TOKEN" \
+curl -G "$CONVEX_SITE_URL/rest/v1/pages" \
+  -H "Authorization: Bearer $ZELTO_TOKEN" \
   --data-urlencode 'where={"_search":"spring","blocks_some":{"Hero":{"heading_contains_i":"sale"}}}'
 ```
 
@@ -527,11 +570,19 @@ curl -G "$CONVEX_SITE_URL/rest/v1/pages" -H "Authorization: Bearer $ZELTO_TOKEN"
   }
   changedSincePublished: posts(
     stage: DRAFT
-    where: { documentInStages_some: { stage: PUBLISHED, compareWithParent: { outdated_to: true } } }
+    where: {
+      documentInStages_some: {
+        stage: PUBLISHED
+        compareWithParent: { outdated_to: true }
+      }
+    }
   ) {
     title
   }
-  neverPublished: posts(stage: DRAFT, where: { documentInStages_none: { stage: PUBLISHED } }) {
+  neverPublished: posts(
+    stage: DRAFT
+    where: { documentInStages_none: { stage: PUBLISHED } }
+  ) {
     title
   }
 }
@@ -546,14 +597,20 @@ curl -G "$CONVEX_SITE_URL/rest/v1/pages" -H "Authorization: Bearer $ZELTO_TOKEN"
 ```ts
 import { createClient, richTextToHtml } from "@zelto/client";
 
-const zelto = createClient({ url: "https://happy-otter-123.convex.cloud", token });
+const zelto = createClient({
+  url: "https://happy-otter-123.convex.cloud",
+  token,
+});
 
 const { posts } = await zelto.request<{ posts: { title: string }[] }>(
-  "query ($locales: [Locale!]) { posts(first: 5, locales: $locales) { title } }",
+  "query ($locales: [Locale!]) { " +
+    "posts(first: 5, locales: $locales) { title } }",
   { locales: ["de", "en"] },
 );
 
-const subscription = zelto.subscribe("{ posts { title } }", undefined, (data) => render(data));
+const subscription = zelto.subscribe("{ posts { title } }", undefined, (data) =>
+  render(data),
+);
 subscription.unsubscribe();
 ```
 
@@ -569,7 +626,8 @@ import { createHttpClient } from "@zelto/client";
 const zelto = createHttpClient({
   url: "https://happy-otter-123.convex.site", // the HTTP actions URL
   token, // or { project: "demo" } for public reads
-  fetchOptions: { next: { revalidate: 60 } }, // passed to every fetch; any framework's options
+  // passed to every fetch; any framework's options
+  fetchOptions: { next: { revalidate: 60 } },
 });
 
 const data = await zelto.request(HOME, { locales: ["de", "en"] });
@@ -598,9 +656,11 @@ The [framework starters](./STARTERS.md) read this way.
 Every content change of an environment is recorded in order: entries created, their drafts updated, published, unpublished, deleted (moved to the trash), restored and purged, and assets uploaded, changed and deleted. A static build, search indexer or warehouse reads what changed since its last run instead of everything.
 
 ```bash
-curl "$CONVEX_SITE_URL/rest/v1/changes?limit=100" -H "Authorization: Bearer $ZELTO_TOKEN"
+curl "$CONVEX_SITE_URL/rest/v1/changes?limit=100" \
+  -H "Authorization: Bearer $ZELTO_TOKEN"
 # then, with the cursor it returned:
-curl "$CONVEX_SITE_URL/rest/v1/changes?since=$CURSOR" -H "Authorization: Bearer $ZELTO_TOKEN"
+curl "$CONVEX_SITE_URL/rest/v1/changes?since=$CURSOR" \
+  -H "Authorization: Bearer $ZELTO_TOKEN"
 ```
 
 ```json
@@ -635,7 +695,8 @@ for await (const change of zelto.changes({ since: savedCursor })) {
   await reindex(change);
   savedCursor = change.cursor;
 }
-// Keep listening: zelto.changes({ since, follow: true, pollIntervalMs: 5000, signal })
+// Keep listening:
+// zelto.changes({ since, follow: true, pollIntervalMs: 5000, signal })
 ```
 
 A change to one of an entry's [variants](./VARIANTS.md#caching-and-the-change-feed) is a change of the entry with `variant` set to the variant's id (also in GraphQL's `ContentChange.variant`); other changes don't have the key.
@@ -651,7 +712,8 @@ Register the queries a frontend sends, and it can send just their id: the SHA-25
 - **Lockdown** (a switch per environment, under Settings → Persisted queries) lets API tokens and public requests run only registered queries, queries and mutations alike: sent by id, or as the exact registered text. Anything else answers `PERSISTED_QUERY_REQUIRED` (HTTP 403). The Studio's playground isn't affected while it runs as you (as a token or as the public it is, like any other client), and neither are the REST API, the MCP server and the change feed. Turning it on or off is recorded in the audit log.
 
 ```bash
-curl "$CONVEX_SITE_URL/graphql?id=42d021f1…397a" -H "Authorization: Bearer $ZELTO_TOKEN"
+curl "$CONVEX_SITE_URL/graphql?id=42d021f1…397a" \
+  -H "Authorization: Bearer $ZELTO_TOKEN"
 ```
 
 ## Schema downloads and llms.txt

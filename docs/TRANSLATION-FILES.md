@@ -113,8 +113,10 @@ Answer with HTTP 200 and `{ "translations": [{ "id": "body#s1", "text": "Lies {1
 ## CLI
 
 ```sh
-zelto translations export --from en --to de --model Post --format xliff2 --out post-de.xlf
-zelto translations export --from en --to fr --release <releaseId> --only-missing --out fr.csv --format csv
+zelto translations export --from en --to de --model Post \
+  --format xliff2 --out post-de.xlf
+zelto translations export --from en --to fr --release <releaseId> \
+  --only-missing --out fr.csv --format csv
 zelto translations import post-de.xlf --dry-run
 zelto translations import post-de.xlf --apply-outdated --yes
 ```
