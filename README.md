@@ -100,7 +100,12 @@ const models = [
     kind: "singleton",
     fields: [
       { apiId: "name", type: "string", required: true },
-      { apiId: "roles", type: "component", list: true, components: ["ResumeRole"] },
+      {
+        apiId: "roles",
+        type: "component",
+        list: true,
+        components: ["ResumeRole"],
+      },
     ],
   }),
   defineModel({
@@ -147,12 +152,17 @@ Writes answer the entry read back from its draft, so a token that writes content
 A component field that's sent replaces the stored items, and items sent without an `id` get new ones, losing their identity and any translations attached to them. A sync keeps the ids it read:
 
 ```ts
-const draft = await zelto.content.get<ResumeFields>("resume", { stage: "DRAFT" });
+const draft = await zelto.content.get<ResumeFields>("resume", {
+  stage: "DRAFT",
+});
 const stored = draft?.fields.roles ?? [];
 await zelto.content.upsert("resume", {
   ...resume,
   // The item in the same place keeps its id.
-  roles: resume.roles.map((role, index) => ({ ...role, id: stored[index]?.id })),
+  roles: resume.roles.map((role, index) => ({
+    ...role,
+    id: stored[index]?.id,
+  })),
 });
 const { unchanged } = await zelto.content.publish("resume");
 ```
