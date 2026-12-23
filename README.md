@@ -7,11 +7,11 @@ The client for [Zelto](https://github.com/iamjohnlong/zelto)'s Content API: Grap
 Install from Zelto's GitHub repository at a version tag, with `convex` beside it:
 
 ```sh
-pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 convex
-bun add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 convex
+pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 convex
+bun add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 convex
 ```
 
-If the repository is public, `pnpm add github:iamjohnlong/zelto#client-v0.1.0` works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md).
+If the repository is public, `pnpm add github:iamjohnlong/zelto#client-v0.3.0` works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md).
 
 `convex` is a peer dependency (`^1.51.1`), so the client shares your app's copy. React, Solid and Vue are optional peer dependencies: install the one whose entry point you import.
 
