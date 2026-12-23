@@ -1,13 +1,17 @@
 import { type Infer } from "convex/values";
 /**
  * Photo metadata (AST-02, docs/ASSETS.md): reading EXIF (camera, lens, exposure, when the photo
- * was taken, where) from an image's first bytes, and removing the location (GPS) from a file
- * without changing its length, so a large file is rewritten only where its metadata sits.
+ * was taken, where) from an image, and removing the location (GPS) from a file without changing
+ * its length, so a large file is rewritten only where its metadata sits. Files are read in
+ * pieces (`PhotoFile`): metadata can come after the image data, far into a large file.
  *
  * EXIF is a TIFF structure. Its container differs per format: a JPEG APP1 segment, a PNG `eXIf`
- * chunk, a WebP `EXIF` chunk, an `Exif` item of HEIC/AVIF, or the whole file for TIFF.
- * Removing GPS empties the GPS directory in place (its entries and values become zeros, the
- * directory then has no entries) and blanks GPS values in a JPEG's XMP packet.
+ * chunk, a WebP `EXIF` chunk, an `Exif` item of HEIC/AVIF, or the whole file for TIFF. XMP sits
+ * next to it: an APP1 segment, an `iTXt` chunk, an `XMP ` chunk, a `mime` item or a TIFF tag. A
+ * JPEG can hold more images after its first (multi-picture photos), each with its own metadata.
+ * Removing GPS empties the GPS directories in place (entries and values become zeros, the
+ * directory then has no entries) and blanks the GPS values in XMP. What can't be looked through
+ * counts as unchecked (`Unreadable`), never as free of a location.
  */
 export declare const assetGpsV: import("convex/values").VObject<{
     altitude?: number | undefined;
@@ -70,41 +74,32 @@ export declare const assetExifV: import("convex/values").VObject<{
     gpsInFile: import("convex/values").VBoolean<boolean | undefined, "optional">;
 }, "required", "exposureTime" | "fNumber" | "focalLength" | "gps" | "gps.altitude" | "gps.lat" | "gps.lng" | "gpsInFile" | "gpsRemoved" | "iso" | "lens" | "make" | "model" | "orientation" | "takenAt">;
 export type AssetExif = Infer<typeof assetExifV>;
-/** Where a file's EXIF (TIFF) block is, possibly beyond the bytes at hand. */
-export interface ExifLocation {
-    container: "jpeg" | "png" | "webp" | "heif" | "tiff";
-    /** Offset of the TIFF header (`II*\0` or `MM\0*`). */
-    start: number;
-    /** End of the block (exclusive). May exceed the bytes given; read that many to reach it. */
-    end: number;
-    /** PNG: the chunk's offset, whose CRC changes with its data. */
-    chunk?: number;
+/** A file read in pieces: `read` gives the bytes from `start` up to `end`, fewer past its end. */
+export interface PhotoFile {
+    size: number;
+    read: (start: number, end: number) => Promise<Uint8Array>;
 }
-/** Where the EXIF block of an image is, from its first bytes; null when it has none. */
-export declare function locateExif(bytes: Uint8Array): ExifLocation | null;
+/** Bytes to write over a file at `at`; the file keeps its length. */
+export interface FileEdit {
+    at: number;
+    bytes: Uint8Array<ArrayBuffer>;
+}
 /**
- * The photo metadata in an image's first bytes; null when there is none or it lies beyond them.
- * Parsing is defensive: a broken directory gives fewer fields, never an error.
+ * A `PhotoFile` over `read`, which is asked for a window at a time instead of every few bytes, and
+ * never again for the bytes at hand: reading on through a file asks for its bytes in order.
  */
-export declare function readExif(bytes: Uint8Array): AssetExif | null;
-export type GpsStripResult = 
-/** No location in the file. */
-{
-    status: "none";
-}
-/** `bytes` is the file's start with the location removed, the same length as before. */
- | {
-    status: "removed";
-    bytes: Uint8Array;
-}
-/** The file has a location (or may have) beyond the bytes given: give `needBytes`. */
- | {
-    status: "incomplete";
-    needBytes: number;
-};
+export declare function photoFile(size: number, read: PhotoFile["read"]): PhotoFile;
 /**
- * Removes the location from an image's first bytes, in place in a copy: the GPS directory's
- * values and entries become zeros (it then lists nothing) and XMP GPS values become spaces. The
- * result has the same length, so the rest of the file follows unchanged.
+ * The photo metadata of an image; null when there is none. Parsing is defensive: a broken
+ * directory gives fewer fields, never an error.
  */
-export declare function stripGps(bytes: Uint8Array): GpsStripResult;
+export declare function readExif(file: PhotoFile): Promise<AssetExif | null>;
+/**
+ * The edits that remove the location from an image, in file order: the values and
+ * entries of GPS directories become zeros (they then list nothing) and positions in XMP become
+ * spaces, so the file keeps its length and the rest its bytes. Metadata a PNG keeps compressed or
+ * hex-encoded in a text is blanked whole. Empty when there's no location; null when the file
+ * couldn't be checked, because a metadata block is too large, broken or kept in a way that isn't
+ * read here.
+ */
+export declare function removeGps(file: PhotoFile): Promise<FileEdit[] | null>;
