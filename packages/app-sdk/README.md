@@ -7,11 +7,11 @@ Build apps for the [Zelto](https://github.com/iamjohnlong/zelto) Studio. An app 
 Install from Zelto's GitHub repository at a version tag:
 
 ```sh
-pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#app-sdk-v0.1.0
-bun add git+ssh://git@github.com/iamjohnlong/zelto.git#app-sdk-v0.1.0
+pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#app-sdk-v0.3.0
+bun add git+ssh://git@github.com/iamjohnlong/zelto.git#app-sdk-v0.3.0
 ```
 
-If the repository is public, `pnpm add github:iamjohnlong/zelto#app-sdk-v0.1.0` works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md).
+If the repository is public, `pnpm add github:iamjohnlong/zelto#app-sdk-v0.3.0` works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md).
 
 Without a bundler, serve `dist/zelto-app-sdk.js` from your app ([script files](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md#script-files)), load it with `<script src="/zelto-app-sdk.js"></script>`, then `await ZeltoApp.connect()`.
 

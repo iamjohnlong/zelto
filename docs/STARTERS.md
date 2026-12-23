@@ -54,7 +54,7 @@ cd my-site
 Then, in its `package.json`:
 
 - Replace each `"catalog:"` with the version `pnpm-workspace.yaml` pins.
-- Replace each `"workspace:*"` with the package's tag, for example `"@zelto/client": "git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0"`, and add `"convex": "^1.51.1"`.
+- Replace each `"workspace:*"` with the package's tag, for example `"@zelto/client": "git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0"`, and add `"convex": "^1.51.1"`.
 - Change the `typegen` scripts to `zelto typegen` and `zelto typegen --check`.
 
 Then `pnpm install` (or `bun install`).

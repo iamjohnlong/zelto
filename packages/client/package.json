@@ -1,6 +1,6 @@
 {
   "name": "@zelto/client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Typed GraphQL client for the Zelto Content API (HTTP and live), with rich text rendering (HTML, Markdown, React, Solid and Vue).",
   "keywords": [
     "zelto",

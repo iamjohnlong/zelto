@@ -1,6 +1,6 @@
 {
   "name": "@zelto/visual-editing",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Click-to-edit for Zelto previews: content source maps (stega), the hover overlay and the Studio bridge.",
   "keywords": [
     "zelto",

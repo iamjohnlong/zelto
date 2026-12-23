@@ -182,11 +182,11 @@ Zelto's packages install straight from this GitHub repository; there is no packa
 The current version is 0.1.0. `convex` (`^1.51.1`) is a peer dependency, so install it alongside. While the repository is private, install over SSH (you need access to the repository):
 
 ```sh
-pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 convex
-bun add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 convex
+pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 convex
+bun add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 convex
 ```
 
-If the repository is public, the shorthand works too: `pnpm add github:iamjohnlong/zelto#client-v0.1.0`.
+If the repository is public, the shorthand works too: `pnpm add github:iamjohnlong/zelto#client-v0.3.0`.
 
 Versions, upgrades, the other package managers and CI setup are in [docs/INSTALLING.md](docs/INSTALLING.md).
 

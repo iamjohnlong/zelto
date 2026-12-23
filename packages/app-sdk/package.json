@@ -1,6 +1,6 @@
 {
   "name": "@zelto/app-sdk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Build Zelto Studio apps: the sandboxed-iframe protocol, the framework-agnostic SDK, and React and Solid bindings.",
   "keywords": [
     "zelto",

@@ -1,5 +1,11 @@
 # @zelto/visual-editing
 
+## 0.3.0
+
+### Minor Changes
+
+- 315b542: Edit links outside the Studio need `studioOrigins` (or `data-studio-origin`) and open only the Studios it lists; content naming another Studio is ignored, `encodeSource` replaces any stega already in the text, and `decodeSources` skips invisible characters that aren't stega.
+
 ## 0.2.0
 
 ### Minor Changes

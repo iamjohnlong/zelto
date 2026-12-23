@@ -1,5 +1,14 @@
 # @zelto/cli
 
+## 0.3.0
+
+### Minor Changes
+
+- 315b542: `zelto export` writes who may fetch each asset, and `zelto import` keeps files private that aren't public in the bundle. Bundles are now format version 5; files from older bundles and other CMSs are imported as public.
+- 315b542: `zelto import` downloads asset files only from public addresses and up to 100 MB each, lists the ones it couldn't get with the reason, and takes `--allow-private-assets` for files on your own machine or network.
+- A token publishes and unpublishes only when it reads `DRAFT`, which holds what it publishes. `createToken` answers `VALIDATION_FAILED` for a token with `content:publish` that doesn't read `DRAFT` or couldn't publish to any of its stages, and older tokens without `DRAFT` stop publishing until you replace them. Listing releases and schedules, `zelto import`, `zelto migrate` and `zelto translations` need a token that reads `DRAFT`, too.
+- 315b542: `zelto listen`, and `zelto apply` for webhooks that send entry data and preview URLs that take a token or a field, need a token with `content:read` in every stage as well as `settings:write`; a token that follows a role limited to some content can't use them, apply schema changes, change custom validators, or change which locales fall back to which. Removing a stage that holds entries takes `content:publish` in that stage and a token without such limits. Tokens without `settings:write` see only the origin of webhook URLs, so `zelto pull` leaves webhooks out for them.
+
 ## 0.2.0
 
 ### Minor Changes

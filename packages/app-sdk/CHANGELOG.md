@@ -1,5 +1,15 @@
 # @zelto/app-sdk
 
+## 0.3.0
+
+### Minor Changes
+
+- 315b542: An app gets the open entry's data only with the `content:read` scope: without it, `sdk.entry.data()` is `undefined` and there are no `entry.data` events, while a field app still gets its field's value. The `assets:read` scope covers the asset picker only: an app that reads assets through the API asks for `content:read`.
+
+### Patch Changes
+
+- 315b542: `sdk.api.fetch` sends requests to the API's origin only: a path that leads anywhere else fails with `INVALID_REQUEST`.
+
 ## 0.2.0
 
 ### Minor Changes

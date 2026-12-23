@@ -1,6 +1,6 @@
 # Installing the packages
 
-Zelto's packages install straight from its GitHub repository, [`iamjohnlong/zelto`](https://github.com/iamjohnlong/zelto). There is no package registry: each package's built copy lives on its own branch, `dist/<package>`, and every version is tagged `<package>-v<version>`, for example `client-v0.1.0`. You install a tag.
+Zelto's packages install straight from its GitHub repository, [`iamjohnlong/zelto`](https://github.com/iamjohnlong/zelto). There is no package registry: each package's built copy lives on its own branch, `dist/<package>`, and every version is tagged `<package>-v<version>`, for example `client-v0.3.0`. You install a tag.
 
 ## What you can install
 
@@ -27,36 +27,36 @@ Add the package at a tag, with `convex` beside it.
 pnpm:
 
 ```sh
-pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 convex
+pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 convex
 ```
 
 Bun:
 
 ```sh
-bun add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 convex
+bun add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 convex
 ```
 
 npm:
 
 ```sh
-npm i git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 convex
+npm i git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 convex
 ```
 
 Several at once work the same way, one URL per package:
 
 ```sh
-pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0 \
-  git+ssh://git@github.com/iamjohnlong/zelto.git#visual-editing-v0.1.0 \
+pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0 \
+  git+ssh://git@github.com/iamjohnlong/zelto.git#visual-editing-v0.3.0 \
   convex
-pnpm add -D git+ssh://git@github.com/iamjohnlong/zelto.git#cli-v0.1.0
+pnpm add -D git+ssh://git@github.com/iamjohnlong/zelto.git#cli-v0.3.0
 ```
 
 If the repository is public, the shorter form works too, and needs no SSH key:
 
 ```sh
-pnpm add github:iamjohnlong/zelto#client-v0.1.0
-bun add github:iamjohnlong/zelto#client-v0.1.0
-npm i github:iamjohnlong/zelto#client-v0.1.0
+pnpm add github:iamjohnlong/zelto#client-v0.3.0
+bun add github:iamjohnlong/zelto#client-v0.3.0
+npm i github:iamjohnlong/zelto#client-v0.3.0
 ```
 
 Your `package.json` keeps the URL, and the lockfile records the commit the tag pointed to:
@@ -64,7 +64,7 @@ Your `package.json` keeps the URL, and the lockfile records the commit the tag p
 ```json
 {
   "dependencies": {
-    "@zelto/client": "git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.1.0",
+    "@zelto/client": "git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0",
     "convex": "^1.51.1"
   }
 }
@@ -86,7 +86,7 @@ allowBuilds:
 A tag never moves, so the version you install is the version you keep. To upgrade, change the tag and install again:
 
 ```sh
-pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.2.0
+pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#client-v0.3.0
 ```
 
 Each package's changes are in its `CHANGELOG.md`, on its `dist/<package>` branch and in `packages/<package>/` on `main`. List the versions with `git ls-remote --tags git@github.com:iamjohnlong/zelto.git`.
@@ -154,7 +154,7 @@ cp node_modules/@zelto/visual-editing/dist/zelto-visual-editing.js public/
 or take it from the tag without installing anything:
 
 ```sh
-git clone --depth 1 --branch visual-editing-v0.1.0 \
+git clone --depth 1 --branch visual-editing-v0.3.0 \
   git@github.com:iamjohnlong/zelto.git zelto-visual-editing
 cp zelto-visual-editing/dist/zelto-visual-editing.js public/
 ```
@@ -168,4 +168,4 @@ Then load it from there:
 ></script>
 ```
 
-While the repository is public, jsDelivr's GitHub CDN serves the files from a tag as well (`https://cdn.jsdelivr.net/gh/iamjohnlong/zelto@visual-editing-v0.1.0/dist/zelto-visual-editing.js`). It can't read a private repository.
+While the repository is public, jsDelivr's GitHub CDN serves the files from a tag as well (`https://cdn.jsdelivr.net/gh/iamjohnlong/zelto@visual-editing-v0.3.0/dist/zelto-visual-editing.js`). It can't read a private repository.
