@@ -110,15 +110,57 @@ export async function inferFromUrl(
   };
 }
 
+/** The text of a message the person wrote; null for the model's messages and tool results. */
+function userText(message: ModelMessage): string | null {
+  if (message.role !== "user") return null;
+  if (typeof message.content === "string") return message.content;
+  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+}
+
 /** The text of the last thing the person wrote, where a pasted export is. */
 export function lastUserText(messages: readonly ModelMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message?.role !== "user") continue;
-    if (typeof message.content === "string") return message.content;
-    return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+    const text = message ? userText(message) : null;
+    if (text !== null) return text;
   }
   return "";
+}
+
+/** The addresses written in `text`, each also without the punctuation that may follow it. */
+function urlsIn(text: string): Set<string> {
+  const urls = new Set<string>();
+  for (const [match] of text.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
+    let candidate = match;
+    for (;;) {
+      if (URL.canParse(candidate)) urls.add(new URL(candidate).href);
+      if (!/[.,;:!?)\]}*_]$/.test(candidate)) break;
+      candidate = candidate.slice(0, -1);
+    }
+  }
+  return urls;
+}
+
+/**
+ * The URL a Copilot tool may read: one the person wrote themselves in this chat. An address the
+ * model composed, or read in an entry, a page or a tool's result, is refused: a request carries
+ * its address to whoever runs the server, so the person decides which are made.
+ */
+export function urlFromPerson(messages: readonly ModelMessage[], raw: string): string {
+  const url = String(raw).trim();
+  const href = URL.canParse(url) ? new URL(url).href : null;
+  const given =
+    href !== null &&
+    messages.some((message) => {
+      const text = userText(message);
+      return text !== null && urlsIn(text).has(href);
+    });
+  if (!given) {
+    throw new Error(
+      "Only an address the person wrote in this chat can be read. Ask them to paste the full URL, starting with https://.",
+    );
+  }
+  return href;
 }
 
 /**

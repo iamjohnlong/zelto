@@ -25,7 +25,11 @@ export type ErrorCode =
   /** A translation connector (DeepL, Google, a webhook) failed (lib/machineTranslation.ts). */
   | "CONNECTOR_FAILED"
   /** The sign-up policy (lib/signups.ts) refused to create a new account. */
-  | "SIGNUPS_CLOSED";
+  | "SIGNUPS_CLOSED"
+  /** The install's first account needs `ZELTO_SETUP_TOKEN` (lib/signups.ts). */
+  | "SETUP_CODE_REQUIRED"
+  /** `ZELTO_SETUP_TOKEN` is shorter than 16 characters (lib/signups.ts). */
+  | "SETUP_CODE_TOO_SHORT";
 
 export interface ErrorData {
   code: ErrorCode;

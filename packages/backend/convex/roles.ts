@@ -3,19 +3,22 @@ import {
   contentRuleV,
   type FieldAccess,
   fieldAccessV,
+  isDeepEqual,
   PERMISSIONS,
   type Permission,
 } from "@zelto/core";
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { type Access, requireAll, requirePermission, rolePermissions } from "./lib/access";
 import { audit } from "./lib/audit";
 import { assertNotBroader, checkRoleAccess, roleRestrictions } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
-import { projectRoles } from "./lib/roles";
+import { assertWithinOwnAccess, projectRoles } from "./lib/roles";
 import { checkPublishStages, rolePublishStages } from "./lib/stages";
+import { revokeApiToken } from "./lib/tokenAdmin";
 
 /**
  * Project roles: six system roles every project starts with, plus custom roles holding any set
@@ -182,18 +185,11 @@ export const create = mutation({
   },
 });
 
-/** Fails unless `access` may change `role`: a custom role, holding nothing `access` lacks. */
+/** Fails unless `access` may change `role`: a custom role that allows nothing they can't do. */
 async function assertChangeable(ctx: MutationCtx, role: Doc<"roles">, access: Access) {
   if (role.system) fail("FORBIDDEN", `${role.name} is a system role; it can't change`);
-  // Changing a role changes what its members can do, so it needs the caller's permissions too.
-  requireAll(access, role.permissions, `change ${role.name}`);
-  await assertNotBroader(ctx, {
-    projectId: role.projectId,
-    userId: access.userId,
-    permissions: role.permissions,
-    restrictions: roleRestrictions(role),
-    what: `change ${role.name}`,
-  });
+  // Changing a role changes what its members can do, so it takes as much as changing theirs.
+  await assertWithinOwnAccess(ctx, access, role, `change ${role.name}`);
 }
 
 /** A custom role of a project the caller manages; system roles can't change. */
@@ -204,7 +200,102 @@ async function customRole(ctx: MutationCtx, roleId: Id<"roles">) {
   return { role, access };
 }
 
-/** Replaces a custom role's name, permissions and limits, as `access` (see `createRole`). */
+/**
+ * Leaves an API token that follows `role` only the permissions the role has; a token left with
+ * none is revoked. It can't use the others anyway (`currentPermissions` in lib/apiTokens.ts).
+ */
+async function trimToRole(
+  ctx: MutationCtx,
+  token: Doc<"apiTokens">,
+  role: Doc<"roles">,
+  actorId: string,
+): Promise<void> {
+  const kept = token.permissions.filter((permission) => role.permissions.includes(permission));
+  if (kept.length === token.permissions.length) return;
+  const reason = "role.update";
+  if (kept.length === 0) {
+    await revokeApiToken(ctx, { kind: "user", userId: actorId, permissions: [] }, token, reason);
+    return;
+  }
+  await ctx.db.patch(token._id, { permissions: kept });
+  await audit(ctx, {
+    projectId: token.projectId,
+    environmentId: token.environmentId,
+    actorId,
+    action: "token.update",
+    targetType: "apiToken",
+    targetId: token._id,
+    details: { name: token.name, permissions: kept, reason },
+  });
+}
+
+const TRIM_BATCH = 200;
+
+/**
+ * Trims the API tokens that follow a role to what it allows now, in batches: `roleId`'s after an
+ * edit, or every role's when it's left out. Safe to run again. Previews and app sessions aren't
+ * touched; they end when their creator's access changes.
+ */
+export const trimFollowingTokens = internalMutation({
+  args: {
+    roleId: v.optional(v.id("roles")),
+    actorId: v.optional(v.string()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  returns: v.null(),
+  handler: async (ctx, { roleId, actorId, cursor }): Promise<null> => {
+    const page = await ctx.db
+      .query("apiTokens")
+      .withIndex("by_role", (q) =>
+        roleId ? q.eq("roleId", roleId).eq("kind", undefined) : q.gt("roleId", undefined),
+      )
+      .paginate({ numItems: TRIM_BATCH, cursor: cursor ?? null });
+    const roles = new Map<Id<"roles">, Doc<"roles"> | null>();
+    for (const token of page.page) {
+      if (!token.roleId || token.kind) continue;
+      let role = roles.get(token.roleId);
+      if (role === undefined) {
+        role = await ctx.db.get(token.roleId);
+        roles.set(token.roleId, role);
+      }
+      if (role) await trimToRole(ctx, token, role, actorId ?? token.createdBy);
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.roles.trimFollowingTokens, {
+        ...(roleId ? { roleId } : {}),
+        ...(actorId ? { actorId } : {}),
+        cursor: page.continueCursor,
+      });
+    }
+    return null;
+  },
+});
+
+type RoleLimits = Pick<
+  Doc<"roles">,
+  "permissions" | "publishStages" | "contentRules" | "fieldAccess"
+>;
+
+/**
+ * Whether an edit may limit a role's holders: it takes away a permission or a publish stage, or
+ * changes the content rules or field access.
+ */
+function limitsHolders(before: RoleLimits, after: RoleLimits): boolean {
+  const { publishStages: stages } = after;
+  return (
+    before.permissions.some((permission) => !after.permissions.includes(permission)) ||
+    (stages !== undefined &&
+      (!before.publishStages || before.publishStages.some((stage) => !stages.includes(stage)))) ||
+    !isDeepEqual(before.contentRules ?? [], after.contentRules ?? []) ||
+    !isDeepEqual(before.fieldAccess ?? [], after.fieldAccess ?? [])
+  );
+}
+
+/**
+ * Replaces a custom role's name, permissions and limits, as `access` (see `createRole`). API
+ * tokens that follow the role lose the permissions it loses. An edit that may limit its members
+ * ends their short-lived tokens, which carry what the role allowed when they were made.
+ */
 export async function updateRole(
   ctx: MutationCtx,
   role: Doc<"roles">,
@@ -232,9 +323,12 @@ export async function updateRole(
     restrictions: roleRestrictions({ system: false, ...limits }),
     what: `give ${role.name} this access`,
   });
+  const limiting = limitsHolders(role, { ...next, publishStages: stages, ...limits });
   // Patching with an undefined limit removes it: the role publishes everywhere.
   await ctx.db.patch(roleId, {
     ...next,
+    // Its members' session tokens stop working at once (`membershipKey` in lib/access.ts).
+    ...(limiting ? { revision: (role.revision ?? 0) + 1 } : {}),
     publishStages: stages,
     contentRules: limits.contentRules,
     fieldAccess: limits.fieldAccess,
@@ -256,6 +350,17 @@ export async function updateRole(
       after: { ...next, ...(stages ? { publishStages: stages } : {}), ...limits },
     },
   });
+  const actorId = access.userId;
+  await ctx.scheduler.runAfter(0, internal.roles.trimFollowingTokens, { roleId, actorId });
+  if (limiting) {
+    await ctx.scheduler.runAfter(0, internal.members.revokeRoleHolders, {
+      projectId: role.projectId,
+      roleId,
+      actorId,
+      before: Date.now(),
+      cursor: null,
+    });
+  }
 }
 
 export const update = mutation({
@@ -287,14 +392,14 @@ export async function removeRole(
       .take(1000),
     ctx.db
       .query("apiTokens")
-      .withIndex("by_project", (q) => q.eq("projectId", role.projectId))
+      .withIndex("by_role", (q) => q.eq("roleId", roleId).eq("kind", undefined))
       .take(1000),
   ]);
   const holders = members.filter((member) => member.roleId === roleId).length;
   const pending = invitations.filter((invitation) => invitation.roleId === roleId).length;
   // API tokens that follow the role's content rules (lib/contentRules.ts); preview tokens
-  // expire on their own, and without their role they read nothing.
-  const following = tokens.filter((token) => token.roleId === roleId && !token.kind).length;
+  // expire on their own, and without their role they don't work.
+  const following = tokens.length;
   if (holders > 0 || pending > 0 || following > 0) {
     fail(
       "CONFLICT",

@@ -262,10 +262,10 @@ export async function syncEntry(
               snapshot: scope.snapshot,
               stage,
               chain: localeChain(scope.environment, locale),
+              guard: scope.guard,
             })
           : null;
       if (view && !view.localizations.includes(locale)) view = null;
-      if (view && scope.guard) view = scope.guard.view(view);
       if (!view || !entry || !synced) {
         push(work.deletes, index, id);
         continue;

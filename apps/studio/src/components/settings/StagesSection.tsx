@@ -131,18 +131,18 @@ function StagesTable() {
     }
   };
 
+  /** What deleting the stage does; `entries` is null when the caller can't read them all. */
+  const consequence = ({ entries, displayName }: Stage) => {
+    if (entries === null) return t("stagesSection.entriesInItAreTakenOut");
+    if (entries === 0) return t("stagesSection.noEntriesAreInThisStage");
+    const count = entries > 100 ? t("stagesSection.moreThan100") : String(entries);
+    return t("stagesSection.inTakenOutOfItDrafts", { count, count2: entries, displayName });
+  };
+
   const onRemove = async (stage: Stage) => {
-    const count = stage.entries > 100 ? t("stagesSection.moreThan100") : String(stage.entries);
     const confirmed = await confirm({
       title: t("stagesSection.delete", { displayName: stage.displayName }),
-      description:
-        stage.entries > 0
-          ? t("stagesSection.inTakenOutOfItDrafts", {
-              count,
-              count2: stage.entries,
-              displayName: stage.displayName,
-            })
-          : t("stagesSection.noEntriesAreInThisStage"),
+      description: consequence(stage),
       action: t("stagesSection.deleteStage"),
     });
     if (!confirmed) return;
@@ -192,7 +192,7 @@ function StagesTable() {
                 <td
                   class={`${tableClasses.cell} text-[0.8125rem] whitespace-nowrap text-muted ${tableClasses.hideBelow.md}`}
                 >
-                  {stage().entries > 100 ? "100+" : stage().entries}
+                  {(stage().entries ?? 0) > 100 ? "100+" : (stage().entries ?? "—")}
                 </td>
                 <td class={`${tableClasses.cell} w-px`}>
                   <Show when={canEdit()}>

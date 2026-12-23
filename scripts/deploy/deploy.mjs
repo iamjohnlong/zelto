@@ -7,6 +7,7 @@
 // Needs CONVEX_DEPLOY_KEY (a production deploy key), or a Convex login with packages/backend linked
 // to a Convex Cloud project (`convex dev --configure`), and the provider's login or token.
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,6 +155,9 @@ if (problems.length > 0) {
   console.log(`[dry-run] A real run would stop here:\n${list}\n`);
 }
 
+// ---- The setup code, set before the first push so a new install never runs without one ----
+const setupCode = ensureSetupCode();
+
 // ---- 1. Backend + Studio build: `convex deploy` runs the build with the deployment's URLs ----
 run(
   "pnpm",
@@ -173,6 +177,7 @@ run(
 
 if (buildOnly) {
   console.log(`\nBuilt the Studio in ${relative(repoRoot, clientDir)}.`);
+  if (setupCode) console.log(`\nSetup code for the first account: ${setupCode}`);
   process.exit(0);
 }
 
@@ -290,7 +295,12 @@ Next steps (in packages/backend${deployKey ? ", with CONVEX_DEPLOY_KEY still set
        pnpm exec convex env set AUTH_RESEND_KEY …             # and AUTH_EMAIL_FROM: email sign-in links
      OAuth callbacks: ${siteUrl}/oauth/<provider>/callback. OAuth credentials take effect on
      the next push, so run this command again after setting them (docs/AUTH.md).
-  3. Open the Studio and sign up: the first account becomes the instance owner.`);
+  3. Open the Studio and sign up: the first account becomes the instance owner.${
+    setupCode
+      ? `
+     On a new install that account needs the setup code: ${setupCode}`
+      : ""
+  }`);
 
 /** The cloud deployment packages/backend is linked to (`dev:<name>` in .env.local), if any. */
 function linkedCloudDeployment() {
@@ -298,6 +308,47 @@ function linkedCloudDeployment() {
   if (!existsSync(envFile)) return undefined;
   const value = /^CONVEX_DEPLOYMENT=([^\s#]+)/m.exec(readFileSync(envFile, "utf8"))?.[1];
   return value?.startsWith("dev:") ? value.slice(4) : undefined;
+}
+
+/**
+ * Gives the target deployment a `ZELTO_SETUP_TOKEN`, the code its first account needs
+ * (docs/AUTH.md), when it has none. Returns what to print: the code or, in CI, whose logs others
+ * may read, the command that shows it; null when there was one already.
+ */
+function ensureSetupCode() {
+  const name = "ZELTO_SETUP_TOKEN";
+  // A preview key's deployment is created by the push itself, so there's nothing to set it on yet.
+  if (deployKey?.startsWith("preview:")) return null;
+  const env = (action) => ["exec", "convex", "env", ...(deployKey ? [] : ["--prod"]), action, name];
+  const show = `pnpm ${shell(env("get"))}   (in packages/backend)`;
+  if (dryRun) {
+    console.log(`\n# set ${name} to a new random code, unless the deployment has one`);
+    console.log(`$ (cd packages/backend && pnpm ${shell(env("get"))})`);
+    console.log(
+      `$ (cd packages/backend && pnpm ${shell(env("set"))})   # the code goes in on stdin`,
+    );
+    return "<setup code>";
+  }
+  const convexEnv = (action, input) => {
+    const result = spawnSync("pnpm", env(action), {
+      cwd: backendDir,
+      input,
+      stdio: ["pipe", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+    if (result.status !== 0) {
+      fail(
+        `Couldn't ${action} ${name} on the deployment:\n${result.error?.message ?? result.stderr}`,
+      );
+    }
+    return result.stdout.trim();
+  };
+  // An unset variable prints nothing on stdout (the CLI says so on stderr and still exits with 0).
+  if (convexEnv("get", "")) return null;
+  const code = randomBytes(16).toString("hex");
+  convexEnv("set", code);
+  console.log(`\nSet ${name} on the deployment.`);
+  return process.env.CI ? `run ${show}` : code;
 }
 
 // ---- helpers ----

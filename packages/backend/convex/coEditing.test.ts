@@ -2,6 +2,7 @@ import type { ModelDef } from "@zelto/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addMember,
+  addRoleMember,
   changeSchema,
   errorCode,
   field,
@@ -146,6 +147,59 @@ describe("rich text co-editing", () => {
     ).toBe("FORBIDDEN");
   });
 
+  it("takes reading the entry to edit its text", async () => {
+    const { owner, projectId, environmentId, t, entryId, story } = await setup();
+    const docId = await owner.mutation(api.coEditing.open, story);
+    const other = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Article",
+      data: { title: "Public", story: paragraph("Open") },
+    });
+    // Updates every article, reads only the one called Public.
+    const editor = await addRoleMember(t, owner, projectId, "partial", {
+      permissions: ["content:read", "content:update"],
+      contentRules: [
+        {
+          actions: ["read"],
+          modelIds: [articleModel.id],
+          where: [{ fieldId: "fld_title", op: "eq", value: "Public" }],
+        },
+      ],
+    });
+    const content = JSON.stringify(paragraph("Mine"));
+    const steps = { version: 1, clientId: "partial", steps: [insertStep("x")] };
+    const refused = [
+      editor.mutation(api.coEditing.open, story),
+      editor.query(api.coEditing.session, story),
+      editor.mutation(api.coEditing.save, { docId, version: 1, content }),
+      editor.mutation(api.coEditing.cursor, { docId, session: "s", from: 1, to: 1 }),
+      editor.query(api.coEditing.cursors, { docId }),
+      editor.query(api.richTextSync.getSnapshot, { id: docId }),
+      editor.query(api.richTextSync.getSteps, { id: docId, version: 1 }),
+      editor.query(api.richTextSync.latestVersion, { id: docId }),
+      editor.mutation(api.richTextSync.submitSteps, { id: docId, ...steps }),
+      editor.mutation(api.richTextSync.submitSnapshot, { id: docId, version: 1, content }),
+    ];
+    for (const call of refused) expect(await errorCode(call)).toBe("NOT_FOUND");
+    expect(await editor.query(api.coEditing.lastEdit, { entryId })).toBeNull();
+
+    // What they can read, they edit, a locale without text of its own included.
+    const mine = await editor.mutation(api.coEditing.open, { ...story, entryId: other });
+    expect(await editor.mutation(api.richTextSync.submitSteps, { id: mine, ...steps })).toEqual({
+      status: "synced",
+    });
+    await owner.mutation(api.environments.updateLocales, {
+      environmentId,
+      defaultLocale: "en",
+      locales: [
+        { code: "en", displayName: "English", fallbacks: [] },
+        { code: "de", displayName: "German", fallbacks: ["en"] },
+      ],
+    });
+    const summary = { entryId: other, locale: "de", fieldApiId: "summary" };
+    expect(await editor.mutation(api.coEditing.open, summary)).toContain("/de/fld_summary/1");
+  });
+
   it("writes snapshots into the draft through validation", async () => {
     const { owner, editor, entryId, story } = await setup();
     const docId = await editor.mutation(api.coEditing.open, story);
@@ -174,6 +228,14 @@ describe("rich text co-editing", () => {
     });
     expect((await draftOf(owner, entryId))?.story).toEqual(paragraph("Twice Once"));
 
+    const typed = async (version: number, text: string) =>
+      await editor.mutation(api.richTextSync.submitSteps, {
+        id: docId,
+        version,
+        clientId: "editor",
+        steps: [insertStep(text)],
+      });
+    await typed(2, "a");
     // Embeds aren't allowed in this field: validation rejects the snapshot, the draft keeps
     // what it had.
     const embedded = {
@@ -192,6 +254,7 @@ describe("rich text co-editing", () => {
     expect((await draftOf(owner, entryId))?.story).toEqual(paragraph("Twice Once"));
 
     // An empty document clears the field, as the editor does.
+    await typed(3, "b");
     await editor.mutation(api.coEditing.save, {
       docId,
       version: 4,
@@ -216,6 +279,12 @@ describe("rich text co-editing", () => {
     expect(await editor.query(api.coEditing.session, story)).toMatchObject({
       docId,
       inSync: false,
+    });
+    await editor.mutation(api.richTextSync.submitSteps, {
+      id: docId,
+      version: 1,
+      clientId: "editor",
+      steps: [insertStep("Typed ")],
     });
     // A snapshot of the old document can't overwrite that change.
     expect(
@@ -244,6 +313,42 @@ describe("rich text co-editing", () => {
     );
   });
 
+  it("takes only versions the shared document has reached", async () => {
+    const { owner, editor, entryId, story } = await setup();
+    const docId = await editor.mutation(api.coEditing.open, story);
+    const content = JSON.stringify(paragraph("Ahead"));
+    const steps = (version: number, text: string) =>
+      editor.mutation(api.richTextSync.submitSteps, {
+        id: docId,
+        version,
+        clientId: "editor",
+        steps: [insertStep(text)],
+      });
+    for (const version of [2, 9_999, 1.5]) {
+      expect(
+        await errorCode(editor.mutation(api.coEditing.save, { docId, version, content })),
+      ).toBe("VALIDATION_FAILED");
+      expect(
+        await errorCode(
+          editor.mutation(api.richTextSync.submitSnapshot, { id: docId, version, content }),
+        ),
+      ).toBe("VALIDATION_FAILED");
+      expect(await errorCode(steps(version, "x"))).toBe("VALIDATION_FAILED");
+    }
+    expect(await editor.query(api.richTextSync.latestVersion, { id: docId })).toBe(1);
+
+    // Everyone's edits after that are saved as usual.
+    expect(await steps(1, "Not ")).toEqual({ status: "synced" });
+    await editor.mutation(api.coEditing.save, {
+      docId,
+      version: 2,
+      content: JSON.stringify(paragraph("Not Once")),
+    });
+    expect((await draftOf(owner, entryId))?.story).toEqual(paragraph("Not Once"));
+    // Steps from an earlier version are handed what to rebase on.
+    expect(await steps(1, "y")).toMatchObject({ status: "needs-rebase" });
+  });
+
   it("shares carets with names, without the caller's own", async () => {
     const { owner, editor, story } = await setup();
     const docId = await editor.mutation(api.coEditing.open, story);
@@ -255,6 +360,11 @@ describe("rich text co-editing", () => {
     // Only the session's own person ends it.
     await owner.mutation(api.coEditing.leave, { session: "s1" });
     expect(await owner.query(api.coEditing.cursors, { docId })).toHaveLength(1);
+    // The same id from someone else is a caret of their own.
+    await owner.mutation(api.coEditing.cursor, { docId, session: "s1", from: 9, to: 9 });
+    expect(await owner.query(api.coEditing.cursors, { docId })).toMatchObject([
+      { username: "editor", from: 2, to: 4 },
+    ]);
     await editor.mutation(api.coEditing.leave, { session: "s1" });
     expect(await owner.query(api.coEditing.cursors, { docId })).toEqual([]);
   });

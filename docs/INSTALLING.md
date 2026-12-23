@@ -112,6 +112,8 @@ A public repository needs nothing. For a private one, the CI runner needs read a
   - run: pnpm install --frozen-lockfile
   ```
 
+  The example names the action by version tag to stay readable; since it gets a key, pin it to a full commit SHA in your workflow, with the version in a comment.
+
 - **A token.** A fine-grained personal access token with read access to the repository's contents works over HTTPS. Rewrite the SSH URLs to it before installing, so `package.json` keeps the SSH form:
 
   ```sh

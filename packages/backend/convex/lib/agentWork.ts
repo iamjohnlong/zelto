@@ -55,6 +55,8 @@ export interface AgentEntry {
   modelId: string;
   updatedAt: number;
   data: Record<string, ApiData>;
+  /** Locales whoever started the run can't read the entry in: the agent leaves them alone. */
+  unreadable: string[];
 }
 
 export interface SuggestionDraft {
@@ -1161,6 +1163,17 @@ export async function runAgentOnEntry(
 ): Promise<SuggestionDraft[]> {
   const model = context.snapshot.models.find((candidate) => candidate.id === entry.modelId);
   if (!model) return [];
+  const { unreadable } = entry;
+  if (unreadable.length > 0) {
+    const { targetLocales } = context.settings;
+    const targets = targetLocales.filter((code) => !unreadable.includes(code));
+    if (targetLocales.length > 0 && targets.length === 0) return [];
+    context = {
+      ...context,
+      settings: { ...context.settings, targetLocales: targets },
+      locales: context.locales.filter((locale) => !unreadable.includes(locale.code)),
+    };
+  }
   switch (context.preset) {
     case "translator":
       return await translate(context, ask, model, entry);

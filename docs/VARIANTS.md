@@ -23,7 +23,7 @@ Variants are switched on per model and per field, through changesets like every 
 | `variants: true` | model | Models and singletons, not components. `variant` and `variants` become reserved field API IDs in the model.                                                                                                   |
 | `variant: true`  | field | Only in a model with variants. Not on unique fields, and only on self-contained types: string, text, markdown, slug, rich text, int, float, boolean, date, datetime, JSON, color, location, enum, email, URL. |
 
-References, components, assets, taxonomy terms and remote fields can't vary: the API tracks them in reverse lookups ("where used", reference filters) that follow the entry, not its variants. Rich text can vary; entries it embeds must exist and be allowed, as in the entry, but they don't count in "where used".
+References, components, assets, taxonomy terms and remote fields can't vary: the API tracks them in reverse lookups ("where used", reference filters) that follow the entry, not its variants. Rich text can vary; what it embeds must exist and be allowed, as in the entry. Files it embeds count in the asset's **Used in**; entries it embeds don't count in "where used".
 
 In the Studio, the model's settings have a **Variants** switch, and a variant-capable field gets a **Variant field** switch. In `zelto.config.ts`:
 
@@ -61,14 +61,14 @@ The sidebar's **Variants** card counts them and lists each with its status; a cl
 
 Writes follow the same rules as the entry's:
 
-- **Permissions.** Adding, editing and deleting a draft variant takes `content:update`; publishing, unpublishing, and deleting a published variant also take `content:publish`, and the role's stage limits apply.
-- **Content rules** apply as to the entry: edits are judged on the entry as the variant shows it, publishing and unpublishing on the entry's content in each locale. Field access applies to the variant's fields ([PERMISSIONS.md](./PERMISSIONS.md)).
-- **Freezes and workflows.** A freeze on the model's drafts or stages freezes its variants too. A workflow step that locks the entry locks its variants; publishing a variant needs the same workflow step (or override role) as publishing the entry.
+- **Permissions.** Adding, editing and deleting a draft variant takes `content:update`; publishing, unpublishing, and deleting a published variant or changing its segments also take `content:publish`, and the role's stage limits apply.
+- **Content rules** apply as to the entry: edits are judged on the entry as the variant shows it, publishing and unpublishing on the entry's content in each locale the variant has content in (all of them, or the ones named). Where the entry has nothing in that locale, on its shared values with the variant's. A variant with only shared values is judged in every locale of the entry. A list of locales to publish or unpublish names at least one, each configured in the environment; without a list it's every locale. Renaming a variant, changing its segments and deleting it need Update in the locales the variant's draft has; for a published variant, changing its segments also needs Publish, and deleting it Unpublish, in each stage it's in. A variant is read only where the role can read the entry, both as it is and as the variant shows it. Field access applies to the variant's fields ([PERMISSIONS.md](./PERMISSIONS.md)).
+- **Freezes and workflows.** A freeze on the model's drafts or stages freezes its variants too. A workflow step that locks the entry locks its variants; publishing a variant needs the same workflow step (or override role) as publishing the entry, in per-locale workflows for the variant's locales.
 - **Validation.** Values are checked like the entry's: types, validations and, when publishing, required fields. A required field the variant overrides must have a value; one it leaves alone falls back to the entry. Publishing also checks the entry as the variant shows it in the stage (a conditional field the variant's values make required, say; problems the entry has there anyway don't block the variant), the entries its rich text embeds, and the brand kit's banned terms when the kit blocks them. Every problem, in every published locale, comes back at once, and the variant editor lists them like the entry editor ([PUBLISHING.md](./PUBLISHING.md#when-publishing-is-blocked)).
 - **The entry first.** A variant can be published to a stage only when the entry is in it. Unpublishing the entry hides its variants there too (they come back if it's published again); deleting it deletes them.
 - **Limit.** An entry can't have more variants than the environment allows (`VARIANT_LIMIT`).
 
-Every publish records a version of the variant (one per document, like the entry's). Segments aren't staged: a published variant targets new segments as soon as they're saved.
+Every publish records a version of the variant (one per document, like the entry's). Segments aren't staged: a published variant targets new segments as soon as they're saved, so changing them follows the rules of publishing it (permission, stage limits, freezes, workflow).
 
 ## Reading variants
 
@@ -134,7 +134,7 @@ Every variant change is a change of its entry in the [change feed](./CONTENT-API
 
 ### Clones and bundles
 
-[Environment clones](./ENVIRONMENTS.md) and project copies carry the segments, the variant limit and, with content, every entry's variants with their documents in every stage (and their versions with **Version history**); segments are matched by apiId. [Export bundles](./IMPORT-EXPORT.md) (version 3) hold the segments in `environment.json` and each entry's `variants`; `zelto import` adds the missing segments first, then recreates the variants through the same checks as the Studio, publishing them where they were published.
+[Environment clones](./ENVIRONMENTS.md) and project copies carry the segments, the variant limit and, with content, every entry's variants with their documents in every stage (and their versions with **Version history**); segments are matched by apiId. [Export bundles](./IMPORT-EXPORT.md) (version 3) hold the segments in `environment.json` and each entry's `variants`, leaving out what the exporter's role can't read; `zelto import` adds the missing segments first, then recreates the variants through the same checks as the Studio, publishing them where they were published.
 
 ## Not covered yet
 

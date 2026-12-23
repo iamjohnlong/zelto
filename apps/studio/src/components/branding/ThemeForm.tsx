@@ -22,8 +22,8 @@ import { store } from "~/lib/upload";
 
 type ThemeSettings = FunctionReturnType<typeof api.branding.settings>;
 
-/** A stored image, or one picked here and uploaded on save. */
-type Image = { storageId: Id<"_storage">; url: string } | { file: File; url: string } | null;
+/** The stored image, or one picked here and uploaded on save. */
+type Image = { url: string } | { file: File; url: string } | null;
 
 /** Zelto's own accent (packages/ui styles.css), shown when none is set. */
 const DEFAULT_ACCENT = "#4f46e5";
@@ -106,10 +106,10 @@ function ThemeEditor(props: { projectId: Id<"projects"> | undefined; initial: Th
       if (file) set({ file, url: URL.createObjectURL(file) });
     };
 
-  /** The image's storage id, uploading it first when it was picked here. */
-  const storageIdOf = async (image: Image) => {
+  /** The image's storage id: the stored one's, or a new upload's when it was picked here. */
+  const storageIdOf = async (image: Image, stored: ThemeSettings["logo"]) => {
     if (!image) return null;
-    if ("storageId" in image) return image.storageId;
+    if (!("file" in image)) return stored?.storageId ?? null;
     const uploadUrl = await generateUploadUrl(
       props.projectId ? { projectId: props.projectId } : {},
     );
@@ -126,8 +126,8 @@ function ThemeEditor(props: { projectId: Id<"projects"> | undefined; initial: Th
         : {
             productName: name().trim() || null,
             accentColor: accent().trim() || null,
-            logoStorageId: await storageIdOf(logo()),
-            faviconStorageId: await storageIdOf(favicon()),
+            logoStorageId: await storageIdOf(logo(), props.initial.logo),
+            faviconStorageId: await storageIdOf(favicon(), props.initial.favicon),
           };
       const result = await update({
         ...(props.projectId ? { projectId: props.projectId } : {}),

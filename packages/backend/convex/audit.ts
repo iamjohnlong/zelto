@@ -118,6 +118,15 @@ async function actorsOf(ctx: QueryCtx, rows: Doc<"auditLog">[]) {
   };
 }
 
+/** Actions whose `details.url` is a receiver's address: its path may hold a key. */
+const ADDRESS_ACTIONS = ["webhook.create", "webhook.update", "translationConnector.create"];
+
+/** A row's details as readers get them: receivers' addresses as their origin only. */
+function detailsOf({ action, details }: Doc<"auditLog">): unknown {
+  if (!ADDRESS_ACTIONS.includes(action) || typeof details?.url !== "string") return details;
+  return { ...details, url: URL.canParse(details.url) ? new URL(details.url).origin : "" };
+}
+
 export const list = query({
   args: { projectId: v.id("projects"), paginationOpts: paginationOptsValidator, ...filtersV },
   handler: async (
@@ -140,7 +149,7 @@ export const list = query({
         action: row.action,
         targetType: row.targetType,
         targetId: row.targetId,
-        ...(row.details === undefined ? {} : { details: row.details }),
+        ...(row.details === undefined ? {} : { details: detailsOf(row) }),
       })),
     };
   },

@@ -14,6 +14,7 @@ import {
   fetchModels,
   isConfigured,
   type ModelInfo,
+  ModelListError,
   type ModelRole,
   modelRef,
   normalizeRef,
@@ -24,6 +25,7 @@ import {
 import { audit } from "./lib/audit";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
+import { errorMessage, logEvent } from "./lib/log";
 
 /**
  * The language models a project uses (docs/AI.md): the configured providers' models, fetched
@@ -73,6 +75,24 @@ export async function pickCopilotModel(
     fail("FORBIDDEN", "This project doesn't allow that model; pick another under the model menu");
   }
   return ref;
+}
+
+/**
+ * The model a started conversation goes on with: its own (`stored`; none is the deployment's)
+ * while its provider is set up and the project allows it, else the project's Copilot model.
+ */
+export async function conversationModel(
+  ctx: Pick<QueryCtx, "db">,
+  projectId: Id<"projects">,
+  stored: string | undefined,
+): Promise<{ model: string; allowed: boolean }> {
+  const saved = await settingsOf(ctx, projectId);
+  const own = normalizeRef(stored ?? deploymentDefault("copilot"));
+  const fallback = resolveRole(saved, "copilot");
+  const allowed =
+    own === fallback ||
+    (usable(own) !== undefined && (!saved?.allowed || allowedRefs(saved).includes(own)));
+  return { model: allowed ? own : fallback, allowed };
 }
 
 /** The refs members may pick: the allowed list and the project's defaults. */
@@ -260,9 +280,14 @@ export const fetchCatalogs = internalAction({
         const models = await fetchModels(provider);
         await ctx.runMutation(internal.aiModels.storeCatalog, { provider, models });
       } catch (error) {
+        const known = error instanceof ModelListError ? error : null;
+        logEvent("warn", "ai.models_failed", {
+          provider,
+          error: known?.detail ?? errorMessage(error),
+        });
         await ctx.runMutation(internal.aiModels.storeCatalog, {
           provider,
-          error: error instanceof Error ? error.message : String(error),
+          error: known?.message ?? "The provider's model list couldn't be read",
         });
       }
     }

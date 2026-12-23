@@ -32,7 +32,11 @@ export interface WebhookEventInput {
    * reference, whose inverse field now shows something else): their keys join `cacheTags`.
    */
   affectedEntryIds?: Id<"entries">[];
-  /** `variant.*` (lib/variants.ts): the variant, with the segments it targets by apiId. */
+  /**
+   * `variant.*` (lib/variants.ts): the variant, with the segments it targets by apiId. Its name,
+   * a move's comment, a task's title and file names are text people write: only webhooks with
+   * entry data get them.
+   */
   variant?: { id: Id<"entryVariants">; name: string | null; segments: string[] };
   asset?: {
     id: Id<"assets">;
@@ -141,14 +145,16 @@ export function webhookBody(
 }
 
 /**
- * Queues a delivery of `body` to a webhook and schedules its first attempt. `zelto listen`
- * sessions fetch theirs (webhookListeners.ts) instead of being sent them.
+ * Queues a delivery of `body` to a webhook and schedules its first attempt. `entryData`: whether
+ * the body was made with entry data. `zelto listen` sessions fetch theirs (webhookListeners.ts)
+ * instead of being sent them.
  */
 export async function queueDelivery(
   ctx: MutationCtx,
   webhook: Doc<"webhooks">,
   event: string,
   body: string,
+  entryData = webhook.includePayload,
 ): Promise<Id<"webhookDeliveries">> {
   const deliveryId = await ctx.db.insert("webhookDeliveries", {
     projectId: webhook.projectId,
@@ -156,6 +162,7 @@ export async function queueDelivery(
     webhookId: webhook._id,
     event,
     body,
+    entryData,
     status: "pending",
     attempts: 0,
   });
@@ -178,6 +185,7 @@ export async function logTemplateFailure(
     webhookId: webhook._id,
     event,
     body: "",
+    entryData: false,
     status: "failed",
     attempts: 0,
     lastAttemptAt: Date.now(),
@@ -270,44 +278,62 @@ export async function emitWebhookEvent(ctx: MutationCtx, input: WebhookEventInpu
           },
         }
       : {}),
-    ...(input.asset ? { asset: input.asset } : {}),
-    ...(input.variant ? { variant: input.variant } : {}),
-    ...(input.transition ? { transition: input.transition } : {}),
     ...(input.alias ? { alias: input.alias } : {}),
     // The surrogate keys the change makes stale (docs/CACHING.md), for frontends that cache by
     // tag: the same keys the CDN purge sends (lib/delivery.ts).
     ...(input.entry || input.asset ? { cacheTags: eventCacheTags(input) } : {}),
-    ...(input.task ? { task: input.task } : {}),
+  };
+  /** What the event is about, without the text people wrote unless `withText`. */
+  const describe = (withText: boolean): Record<string, unknown> => {
+    const { asset, variant, transition, task } = input;
+    if (withText) {
+      return {
+        ...base,
+        ...(asset ? { asset } : {}),
+        ...(variant ? { variant } : {}),
+        ...(transition ? { transition } : {}),
+        ...(task ? { task } : {}),
+      };
+    }
+    const { fileName: _fileName, previousFileName: _previous, ...assetRest } = asset ?? {};
+    const { name: _name, ...variantRest } = variant ?? {};
+    const { comment: _comment, ...transitionRest } = transition ?? {};
+    const { title: _title, ...taskRest } = task ?? {};
+    return {
+      ...base,
+      ...(asset ? { asset: assetRest } : {}),
+      ...(variant ? { variant: variantRest } : {}),
+      ...(transition ? { transition: transitionRest } : {}),
+      ...(task ? { task: taskRest } : {}),
+    };
   };
   const links = eventLinks(
     projectSlug,
     input.environment.apiId,
     input.entry ? { id: input.entry.id, modelApiId: input.entry.modelApiId } : undefined,
   );
-  let plain: string | undefined;
-  let data: { value: unknown; json: string } | undefined;
-  for (const webhook of webhooks) {
-    let event: Record<string, unknown> = base;
-    if (webhook.includePayload && input.loadData) {
-      if (!data) {
-        const value = (await input.loadData()) ?? null;
-        data = { value, json: JSON.stringify({ ...base, data: value }) };
-      }
-      event =
-        data.json.length <= WEBHOOK_BODY_MAX_LENGTH
-          ? { ...base, data: data.value }
-          : { ...base, dataTruncated: true };
+  /** What every webhook with (or without) entry data gets, and its standard body. */
+  const prepare = async (entryData: boolean) => {
+    const event = describe(entryData);
+    if (entryData && input.loadData) {
+      const withData = { ...event, data: (await input.loadData()) ?? null };
+      const json = JSON.stringify(withData);
+      if (json.length <= WEBHOOK_BODY_MAX_LENGTH) return { event: withData, json };
+      event.dataTruncated = true;
     }
+    return { event, json: JSON.stringify(event) };
+  };
+  const prepared = new Map<boolean, { event: Record<string, unknown>; json: string }>();
+  for (const webhook of webhooks) {
+    const { includePayload } = webhook;
+    const { event, json } = prepared.get(includePayload) ?? (await prepare(includePayload));
+    prepared.set(includePayload, { event, json });
     if (webhook.template !== undefined) {
       const result = webhookBody(webhook, event, links);
       if ("error" in result) await logTemplateFailure(ctx, webhook, input.event, result.error);
       else await queueDelivery(ctx, webhook, input.event, result.body);
       continue;
     }
-    // The standard payload: the same text for every webhook that gets it.
-    if (event === base) plain ??= JSON.stringify(base);
-    const body =
-      event === base ? (plain ?? "") : "data" in event && data ? data.json : JSON.stringify(event);
-    await queueDelivery(ctx, webhook, input.event, body);
+    await queueDelivery(ctx, webhook, input.event, json);
   }
 }

@@ -1,9 +1,12 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { agentFields, PRESETS } from "./agentPresets";
 import type { AgentSchedule } from "./agentsSchema";
 import { audit } from "./audit";
+import { actorGuard } from "./contentRules";
+import { describeEntry, type EntryView } from "./entryView";
+import { DRAFT } from "./entryWrites";
 import { fail } from "./errors";
 import { loadSnapshot } from "./snapshot";
 import type { WorkflowStep } from "./workflowsSchema";
@@ -17,9 +20,75 @@ import type { WorkflowStep } from "./workflowsSchema";
 
 export const MAX_RUN_ENTRIES = 500;
 
-/** Whether bulk approval takes a pending suggestion (agentSuggestions.approveRun). */
+/**
+ * Whether a pending suggestion can be approved as it is: it has a valid value, and wasn't held
+ * back before. Bulk approval takes these, as far as the caller may write them (`suggestionAccess`).
+ */
 export const isApprovable = (row: Doc<"agentSuggestions">) =>
   row.after !== undefined && row.problems.length === 0 && row.error === undefined;
+
+/**
+ * What `userId` may do with an environment's suggestions, by their role's content rules and field
+ * access. A suggestion shows its entry's content, so it's there only for who can read that entry
+ * and field, and approving it writes them. Drafts are read once per entry and locale.
+ */
+export async function suggestionAccess(
+  ctx: QueryCtx | MutationCtx,
+  environment: Doc<"environments">,
+  userId: string,
+) {
+  const snapshot = await loadSnapshot(ctx, environment._id);
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
+  const drafts = new Map<string, EntryView | null>();
+  /** The entry's whole draft in a locale, for the rules to judge. */
+  const storedDraft = async (entryId: Id<"entries">, locale: string) => {
+    const key = `${entryId}|${locale}`;
+    let view = drafts.get(key);
+    if (view === undefined) {
+      const entry = await ctx.db.get(entryId);
+      view =
+        entry &&
+        (await describeEntry(ctx, {
+          entry,
+          snapshot,
+          stage: DRAFT,
+          chain: [locale],
+          guard: null,
+        }));
+      drafts.set(key, view);
+    }
+    return view;
+  };
+  /** The draft in a suggestion's locale as the person may read it: null when they can't. */
+  const draftOf = async (row: Doc<"agentSuggestions">) => {
+    const view = await storedDraft(row.entryId, row.locale);
+    return view && guard.view(view);
+  };
+  /** Whether they can read the entry an agent worked on; it reads the default locale first. */
+  const readsEntry = async (entryId: Id<"entries">) => {
+    if (!guard.limitsRead) return true;
+    const view = await storedDraft(entryId, environment.defaultLocale);
+    return view !== null && guard.view(view) !== null;
+  };
+  const fieldOf = (row: Doc<"agentSuggestions">) =>
+    snapshot.models
+      .find((model) => model.id === row.modelId)
+      ?.fields.find((field) => field.id === row.fieldId);
+  const levelOf = (row: Doc<"agentSuggestions">) => {
+    const field = fieldOf(row);
+    return field && guard.fields(row.modelId)[field.apiId];
+  };
+  const reads = async (row: Doc<"agentSuggestions">) =>
+    levelOf(row) !== "hidden" && (!guard.limitsRead || (await draftOf(row)) !== null);
+  const writes = async (row: Doc<"agentSuggestions">) => {
+    if (!guard.restricted) return true;
+    if (levelOf(row) !== undefined || !(await reads(row))) return false;
+    const { modelId, locale } = row;
+    const draft = await storedDraft(row.entryId, locale);
+    return guard.allows("update", { modelId, locale, data: draft?.data });
+  };
+  return { snapshot, limited: guard.restricted, draftOf, reads, readsEntry, writes };
+}
 
 /** Starts a run of `agent` over `entryIds`; entries of models it has nothing to do in are skipped. */
 export async function startAgentRun(
@@ -250,6 +319,20 @@ export async function collectInRelease(
       status: "pending",
     });
     await ctx.db.patch(release._id, { updatedAt: Date.now() });
+    await audit(ctx, {
+      projectId: agent.projectId,
+      environmentId: agent.environmentId,
+      actorId: args.userId,
+      action: "release.item.add",
+      targetType: "release",
+      targetId: release._id,
+      details: {
+        name: release.name,
+        entries: [entry._id],
+        action: "publish",
+        stage: "PUBLISHED",
+      },
+    });
   }
   return release._id;
 }

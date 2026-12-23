@@ -87,8 +87,10 @@ export function relatedField(deps: {
       const first = Math.min(Math.max(args.first ?? 5, 0), MAX_RELATED);
       if (first === 0) return [];
       const view = deps.view(source);
-      let models: ModelDef[] = deps.snapshot.models.filter((model) =>
-        isSearchableModel(model, deps.snapshot),
+      const scope = source.scope;
+      let models: ModelDef[] = deps.snapshot.models.filter(
+        (model) =>
+          isSearchableModel(model, deps.snapshot) && deps.readable(model.apiId, scope.stage),
       );
       if (args.models) {
         const unknown = args.models.find((apiId) => !models.some((model) => model.apiId === apiId));
@@ -99,18 +101,13 @@ export function relatedField(deps: {
         }
         models = models.filter((model) => args.models?.includes(model.apiId));
       }
-      const scope = source.scope;
-      // More than asked for: hits the reader can't read are left out.
-      const found = await lookupSimilar(scope, models, { id: view.id, limit: first * 2 + 5 });
+      const found = await lookupSimilar(scope, models, { limit: first }, view);
       if (found.status === "error") {
         throw new GraphQLError(found.message, { extensions: { code: found.code } });
       }
       if (found.status === "pending") return [];
       const views = await Promise.all(found.hits.map((hit) => loadView(scope, hit.id)));
-      return views
-        .filter((item) => item !== null && deps.readable(item.modelApiId, scope.stage))
-        .slice(0, first)
-        .flatMap((item) => (item ? [deps.toSource(item, scope)] : []));
+      return views.flatMap((item) => (item ? [deps.toSource(item, scope)] : []));
     },
   };
 }

@@ -1,10 +1,10 @@
-import { type FieldDef, isDeepEqual, type ModelDef, type SchemaSnapshot } from "@zelto/core";
+import { type FieldDef, isDeepEqual, type ModelDef } from "@zelto/core";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { PRESETS } from "./lib/agentPresets";
-import { collectInRelease, isApprovable } from "./lib/agentRuns";
+import { collectInRelease, isApprovable, suggestionAccess } from "./lib/agentRuns";
 import {
   agentPresetV,
   severityV,
@@ -13,10 +13,10 @@ import {
   suggestionStatusV,
 } from "./lib/agentsSchema";
 import { audit } from "./lib/audit";
-import { actorGuard, type ContentGuard } from "./lib/contentRules";
-import { describeEntry, localeChain } from "./lib/entryView";
+import { actorGuard } from "./lib/contentRules";
+import { describeEntry } from "./lib/entryView";
 import { DRAFT, updateDraft } from "./lib/entryWrites";
-import { fail } from "./lib/errors";
+import { type ErrorCode, fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { locateInner, withInnerValues } from "./lib/itemPaths";
 import { loadSnapshot } from "./lib/snapshot";
@@ -30,7 +30,7 @@ import { usernamesOf } from "./lib/users";
  * can't be approved. Rejecting just records the decision.
  */
 
-/** At most this many suggestions are approved in one call; bulk approval repeats the call. */
+/** At most this many suggestions are looked at in one approval call; bulk approval repeats it. */
 const APPROVE_BATCH = 40;
 const REJECT_BATCH = 200;
 const LIST_LIMIT = 300;
@@ -84,22 +84,11 @@ async function present(
   userId: string,
   rows: Doc<"agentSuggestions">[],
 ) {
-  const snapshot = await loadSnapshot(ctx, environment._id);
-  const guard = await actorGuard(ctx, environment, userId, snapshot);
-  const readable = new Map<string, boolean>();
-  // The draft in a locale, read once, to find where item targets are now.
-  const drafts = new Map<string, Record<string, unknown>>();
+  const access = await suggestionAccess(ctx, environment, userId);
+  const { snapshot } = access;
   const targetOf = async (row: Doc<"agentSuggestions">, model: ModelDef, field: FieldDef) => {
     if (!row.item) return undefined;
-    const key = `${row.entryId}|${row.locale}`;
-    let data = drafts.get(key);
-    if (!data) {
-      const entry = await ctx.db.get(row.entryId);
-      const view =
-        entry && (await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain: [row.locale] }));
-      data = view?.data ?? {};
-      drafts.set(key, data);
-    }
+    const data = (await access.draftOf(row))?.data ?? {};
     const found = locateInner(model, snapshot, data, "api", row.item);
     const inner =
       found?.inner ??
@@ -120,10 +109,9 @@ async function present(
   );
   const shown = [];
   for (const row of rows) {
+    if (!(await access.reads(row))) continue;
     const model = snapshot.models.find((candidate) => candidate.id === row.modelId);
     const field = model?.fields.find((candidate) => candidate.id === row.fieldId);
-    if (model && field && guard.fields(model.id)[field.apiId] === "hidden") continue;
-    if (!(await mayRead(ctx, environment, snapshot, guard, row.entryId, readable))) continue;
     shown.push({
       _id: row._id,
       _creationTime: row._creationTime,
@@ -152,32 +140,6 @@ async function present(
     });
   }
   return shown;
-}
-
-/** Whether the guard lets the caller read the entry's draft (cached per entry). */
-async function mayRead(
-  ctx: QueryCtx,
-  environment: Doc<"environments">,
-  snapshot: SchemaSnapshot,
-  guard: ContentGuard,
-  entryId: Id<"entries">,
-  cache: Map<string, boolean>,
-): Promise<boolean> {
-  if (!guard.limitsRead) return true;
-  const known = cache.get(entryId);
-  if (known !== undefined) return known;
-  const entry = await ctx.db.get(entryId);
-  const described =
-    entry &&
-    (await describeEntry(ctx, {
-      entry,
-      snapshot,
-      stage: DRAFT,
-      chain: localeChain(environment, environment.defaultLocale),
-    }));
-  const allowed = Boolean(described && guard.view(described));
-  cache.set(entryId, allowed);
-  return allowed;
 }
 
 /** A run's suggestions: those waiting for a decision, or those decided. */
@@ -242,6 +204,24 @@ function notApprovable(row: Doc<"agentSuggestions">): string | null {
   return null;
 }
 
+/** The caller's access to suggestions, by environment (lib/agentRuns.ts `suggestionAccess`). */
+function accessByEnvironment(ctx: QueryCtx | MutationCtx, userId: string) {
+  const known = new Map<string, ReturnType<typeof suggestionAccess>>();
+  return async (row: Doc<"agentSuggestions">) => {
+    let access = known.get(row.environmentId);
+    if (!access) {
+      const environment = await ctx.db.get(row.environmentId);
+      if (!environment) return null;
+      access = suggestionAccess(ctx, environment, userId);
+      known.set(row.environmentId, access);
+    }
+    return await access;
+  };
+}
+
+/** Refusals about who approves: someone else may well be allowed to. */
+const ACCESS_REFUSALS: readonly ErrorCode[] = ["FORBIDDEN", "NOT_FOUND"];
+
 /** What one approval call wrote: per entry and locale, the API values of the fields saved. */
 interface Written {
   entryId: Id<"entries">;
@@ -251,10 +231,11 @@ interface Written {
 
 /**
  * Approves suggestions, one draft write per entry and locale. Suggestions that can't be
- * approved (invalid, changed since, refused by the write path) keep waiting with the reason in
- * `error`; the others are written and recorded. A value inside a component item is written into
- * the locale's own value of its field, found by item id, so `updateDraft` splits it as any
- * save: shared structure to "*", the locale's localized values to its document.
+ * approved keep waiting; the reason is kept in `error` when it's about the suggestion (invalid,
+ * changed since), not when it's about the caller's access. The others are written and recorded.
+ * A value inside a component item is written into the locale's own value of its field, found by
+ * item id, so `updateDraft` splits it as any save: shared structure to "*", the locale's
+ * localized values to its document.
  */
 async function approveRows(
   ctx: MutationCtx,
@@ -271,8 +252,18 @@ async function approveRows(
     failed.push({ id: row._id, message });
     await ctx.db.patch(row._id, { error: message });
   };
+  const accessTo = accessByEnvironment(ctx, userId);
   const groups = new Map<string, Doc<"agentSuggestions">[]>();
   for (const row of rows) {
+    const access = await accessTo(row);
+    if (!access || !(await access.reads(row))) {
+      failed.push({ id: row._id, message: "Suggestion not found" });
+      continue;
+    }
+    if (!(await access.writes(row))) {
+      failed.push({ id: row._id, message: "Your role can't change what this suggestion is for" });
+      continue;
+    }
     const reason = notApprovable(row);
     if (reason) {
       failed.push({ id: row._id, message: reason });
@@ -293,12 +284,18 @@ async function approveRows(
     }
     const snapshot = await loadSnapshot(ctx, environment._id);
     const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
+    // As the caller may read it: nobody approves changes to what they can't see.
     const current = await describeEntry(ctx, {
       entry,
       snapshot,
       stage: DRAFT,
       chain: [first.locale],
+      guard: await actorGuard(ctx, environment, userId, snapshot),
     });
+    if (!current) {
+      for (const row of group) failed.push({ id: row._id, message: "Entry not found" });
+      continue;
+    }
     const data: Record<string, unknown> = {};
     const writing: { row: Doc<"agentSuggestions">; apiId: string }[] = [];
     // What each row targets: a field, or a value inside one (`field/item/inner`).
@@ -308,7 +305,7 @@ async function approveRows(
       const field = model?.fields.find((candidate) => candidate.id === row.fieldId);
       const key = row.item ? `${row.fieldId}/${row.item.id}/${row.item.fieldId}` : row.fieldId;
       const inside =
-        model && row.item && locateInner(model, snapshot, current?.data ?? {}, "api", row.item);
+        model && row.item && locateInner(model, snapshot, current.data, "api", row.item);
       if (!field || !model) {
         await holdBack(row, "The field no longer exists");
       } else if (
@@ -339,7 +336,7 @@ async function approveRows(
         inner.set(field, values);
         taken.push(key ?? field.id);
         writing.push({ row, apiId: field.apiId });
-      } else if (!isDeepEqual(current?.data[field.apiId] ?? null, row.before ?? null)) {
+      } else if (!isDeepEqual(current.data[field.apiId] ?? null, row.before ?? null)) {
         await holdBack(
           row,
           `${field.displayName} changed since the agent read it: run the agent again for a fresh suggestion`,
@@ -355,7 +352,7 @@ async function approveRows(
         snapshot,
         "api",
         field,
-        current?.data[field.apiId],
+        current.data[field.apiId],
         values,
       );
     }
@@ -369,7 +366,11 @@ async function approveRows(
         typeof error.data === "object" && error.data !== null && "message" in error.data
           ? String(error.data.message)
           : "The draft couldn't be saved";
-      for (const { row } of writing) await holdBack(row, message);
+      const theirs = ACCESS_REFUSALS.some((code) => code === error.data?.code);
+      for (const { row } of writing) {
+        if (theirs) failed.push({ id: row._id, message });
+        else await holdBack(row, message);
+      }
       continue;
     }
     written.push({ entryId: entry._id, locale: first.locale, data });
@@ -438,28 +439,31 @@ export const approve = mutation({
 });
 
 /**
- * Bulk approval of a run: the next suggestions that can be approved (valid, with a value, not
- * failed before). Call again while `remaining` is above zero.
+ * Bulk approval of a run: goes through the suggestions waiting, a page per call, and approves
+ * those that can be (valid, with a value, not held back before) and that the caller may write.
+ * Call again with `cursor` until it's null.
  */
 export const approveRun = mutation({
-  args: { runId: v.id("agentRuns") },
-  returns: v.object({ ...resultV.fields, remaining: v.number() }),
+  args: { runId: v.id("agentRuns"), cursor: v.optional(v.string()) },
+  returns: v.object({ ...resultV.fields, cursor: v.union(v.string(), v.null()) }),
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
     if (!run) fail("NOT_FOUND", "Run not found");
     const { userId } = await requirePermission(ctx, run.projectId, "content:update");
-    const candidates = (
-      await ctx.db
-        .query("agentSuggestions")
-        .withIndex("by_run_status", (q) => q.eq("runId", run._id).eq("status", "pending"))
-        .take(1000)
-    ).filter(isApprovable);
-    const result = await approveRows(ctx, userId, candidates.slice(0, APPROVE_BATCH));
-    return { ...result, remaining: Math.max(0, candidates.length - APPROVE_BATCH) };
+    const { page, isDone, continueCursor } = await ctx.db
+      .query("agentSuggestions")
+      .withIndex("by_run_status", (q) => q.eq("runId", run._id).eq("status", "pending"))
+      .paginate({ numItems: APPROVE_BATCH, cursor: args.cursor ?? null });
+    const accessTo = accessByEnvironment(ctx, userId);
+    const rows: Doc<"agentSuggestions">[] = [];
+    for (const row of page) {
+      if (isApprovable(row) && (await (await accessTo(row))?.writes(row))) rows.push(row);
+    }
+    return { ...(await approveRows(ctx, userId, rows)), cursor: isDone ? null : continueCursor };
   },
 });
 
-/** Rejects suggestions, or dismisses findings (at most 200 at once). */
+/** Rejects suggestions, or dismisses findings (at most 200 at once), of what the caller can read. */
 export const reject = mutation({
   args: { suggestionIds: v.array(v.id("agentSuggestions")) },
   returns: v.number(),
@@ -478,9 +482,11 @@ export const reject = mutation({
     const [first] = rows;
     if (!first) return 0;
     const { userId } = await requirePermission(ctx, first.projectId, "content:update");
+    const accessTo = accessByEnvironment(ctx, userId);
     let rejected = 0;
     const now = Date.now();
     for (const row of rows) {
+      if (!(await (await accessTo(row))?.reads(row))) continue;
       await ctx.db.patch(row._id, { status: "rejected", decidedBy: userId, decidedAt: now });
       await audit(ctx, {
         projectId: row.projectId,

@@ -25,12 +25,13 @@ pages with rich text, events, and any other published page by slug, in English a
 `build` writes the Node server to `dist/`, and `start` runs it (the variables then come from the
 process environment).
 
-| Variable                | What it is                                                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------- |
-| `ZELTO_URL`             | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
-| `ZELTO_TOKEN`           | An API token that reads published content; it stays on the server                           |
-| `PUBLIC_ZELTO_LIVE_URL` | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
-| `PUBLIC_ZELTO_TOKEN`    | Optional, for live updates: a published-only token; it ships to the browser                 |
+| Variable                  | What it is                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------- |
+| `ZELTO_URL`               | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
+| `ZELTO_TOKEN`             | An API token that reads published content; it stays on the server                           |
+| `PUBLIC_ZELTO_LIVE_URL`   | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
+| `PUBLIC_ZELTO_TOKEN`      | Optional, for live updates: a published-only token; it ships to the browser                 |
+| `PUBLIC_ZELTO_STUDIO_URL` | Optional: the Studio's address, which edit links in preview mode open                       |
 
 They're declared in `astro.config.mjs` (`astro:env`), so a missing one fails with its name.
 

@@ -3,9 +3,10 @@ import type { AuthCore } from "@convex-dev/auth/server";
 import type { FunctionReference, RegisteredMutation } from "convex/server";
 import { type VString, v } from "convex/values";
 import { components, internal } from "../_generated/api";
+import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { hashToken } from "./apiTokens";
-import { ensureInstanceMember, instanceAudit, instanceMember } from "./directory";
+import { ensureInstanceMember, instanceAudit, instanceMember, verifiedEmails } from "./directory";
 import { fail } from "./errors";
 import { emailDomain } from "./oidc";
 
@@ -21,6 +22,9 @@ import { emailDomain } from "./oidc";
  */
 
 export const METHOD_NAME = "sso";
+
+/** How far apart a session and the audit entry of the sign-in that created it can be. */
+const SAME_SIGN_IN_MS = 1000;
 
 /** The `purpose` the client secret is sealed under (lib/secrets.ts). */
 export const SECRET_PURPOSE = "sso-client-secret";
@@ -213,31 +217,72 @@ export async function connectionForDomain(ctx: QueryCtx, domain: string) {
   );
 }
 
-/** The email addresses Zelto knows for a user: their username when it is one, verified emails. */
-async function knownEmails(ctx: QueryCtx, userId: string, username: string | null) {
-  const emails = new Set<string>();
-  if (username && emailDomain(username)) emails.add(username.toLowerCase());
-  const identities = await ctx.db
-    .query("authIdentities")
-    .withIndex("by_user_method", (q) => q.eq("userId", userId))
-    .collect();
-  for (const identity of identities) if (identity.email) emails.add(identity.email);
-  const scim = await ctx.db
-    .query("scimUsers")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .unique();
-  for (const email of scim?.emails ?? []) emails.add(email.value.toLowerCase());
-  return emails;
+/**
+ * A person's verified `emails`, those in an SSO connection's domains first: the identity provider
+ * knows people by their work address.
+ */
+export async function workEmailsFirst(ctx: QueryCtx, emails: string[]): Promise<string[]> {
+  if (emails.length < 2) return emails;
+  const connections = await ctx.db.query("ssoConnections").take(20);
+  const domains = connections.flatMap((connection) => connection.domains);
+  const work = emails.filter((email) => domains.includes(emailDomain(email) ?? ""));
+  return [...new Set([...work, ...emails])];
+}
+
+/** The email domains that require SSO right now. */
+export async function enforcedDomains(ctx: QueryCtx): Promise<string[]> {
+  return (await ctx.db.query("ssoConnections").take(20)).flatMap(domainsRequiringSso);
+}
+
+/** The domains `connection` requires SSO for: none while it is off or doesn't require it. */
+export function domainsRequiringSso(
+  connection: Pick<Doc<"ssoConnections">, "enabled" | "requireSso" | "domains">,
+): string[] {
+  return connection.enabled && connection.requireSso ? connection.domains : [];
 }
 
 /**
- * Called by `users.onSignIn` for every sign-in of every method. Refuses deactivated users, and,
- * when a connection requires SSO for its domains, any other method for a user whose username
- * or known email is in one of them. Instance owners are exempt from the SSO requirement, so a
- * broken IdP can't lock the install out (docs/SSO.md).
+ * The domain among `enforced` that makes this person sign in with SSO, or null. It looks at
+ * everything Zelto knows them by: their username, verified emails (`attestedEmail` is the one
+ * a sign-in in progress just verified), and SCIM's userName and emails. Instance owners are
+ * exempt, so a broken IdP can't lock the install out (docs/SSO.md).
+ */
+export async function ssoDomainOf(
+  ctx: QueryCtx,
+  userId: string,
+  enforced: string[],
+  attestedEmail?: string,
+): Promise<string | null> {
+  if (enforced.length === 0) return null;
+  if ((await instanceMember(ctx, userId))?.role === "owner") return null;
+  const [username, verified, scim] = await Promise.all([
+    ctx.runQuery(components.authUsername.public.getUsername, { userId }),
+    verifiedEmails(ctx, userId),
+    ctx.db
+      .query("scimUsers")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique(),
+  ]);
+  const names = [
+    attestedEmail,
+    username,
+    scim?.userName,
+    ...verified,
+    ...(scim?.emails ?? []).map((email) => email.value),
+  ];
+  for (const name of names) {
+    const domain = name ? emailDomain(name) : null;
+    if (domain && enforced.includes(domain)) return domain;
+  }
+  return null;
+}
+
+/**
+ * Called by `users.onSignIn` for every sign-in of every method. Refuses deactivated users, and
+ * any method but SSO for people a connection requires SSO for (`ssoDomainOf`).
  *
  * A brand-new username + password (or passkey) account has no username yet when this runs (the
- * method sets it after the session is minted), so `checkNewAccount` runs right after it.
+ * method sets it after the session is minted), so `endSessionsOf` checks it right after.
  */
 export async function assertSignInAllowed(
   ctx: MutationCtx,
@@ -251,42 +296,43 @@ export async function assertSignInAllowed(
       reason: "ACCOUNT_DEACTIVATED",
     });
   }
-  if (method === METHOD_NAME || member?.role === "owner") return;
-  const enforced = (await ctx.db.query("ssoConnections").take(20))
-    .filter((connection) => connection.enabled && connection.requireSso)
-    .flatMap((connection) => connection.domains);
+  if (method === METHOD_NAME) return;
+  const enforced = await enforcedDomains(ctx);
   if (enforced.length === 0) return;
-  const username = await ctx.runQuery(components.authUsername.public.getUsername, { userId });
-  if (username === null && (method === "usernamePassword" || method === "usernamePasskey")) {
-    await ctx.scheduler.runAfter(0, internal.sso.checkNewAccount, { userId });
-    return;
+  const domain = await ssoDomainOf(ctx, userId, enforced, attestedEmail);
+  if (domain) {
+    fail("FORBIDDEN", `${domain} accounts sign in with single sign-on (“Sign in with SSO”).`, {
+      reason: "SSO_REQUIRED",
+      domain,
+    });
   }
-  const emails = await knownEmails(ctx, userId, username);
-  if (attestedEmail) emails.add(attestedEmail);
-  for (const email of emails) {
-    const domain = emailDomain(email);
-    if (domain && enforced.includes(domain)) {
-      fail("FORBIDDEN", `${domain} accounts sign in with single sign-on (“Sign in with SSO”).`, {
-        reason: "SSO_REQUIRED",
-        domain,
-      });
+  if (method === "usernamePassword" || method === "usernamePasskey") {
+    const username = await ctx.runQuery(components.authUsername.public.getUsername, { userId });
+    if (username === null) {
+      await ctx.scheduler.runAfter(0, internal.sso.endSessionsOf, { userId, domains: enforced });
     }
   }
 }
 
 /**
- * After a username sign-up: when the new username is an address in a domain that requires SSO,
- * end the account's sessions (its next sign-in is refused by `assertSignInAllowed`).
+ * Ends the user's sessions that didn't start with SSO. Sessions don't say how they started, but
+ * an SSO sign-in writes its audit entry in the transaction that creates its session.
  */
-export async function enforceOnNewAccount(ctx: MutationCtx, userId: string): Promise<void> {
-  const enforced = (await ctx.db.query("ssoConnections").take(20))
-    .filter((connection) => connection.enabled && connection.requireSso)
-    .flatMap((connection) => connection.domains);
-  const username = await ctx.runQuery(components.authUsername.public.getUsername, { userId });
-  const domain = username ? emailDomain(username) : null;
-  if (!domain || !enforced.includes(domain)) return;
+export async function revokeOtherSessions(ctx: MutationCtx, userId: string): Promise<void> {
   const sessions = await ctx.runQuery(components.auth.public.listSessions, { userId });
+  if (sessions.length === 0) return;
+  const entries = await ctx.db
+    .query("instanceAuditLog")
+    .withIndex("by_actor", (q) => q.eq("actorId", userId))
+    .filter((q) =>
+      q.or(q.eq(q.field("action"), "sso.signIn"), q.eq(q.field("details.source"), "sso")),
+    )
+    .collect();
+  const others = sessions.filter(
+    ({ creationTime }) =>
+      !entries.some((entry) => Math.abs(entry._creationTime - creationTime) < SAME_SIGN_IN_MS),
+  );
   await ctx.runMutation(components.auth.public.revokeSessions, {
-    sessionIds: sessions.map((session) => session.sessionId),
+    sessionIds: others.map((session) => session.sessionId),
   });
 }

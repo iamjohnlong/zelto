@@ -43,6 +43,14 @@ import { useWorkspace } from "~/lib/workspace";
 
 type TrashItem = FunctionReturnType<typeof api.trash.list>["items"][number];
 
+/** Why a restore as published can fail while one as a draft still works. */
+const DRAFT_ONLY_CODES: readonly string[] = [
+  "UNIQUE_VIOLATION",
+  "FORBIDDEN",
+  "CONTENT_FROZEN",
+  "WORKFLOW_REQUIRED",
+];
+
 /**
  * The environment's trash: deleted entries with who deleted them and when they're purged, to
  * restore (published again, or as a draft only) or delete forever.
@@ -86,15 +94,26 @@ export function TrashPage() {
             <Card>
               <EmptyState
                 icon="trash"
-                title={t("trashPage.theTrashIsEmpty")}
-                description={t("trashPage.deletedEntriesShowUpHereFor", {
-                  retentionDays: trash.data.retentionDays,
-                })}
+                title={
+                  trash.data.partial
+                    ? t("trashPage.noneYouCanRead")
+                    : t("trashPage.theTrashIsEmpty")
+                }
+                description={
+                  trash.data.partial
+                    ? t("trashPage.olderEntriesMayBeMissing")
+                    : t("trashPage.deletedEntriesShowUpHereFor", {
+                        retentionDays: trash.data.retentionDays,
+                      })
+                }
               />
             </Card>
           }
         >
           <TrashTable items={trash.data.items} />
+          <Show when={trash.data.partial}>
+            <p class="m-0 text-xs text-muted">{t("trashPage.olderEntriesMayBeMissing")}</p>
+          </Show>
         </Show>
       </Loading>
     </Page>
@@ -148,10 +167,11 @@ function TrashTable(props: { items: TrashItem[] }) {
       );
     } catch (error) {
       const appError = toAppError(error);
-      // A unique value was taken meanwhile: the draft can still come back.
+      // A unique value was taken meanwhile, or publishing isn't allowed now: the draft can still
+      // come back.
       toast(t("trashPage.couldntRestoreAsPublished", { title }), {
         description: appError.message,
-        ...(appError.code === "UNIQUE_VIOLATION"
+        ...(published && DRAFT_ONLY_CODES.includes(appError.code)
           ? {
               action: {
                 label: t("trashPage.restoreAsDraft"),
@@ -257,7 +277,9 @@ function TrashTable(props: { items: TrashItem[] }) {
                             size="sm"
                             variant="ghost"
                             disabled={busy() !== null || !item.modelApiId}
-                            onClick={() => void onRestore(item, wasPublished())}
+                            onClick={() =>
+                              void onRestore(item, wasPublished() && can("content:publish"))
+                            }
                           >
                             <Icon name="history" class="size-3.5" />
                             <span aria-hidden="true">{t("common.restore")}</span>

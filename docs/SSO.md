@@ -10,7 +10,7 @@ Zelto signs people in with your identity provider over **OpenID Connect**, suppo
 | SCIM tokens           | Organization → User provisioning (SCIM)                                       |
 | Members, deactivation | Organization → Members                                                        |
 
-Instance **owners** change the SSO connection and the SCIM tokens; instance **admins** can see them, and both can deactivate and reactivate members (only owners can deactivate another owner).
+Instance **owners** change and test the SSO connection, manage the SCIM tokens, link accounts to SCIM or unlink them, and free usernames; instance **admins** can see the settings. Both can deactivate and reactivate members (only owners can deactivate another owner).
 
 ## How single sign-on works
 
@@ -21,13 +21,15 @@ Instance **owners** change the SSO connection and the SCIM tokens; instance **ad
 
 **Who the person becomes.** Zelto remembers each identity provider account (issuer + `sub`). On the first sign-in it links the account to an existing user with the same verified email (from another provider, an email link, or a SCIM-provisioned user), following the [linking rules](./AUTH.md#accounts-linking-and-the-first-user); otherwise it creates the user **just in time**. New users join the install with the connection's default role (member or admin); the very first user of an empty install still becomes its owner. Project access comes from invitations or from SCIM groups.
 
+**Limits.** Anyone can start a sign-in, so Zelto bounds how many can be pending. The limit covers the whole install (600 starts a minute), not one email or address: nobody can use up a colleague's attempts. Past it, a new sign-in still starts and replaces the oldest pending one. The trade-off is that during a sustained flood, someone who stays at the identity provider for long may have to start again.
+
 **Why Zelto implements OIDC itself.** Convex Auth 2.1.0 has no public generic OIDC method: its `methods/oauth` module is internal ("not public until the API for custom OAuth providers is stable"), and its provider catalog is fixed at deploy time, while Zelto's connection is configured in the Studio. So Zelto is the OIDC relying party (`convex/lib/oidc.ts`, with [`jose`](https://github.com/panva/jose) for JWT validation, and the callback route in `convex/lib/ssoHttp.ts`), and hands the verified identity to Convex Auth's session core through the same method binding every built-in sign-in method uses (`convex/lib/sso.ts`). Sessions, refresh, sign-out and revocation are Convex Auth's; Zelto never signs a token.
 
 ### Set up a connection
 
 1. Create an OIDC application (web, confidential client, authorization code) at your identity provider, with the redirect URI from the Organization page and the scopes `openid email profile`.
 2. Set `ZELTO_ENCRYPTION_KEY` on the deployment (see [Secrets](#secrets)) if you haven't yet.
-3. Organization → Single sign-on → **Set up SSO**: the issuer URL, the client ID and secret, and the email domains people sign in with. **Test connection** reads the issuer's discovery document and key set. Saving reads them again and stores the endpoints.
+3. Organization → Single sign-on → **Set up SSO**: the issuer URL, the client ID and secret, and the email domains people sign in with. **Test connection** reads the issuer's discovery document and key set. Saving a new issuer or client secret reads the discovery document again and stores the endpoints; enter the secret again to refresh them. Other changes don't contact the provider.
 4. Sign in from a private window with an address in one of the domains.
 
 | Setting                             | Meaning                                                                                                                                                                                                         |
@@ -40,11 +42,17 @@ Instance **owners** change the SSO connection and the SCIM tokens; instance **ad
 | Require SSO for these domains       | Refuses every other sign-in method for these people (below).                                                                                                                                                    |
 | Trust emails without email_verified | Accepts the `email` claim when the provider sends no `email_verified` claim at all (Microsoft Entra ID, SAML bridges). A provider that sends `email_verified: false` is still refused.                          |
 
-Removing the connection (⋯ → Remove connection) turns SSO off and forgets the links between users and their identity provider accounts; the users stay.
+Zelto doesn't follow redirects when it calls the identity provider, so enter the issuer's final address.
+
+**Changing the issuer.** An identity provider account means nothing at another issuer, so saving another issuer URL forgets the links between users and their provider accounts, and any sign-in under way. The users stay: each is linked again by verified email (or the email SCIM sent) when they next sign in. If the new issuer is on another origin (scheme, host or port), enter its client secret too: Zelto doesn't send the stored one to another address. The audit entry records the previous issuer and how many links went.
+
+Removing the connection (⋯ → Remove connection) turns SSO off and forgets the same links; the users stay.
 
 ### Requiring SSO
 
-With **Require SSO for these domains** on, a person whose username or any known email (a verified email from another provider, or the email SCIM provisioned) is in one of the domains can't sign in with a password, a passkey, an email link or another OAuth provider; they get "example.com accounts sign in with single sign-on". **Instance owners are exempt**, so a broken identity provider can't lock everyone out of the install.
+With **Require SSO for these domains** on, a person whose username or any known email (a verified email from another provider or an email link, or the `userName` and emails SCIM provisioned) is in one of the domains can't sign in with a password, a passkey, an email link or another OAuth provider; they get "example.com accounts sign in with single sign-on". **Instance owners are exempt**, so a broken identity provider can't lock everyone out of the install: an owner can turn the requirement or the connection off while the provider is down.
+
+The rule also ends open sessions. When you turn it on, enable a connection that has it, or add a domain, everyone it newly covers is signed out, whichever way they had signed in. When SCIM gives someone a `userName` or email in one of the domains and the rule didn't cover them before, that person is signed out. Instance owners stay signed in.
 
 Usernames are not verified emails, which matters in two ways:
 
@@ -97,7 +105,7 @@ Zelto implements the core of SCIM 2.0 ([RFC 7643](https://www.rfc-editor.org/rfc
 | Endpoint                                                     | Supports                                                                                                                                                                                                                                        |
 | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`   | Discovery                                                                                                                                                                                                                                       |
-| `GET /Users`                                                 | `filter` with one equality: `userName eq "…"` (case-insensitive), `externalId eq "…"`, `emails.value eq "…"`, `id eq "…"`; `startIndex`, `count` (≤ 200)                                                                                        |
+| `GET /Users`                                                 | The accounts SCIM manages (below). `filter` with one equality: `userName eq "…"` (case-insensitive), `externalId eq "…"`, `emails.value eq "…"`, `id eq "…"`; `startIndex`, `count` (≤ 200)                                                     |
 | `POST /Users`                                                | Create (`userName` required and unique: 409 `uniqueness` otherwise)                                                                                                                                                                             |
 | `GET`, `PUT`, `PATCH`, `DELETE /Users/{id}`                  | PATCH ops `add`/`replace`/`remove` on `active`, `userName`, `displayName`, `externalId`, `name.*`, `emails`, `emails[type eq "work"].value`; also Okta's path-less form and Entra's `"Replace"`/`"False"` values. Other attributes are ignored. |
 | `GET /Groups`                                                | `filter` `displayName eq "…"` or `externalId eq "…"`; `excludedAttributes=members`                                                                                                                                                              |
@@ -105,11 +113,26 @@ Zelto implements the core of SCIM 2.0 ([RFC 7643](https://www.rfc-editor.org/rfc
 
 Not supported: bulk operations, sorting, ETags, password changes, and filters other than a single `eq`. Every request runs in one transaction, so a request that fails changes nothing.
 
-**Users.** A SCIM user is a Zelto user: `userName` becomes the username, and the person signs in with SSO (a provisioned user has no password). `GET /Users?filter=userName eq "…"` also finds people who joined before provisioning, so the identity provider can match and take them over instead of creating duplicates. New users join the install with the SSO connection's default role (member without one); the email SCIM sends links their first SSO sign-in to them. A `POST` with the `userName` of a deleted user brings that user back.
+**Users.** A SCIM user is a Zelto user: `userName` becomes the username, and the person signs in with SSO (a provisioned user has no password). New users join the install with the SSO connection's default role (member without one); the email SCIM sends links their first SSO sign-in to them. A `POST` with the `userName` of a deleted user brings that user back.
 
-**Deprovisioning.** `PATCH active=false` or `DELETE` deactivates the user: every session is revoked (open Studio tabs sign out at once), sign-in is refused, and every project membership is removed. The user record stays, so content, comments and the audit log keep naming them. After `DELETE`, the SCIM resource is gone (404) but the deactivated user remains; `PATCH active=true` reactivates and restores the roles their groups grant. The last active instance owner can't be deactivated (409). Deactivating a user also revokes the SCIM tokens they created, so create SCIM tokens from an owner account that stays.
+**People who joined before provisioning.** SCIM sees, changes and adds to groups only the accounts it manages:
 
-**Groups → project roles.** A group named `zelto:<project slug>:<role key>` grants its members that role in that project, e.g. `zelto:demo:editor`. Role keys are `owner`, `admin`, `developer`, `editor`, `contributor`, `viewer`, or a custom role's key. Someone in several groups for one project gets the role with the most permissions. Removing them from the group (or deleting it) removes the role it granted; memberships added in the Studio are never removed by SCIM, though a group takes over the role of an existing membership. Groups with other names are kept but grant nothing. A convention instead of a mapping table keeps the configuration in the identity provider, where the groups are managed.
+- accounts it created;
+- accounts whose **verified email** is the `userName` or an email the identity provider sends (upper and lower case don't matter). A filter finds them, so the provider takes them over instead of creating duplicates. Someone with several verified emails is named by the one the provider asked for, else by one in the SSO connection's domains. They keep their username until the provider sends a `userName` that isn't one of their verified emails;
+- accounts an instance owner linked by hand.
+
+People choose their own usernames, so a username never matches by itself, even when it looks like a work email. Such an account doesn't exist for SCIM (404), and a `POST` with its username as `userName` gets a 409 that says so. An instance owner then settles it under Organization → Members → ⋯:
+
+- **Link to SCIM**, when the account really belongs to that person. Check with them first: whoever signs in to the account gets the roles the identity provider grants. Enter the `userName` the provider has for them; Zelto suggests a verified email, or the username. The next sync finds the account by it and takes it over. A name another account has is refused.
+- **Free username**, when it doesn't. The account gets another username (`cfo@example.com` becomes `cfo-2`) and signs in with that from then on, and provisioning can create the person's own account. Tell the account's owner the new name, or deactivate the account if you don't know whose it is.
+
+**An account linked to the wrong person.** Members marks a SCIM account **Check owner** when its person hasn't verified the `userName` or any email SCIM has for it. Accounts SCIM created that nobody has signed in to aren't marked. If the account isn't that person's, an instance owner chooses **Unlink from SCIM**: the account is signed out everywhere and loses its SCIM groups, the project roles they granted, its SSO link and the emails SSO sign-ins verified. After that it counts as an account SCIM doesn't manage: the provider can't reactivate it or find it, unless its person verified the address another way. The account stays; free its username so provisioning can create the right person's account.
+
+**Members of groups.** Someone can be in a SCIM group without being an account SCIM manages. The provider can still end their access: `PATCH active=false` deactivates them and `DELETE` also takes them out of their groups. Any other request for them gets a 404.
+
+**Deprovisioning.** `PATCH active=false` or `DELETE` deactivates the user: every session is revoked (open Studio tabs sign out at once), sign-in is refused, and every project membership is removed. The user record stays, so content, comments and the audit log keep naming them. After `DELETE`, the SCIM resource and the group memberships are gone (404) but the deactivated user remains. After `PATCH active=false`, `PATCH active=true` reactivates and restores the roles their groups grant. The last active instance owner can't be deactivated (409). Deactivating a user also revokes the SCIM tokens they created, so create SCIM tokens from an owner account that stays.
+
+**Groups → project roles.** A group named `zelto:<project slug>:<role key>` grants its members that role in that project, e.g. `zelto:demo:editor`. Role keys are `owner`, `admin`, `developer`, `editor`, `contributor`, `viewer`, or a custom role's key. Someone in several groups for one project gets the role with the most permissions. Removing them from the group (or deleting it) removes the role it granted, and [what acted for them](./PERMISSIONS.md#when-someone-leaves-a-project) in the project; memberships added in the Studio are never removed by SCIM, though a group takes over the role of an existing membership. Groups with other names are kept but grant nothing. A convention instead of a mapping table keeps the configuration in the identity provider, where the groups are managed.
 
 **Rate limits.** SCIM requests count against the per-token Content API limit (`ZELTO_RATE_LIMIT_TOKEN`, 600 per minute by default; see [CONTENT-API.md](./CONTENT-API.md)).
 
@@ -117,7 +140,7 @@ Not supported: bulk operations, sorting, ETags, password changes, and filters ot
 
 ## Audit
 
-Instance-level events go to the instance audit log (`instanceAuditLog`): `sso.update`, `sso.remove`, `sso.signIn`, `user.provision`, `user.update`, `user.deactivate`, `user.reactivate`, `user.delete`, `scimToken.create`, `scimToken.revoke`, `group.create`, `group.update`, `group.delete`. Actors are the user, or `scim:<token id>` for SCIM requests. Project membership changes made by SCIM or deactivation are also recorded in each project's audit log (`member.join`, `member.role`, `member.remove` with `source: "scim"` or a `reason`).
+Instance-level events go to the instance audit log (`instanceAuditLog`): `sso.update`, `sso.remove`, `sso.signIn`, `user.provision`, `user.update`, `user.deactivate`, `user.reactivate`, `user.delete`, `user.scimLink`, `user.scimUnlink`, `user.freeUsername`, `user.passwordResetLink`, `user.passwordReset`, `scimToken.create`, `scimToken.revoke`, `group.create`, `group.update`, `group.delete`. Actors are the user, or `scim:<token id>` for SCIM requests. Project membership changes made by SCIM or deactivation are also recorded in each project's audit log (`member.join`, `member.role`, `member.remove` with `source: "scim"` or a `reason`).
 
 ## Secrets
 

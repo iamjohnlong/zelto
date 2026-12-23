@@ -68,6 +68,35 @@ describe("management API", () => {
     expect(stale).toMatchObject({ status: 409, body: { error: { code: "STALE_CHANGESET" } } });
   });
 
+  it("applies nothing for a token that follows a role limited to some content", async () => {
+    const t = newBackend();
+    const permissions = ["content:read", "schema:write"];
+    const { call, owner, projectId, environmentId } = await setupManagement(t, permissions);
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Limited",
+      permissions,
+      contentRules: [{ actions: ["read"], modelIds: [postModel.id] }],
+    });
+    const follow = (role: typeof roleId | undefined) =>
+      t.run(async (ctx) => {
+        for (const token of await ctx.db.query("apiTokens").collect()) {
+          await ctx.db.patch(token._id, { roleId: role });
+        }
+      });
+    const plan = { baseSchemaVersion: 1, ops: [addRating], title: "Add stars" };
+    await follow(roleId);
+    expect(await call("POST", "schema/apply", plan)).toMatchObject({
+      status: 403,
+      body: { error: { code: "FORBIDDEN" } },
+    });
+    expect(
+      (await owner.query(api.changesets.list, { environmentId })).map((row) => row.title),
+    ).not.toContain("Add stars");
+    await follow(undefined);
+    expect((await call("POST", "schema/apply", plan)).status).toBe(200);
+  });
+
   it("refuse destructive and invalid plans before writing anything", async () => {
     const t = newBackend();
     const { call, owner, environmentId } = await setupManagement(t, [

@@ -1,8 +1,10 @@
 import { HEX_COLOR, PRODUCT_NAME_MAX_LENGTH } from "@zelto/core";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { permissionsOf, requirePermission } from "./lib/access";
+import { deleteFilesIfUnused, requireUnusedFile } from "./lib/assetStorage";
+import { themeImageUrl } from "./lib/assetUrls";
 import { audit } from "./lib/audit";
 import { currentUserId } from "./lib/auth";
 import { instanceAudit, requireInstanceAdmin } from "./lib/directory";
@@ -26,11 +28,14 @@ const themeV = v.object({
   faviconUrl: v.union(v.string(), v.null()),
 });
 
+/** A stored image; its storage id only for those who can change the theme. */
+const imageV = v.object({ storageId: v.optional(v.id("_storage")), url: v.string() });
+
 const settingsV = v.object({
   productName: v.union(v.string(), v.null()),
   accentColor: v.union(v.string(), v.null()),
-  logo: v.union(v.object({ storageId: v.id("_storage"), url: v.string() }), v.null()),
-  favicon: v.union(v.object({ storageId: v.id("_storage"), url: v.string() }), v.null()),
+  logo: v.union(imageV, v.null()),
+  favicon: v.union(imageV, v.null()),
   canEdit: v.boolean(),
   /** For a project: the install's theme, which its unset values fall back to. */
   inherited: themeV,
@@ -43,8 +48,26 @@ async function rowOf(ctx: QueryCtx, projectId: Id<"projects"> | undefined) {
     .unique();
 }
 
-const urlOf = async (ctx: QueryCtx, storageId: Id<"_storage"> | undefined) =>
-  storageId ? await ctx.storage.getUrl(storageId) : null;
+/**
+ * The file behind a theme image's route (lib/assetUrls.ts `themeImageUrl`): the theme's current
+ * logo or favicon when `version` is its hash, which only those who were given the URL know.
+ */
+export const imageFile = internalQuery({
+  args: { themeId: v.string(), kind: v.string(), version: v.string() },
+  returns: v.union(v.id("_storage"), v.null()),
+  handler: async (ctx, { themeId, kind, version }) => {
+    const id = ctx.db.normalizeId("branding", themeId);
+    const theme = id && (await ctx.db.get(id));
+    const storageId =
+      kind === "logo"
+        ? theme?.logoStorageId
+        : kind === "favicon"
+          ? theme?.faviconStorageId
+          : undefined;
+    const file = storageId ? await ctx.db.system.get("_storage", storageId) : null;
+    return file && file.sha256 === version ? file._id : null;
+  },
+});
 
 /**
  * The theme in effect: the project's (by slug, for its members) over the install's. Anyone may
@@ -68,13 +91,15 @@ export const current = query({
         project = await rowOf(ctx, row._id);
       }
     }
-    const logo = project?.logoStorageId ?? instance?.logoStorageId;
-    const favicon = project?.faviconStorageId ?? instance?.faviconStorageId;
     return {
       productName: project?.productName ?? instance?.productName ?? null,
       accentColor: project?.accentColor ?? instance?.accentColor ?? null,
-      logoUrl: await urlOf(ctx, logo),
-      faviconUrl: await urlOf(ctx, favicon),
+      logoUrl: await themeImageUrl(ctx, project?.logoStorageId ? project : instance, "logo"),
+      faviconUrl: await themeImageUrl(
+        ctx,
+        project?.faviconStorageId ? project : instance,
+        "favicon",
+      ),
     };
   },
 });
@@ -103,21 +128,23 @@ export const settings = query({
     }
     const row = await rowOf(ctx, projectId);
     const instance = projectId === undefined ? null : await rowOf(ctx, undefined);
-    const file = async (storageId: Id<"_storage"> | undefined) => {
-      const url = await urlOf(ctx, storageId);
-      return storageId && url ? { storageId, url } : null;
+    const file = async (kind: "logo" | "favicon") => {
+      const storageId = kind === "logo" ? row?.logoStorageId : row?.faviconStorageId;
+      const url = await themeImageUrl(ctx, row, kind);
+      if (!storageId || !url) return null;
+      return canEdit ? { storageId, url } : { url };
     };
     return {
       productName: row?.productName ?? null,
       accentColor: row?.accentColor ?? null,
-      logo: await file(row?.logoStorageId),
-      favicon: await file(row?.faviconStorageId),
+      logo: await file("logo"),
+      favicon: await file("favicon"),
       canEdit,
       inherited: {
         productName: instance?.productName ?? null,
         accentColor: instance?.accentColor ?? null,
-        logoUrl: await urlOf(ctx, instance?.logoStorageId),
-        faviconUrl: await urlOf(ctx, instance?.faviconStorageId),
+        logoUrl: await themeImageUrl(ctx, instance, "logo"),
+        faviconUrl: await themeImageUrl(ctx, instance, "favicon"),
       },
     };
   },
@@ -151,7 +178,8 @@ const updateErrorV = v.object({ field: v.string(), message: v.string() });
 
 /**
  * Replaces the theme of the install (no project) or a project. Null clears a setting, so it
- * falls back again; replaced and cleared images are deleted.
+ * falls back again; replaced and cleared images are deleted. New images must be fresh uploads: a
+ * file that's in use anywhere fails the save, and stays.
  *
  * Invalid values don't throw: the mutation answers `{ error }` after deleting the images
  * uploaded for this save, so a rejected upload never stays in storage (a thrown error would
@@ -179,6 +207,9 @@ export const update = mutation({
         types: FAVICON_TYPES,
       },
     ].flatMap(({ id, current, ...rest }) => (id && id !== current ? [{ id, ...rest }] : []));
+    for (const { id, field } of uploads) {
+      await requireUnusedFile(ctx, { storageId: id }, { field });
+    }
     const productName = args.productName?.trim() || null;
     const accentColor = args.accentColor?.trim().toLowerCase() || null;
     let error: { field: string; message: string } | null = null;
@@ -196,16 +227,11 @@ export const update = mutation({
       if (problem) error = { field: upload.field, message: problem };
     }
     if (error) {
-      for (const upload of uploads) {
-        if (await ctx.db.system.get(upload.id)) await ctx.storage.delete(upload.id);
-      }
+      await deleteFilesIfUnused(
+        ctx,
+        uploads.map(({ id }) => ({ storageId: id })),
+      );
       return { error };
-    }
-    for (const [old, next] of [
-      [row?.logoStorageId, args.logoStorageId],
-      [row?.faviconStorageId, args.faviconStorageId],
-    ] as const) {
-      if (old && old !== next) await ctx.storage.delete(old);
     }
     const values = {
       productName: productName ?? undefined,
@@ -225,6 +251,12 @@ export const update = mutation({
         updatedBy: userId,
       });
     }
+    await deleteFilesIfUnused(
+      ctx,
+      [row?.logoStorageId, row?.faviconStorageId].flatMap((storageId) =>
+        storageId ? [{ storageId }] : [],
+      ),
+    );
     const details = { productName, accentColor, reset };
     if (projectId) {
       await audit(ctx, {

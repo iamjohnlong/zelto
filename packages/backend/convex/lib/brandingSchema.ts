@@ -16,5 +16,9 @@ export const brandingTables = {
     logoStorageId: v.optional(v.id("_storage")),
     faviconStorageId: v.optional(v.id("_storage")),
     updatedBy: v.string(),
-  }).index("by_project", ["projectId"]),
+  })
+    .index("by_project", ["projectId"])
+    /** Whether a theme uses a file (convex/assets.ts `isFileUsed`). */
+    .index("by_logo", ["logoStorageId"])
+    .index("by_favicon", ["faviconStorageId"]),
 };

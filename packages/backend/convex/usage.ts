@@ -8,6 +8,7 @@ import { utcDay } from "./lib/aiBudgets";
 import { authenticateToken, isLastUseStale } from "./lib/apiTokens";
 import { mutation, query } from "./lib/functions";
 import { limitBucket } from "./lib/rateLimits";
+import { liveRefusal } from "./lib/tokenIp";
 import { type ApiKind, apiKindV } from "./lib/usageSchema";
 import { usernamesOf } from "./lib/users";
 import { findScimToken } from "./scim";
@@ -63,8 +64,9 @@ async function bumpCounter(
  * `managementLimited`): takes it from the rate limiter's bucket and, when admitted, counts it
  * for its token (or "public" for a project's public reads). The token is checked before the
  * limiter is charged: a known one is keyed by its id, an unknown or invalid one is charged to
- * the client's address (`bad-token:<ip>`) and not counted. With `touch`, the token's `lastUsedAt` is refreshed here too
- * (at most once a minute, like `apiTokens.touch`), so the Management API needs no extra write.
+ * the client's address (`bad-token:<ip>`) and not counted. With `touch`, the token's
+ * `lastUsedAt` is refreshed here too (at most once a minute, like `apiTokens.touch`), so the
+ * Management API needs no extra write.
  */
 export const admitRequest = internalMutation({
   args: {
@@ -83,6 +85,8 @@ export const admitRequest = internalMutation({
     /** A public read's project slug. */
     project: v.optional(v.string()),
     touch: v.optional(v.boolean()),
+    /** How many requests it stands for (an MCP batch's messages); 1 when absent. */
+    count: v.optional(v.number()),
   },
   returns: v.union(v.null(), v.object({ retryAfterMs: v.number() })),
   handler: async (ctx, args) => {
@@ -98,9 +102,11 @@ export const admitRequest = internalMutation({
       if (!token) {
         return await limitOn(ctx, "contentApiPublic", `bad-token:${args.ip}`, args.publicPerMinute);
       }
-      const limited = await limitOn(ctx, args.bucket, token._id, args.perMinute);
+      const limited = await limitOn(ctx, args.bucket, token._id, args.perMinute, args.count);
       if (limited) return limited;
-      if (args.kind) await bumpCounter(ctx, token.projectId, `api.${args.kind}`, token._id, 1);
+      if (args.kind) {
+        await bumpCounter(ctx, token.projectId, `api.${args.kind}`, token._id, args.count ?? 1);
+      }
       if (args.touch && isLastUseStale(token)) {
         await ctx.db.patch(token._id, { lastUsedAt: Date.now() });
       }
@@ -126,20 +132,23 @@ async function limitOn(
   bucket: "contentApiToken" | "contentApiPublic" | "managementApi",
   key: string,
   perMinute: number,
+  count?: number,
 ) {
-  return perMinute > 0 ? await limitBucket(ctx, bucket, key, perMinute) : null;
+  return perMinute > 0 ? await limitBucket(ctx, bucket, key, perMinute, count) : null;
 }
 
 /**
  * Live SDK reads (`@zelto/client` `subscribe` and `request`) run as Convex queries, which
- * can't write; the SDK reports each one here. An unknown token is ignored.
+ * can't write; the SDK reports each one here. Tokens that can't read live are ignored.
  */
 export const countLive = mutation({
   args: { token: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {
     const token = await authenticateToken(ctx, args.token);
-    if (token) await bumpCounter(ctx, token.projectId, "api.live", token._id, 1);
+    if (token && !liveRefusal(token)) {
+      await bumpCounter(ctx, token.projectId, "api.live", token._id, 1);
+    }
     return null;
   },
 });

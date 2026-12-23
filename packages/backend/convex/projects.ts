@@ -1,7 +1,8 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { getInstanceRole, requirePermission } from "./lib/access";
+import { getInstanceRole, membershipKey, requirePermission } from "./lib/access";
+import { deleteFilesIfUnused } from "./lib/assetStorage";
 import { requireUserId } from "./lib/auth";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
@@ -70,7 +71,7 @@ export const workspace = query({
       .withIndex("by_slug", (q) => q.eq("slug", slug))
       .unique();
     if (!project) fail("NOT_FOUND", "Project not found");
-    const { permissions } = await requirePermission(ctx, project._id, "content:read");
+    const { userId, permissions } = await requirePermission(ctx, project._id, "content:read");
     const environment = await ctx.db
       .query("environments")
       .withIndex("by_project_apiId", (q) =>
@@ -81,6 +82,8 @@ export const workspace = query({
     return {
       project: toProject(project),
       permissions: [...permissions],
+      /** Changes when the caller joins again, gets another role or their role is limited. */
+      membership: await membershipKey(ctx.db, project._id, userId),
       environment,
       snapshot: await loadSnapshot(ctx, environment._id),
     };
@@ -218,10 +221,13 @@ export const remove = mutation({
       .withIndex("by_project", (q) => q.eq("projectId", projectId))
       .unique();
     if (branding) {
-      for (const file of [branding.logoStorageId, branding.faviconStorageId]) {
-        if (file) await ctx.storage.delete(file);
-      }
       await ctx.db.delete(branding._id);
+      await deleteFilesIfUnused(
+        ctx,
+        [branding.logoStorageId, branding.faviconStorageId].flatMap((storageId) =>
+          storageId ? [{ storageId }] : [],
+        ),
+      );
     }
     await ctx.db.delete(projectId);
     for (const environment of environments) {

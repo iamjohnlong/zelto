@@ -4,12 +4,13 @@ Two ways to get Zelto content into a warehouse (OPS-05): Zelto's own export, whi
 
 ## Zelto's export (recommended)
 
-Settings → Integrations → **Data export** (needs `settings:write`).
+Settings → Integrations → **Data export** (needs `settings:write`). Saving its settings also takes `content:read` and a role without [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up), since the export copies every entry whole.
 
 **Settings:**
 
 - **Endpoint, region, bucket, key prefix:** any S3-compatible storage. AWS S3 (`https://s3.<region>.amazonaws.com`, virtual-hosted URLs), Cloudflare R2 (`https://<account>.r2.cloudflarestorage.com`, region `auto`, path-style), MinIO (its API URL, path-style).
-- **Access key ID and secret access key:** the secret is sealed with `ZELTO_ENCRYPTION_KEY` and never shown again. Give it a key that can only `PutObject` under the prefix. Requests are signed with AWS Signature Version 4; no AWS SDK is involved.
+- **Access key ID and secret access key:** the secret is sealed with `ZELTO_ENCRYPTION_KEY` and never shown again. Give it a key that can only `PutObject` under the prefix. Enter it again when the endpoint's scheme, host or port changes: it's kept only for the address it was saved for. Requests are signed with AWS Signature Version 4; no AWS SDK is involved.
+- **Address rules:** every request, the connection test included, is checked like [other outbound requests](./SECURITY.md#outbound-requests), and redirects are refused, so give the endpoint of the bucket's own region. A MinIO on a private address needs `ZELTO_REMOTE_ALLOW_PRIVATE=1` on the deployment.
 - **Schedule:** every 15 minutes, hour, 6 hours or day; off means runs happen only when started by hand ("Export changes now", or "Export a full snapshot" in the ⋯ menu).
 - **Environments and stages:** which environments are exported, and in which stages (e.g. only `PUBLISHED`).
 - **Test connection** writes `<prefix>/<project>/_zelto/connection-test.json`.
@@ -34,6 +35,7 @@ Settings → Integrations → **Data export** (needs `settings:write`).
 
 - The first run of an environment is a full snapshot. Later runs read the change feed ([CONTENT-API.md](./CONTENT-API.md), API-07) from where the last one stopped and write one change file per 200 changes.
 - Each change row has `_op` (`upsert` or `delete`), `_sequence` and `_changedAt`. The upsert rows of an entry and stage replace all earlier rows of that `(_id, _stage)` (one per locale); a `delete` row means the entry is no longer in that stage. To load: take the latest snapshot, then apply change files in sequence order, keyed by `(_id, _stage, _locale)`.
+- No file is over 3.5 MiB: more rows go to more parts (`<from>-<to>-part-NNNNN.jsonl` for changes), and a row is never split. The rows of one entry and stage can be in two parts of the same range; they share their `_sequence`, so load the parts of a range together. An entry whose row alone is larger fails the run, and the error names it.
 - When the change feed no longer has the cursor (past `ZELTO_CHANGES_RETENTION_DAYS`), the run becomes a new snapshot automatically.
 - Runs are actions that continue in new actions every 45 seconds, so environments of any size export. A run that stops making progress for 15 minutes is marked failed and the next one starts over from the last cursor. Failures show in Recent runs and on the Health page ([OBSERVABILITY.md](./OBSERVABILITY.md)).
 - Format: JSON Lines only. CSV can't hold nested values without losing them, and every warehouse loads JSON Lines: Snowflake (`COPY INTO … FILE_FORMAT = (TYPE = JSON)`), BigQuery (`NEWLINE_DELIMITED_JSON`), Databricks/Spark (`read.json`), DuckDB (`read_json_auto('s3://…/Post/*.jsonl')`), Athena (JSON SerDe).

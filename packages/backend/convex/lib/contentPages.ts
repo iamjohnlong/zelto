@@ -1,5 +1,5 @@
 import type { ModelDef } from "@zelto/core";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import {
   CANDIDATE_LIMIT,
   ContentQueryError,
@@ -36,7 +36,9 @@ import type { EntryView } from "./entryView";
  * - by `_search` relevance (no `orderBy`): the entry id, and its offset for when it's gone.
  * Entries the caller can't read (content rules) are skipped. A page reads at most
  * CANDIDATE_LIMIT index rows: past that it comes back short, even empty, with `hasNextPage`
- * (or `hasPreviousPage` going backwards) and a cursor to continue from.
+ * (or `hasPreviousPage` going backwards) and a cursor to continue from. The row it stopped at
+ * may be of an entry the caller can't read, so that cursor names the row instead of holding its
+ * value, and stops working once the entry changes.
  */
 
 export interface PageArgs extends FindArgs {
@@ -66,10 +68,12 @@ type Direction = "asc" | "desc";
 
 /**
  * A place in the order: `u`/`f` an index row's (updatedAt or a field's `fieldIndex` value,
- * then the row's creation time), `s` a sort key, `r` a relevance rank.
+ * then the row's creation time), `x` the index row with id `i` as it was at `t`, `s` a sort key,
+ * `r` a relevance rank.
  */
 type Position =
   | { k: "u" | "f"; v: IndexValue; t: number }
+  | { k: "x"; i: string; t: number }
   | { k: "s"; v: unknown; i: string }
   | { k: "r"; i: string; n: number };
 
@@ -96,13 +100,13 @@ const badCursor = (name: string) =>
 const isIndexValue = (value: unknown): value is IndexValue =>
   value === null || ["string", "number", "boolean"].includes(typeof value);
 
-/** The position `text` holds, for a query of `model` ordered by `orderBy` read by `kind`. */
+/** The position `text` holds, for a query of `model` ordered by `orderBy` read by `kinds`. */
 function decodeCursor(
   text: string,
   name: string,
   model: ModelDef,
   orderBy: string,
-  kind: Position["k"],
+  ...kinds: Position["k"][]
 ): Position {
   let cursor: unknown;
   try {
@@ -115,7 +119,13 @@ function decodeCursor(
   }
   if (typeof cursor !== "object" || cursor === null) throw badCursor(name);
   const { m, o, p } = cursor as Partial<Cursor>;
-  if (m !== model.id || o !== orderBy || typeof p !== "object" || p === null || p.k !== kind) {
+  if (
+    m !== model.id ||
+    o !== orderBy ||
+    typeof p !== "object" ||
+    p === null ||
+    !kinds.includes(p.k)
+  ) {
     throw badCursor(name);
   }
   const valid =
@@ -123,13 +133,18 @@ function decodeCursor(
       ? typeof p.i === "string"
       : p.k === "r"
         ? typeof p.i === "string" && Number.isInteger(p.n) && p.n >= 0
-        : typeof p.t === "number" && isIndexValue(p.v) && (p.k === "f" || typeof p.v === "number");
+        : p.k === "x"
+          ? typeof p.i === "string" && typeof p.t === "number"
+          : typeof p.t === "number" &&
+            isIndexValue(p.v) &&
+            (p.k === "f" || typeof p.v === "number");
   if (!valid) throw badCursor(name);
   return p;
 }
 
-/** One index row: the entry and where the row sits. */
+/** One index row: its id, the entry and where the row sits. */
 interface IndexRow {
+  id: string;
   entryId: Id<"entries">;
   at: IndexPosition;
 }
@@ -144,6 +159,12 @@ type RowSource = (
   inclusive: boolean,
   until: IndexPosition | null,
 ) => AsyncGenerator<IndexRow>;
+
+interface IndexSource {
+  rows: RowSource;
+  /** Where the row `id` sits; null when it's gone, or its entry changed since `asOf`. */
+  find(id: string, asOf: number): Promise<IndexPosition | null>;
+}
 
 /** Whether `at` comes before `from` (or is `from`, when not `inclusive`) in `direction`. */
 function beforeStart(
@@ -165,10 +186,16 @@ const reached = (at: IndexPosition, direction: Direction, until: IndexPosition |
  * The rows of the index an unfiltered read is ordered by: `by_list` for `updatedAt`, the
  * field's `fieldIndex` rows for a non-localized filterable field; null for other orders.
  */
-function indexSource(scope: QueryScope, model: ModelDef, order: Order): RowSource | null {
+function indexSource(scope: QueryScope, model: ModelDef, order: Order): IndexSource | null {
   const { ctx, environment, stage } = scope;
+  /** Whether a row is one this read goes through. */
+  const own = (row: Pick<Doc<"fieldIndex">, "environmentId" | "modelId" | "stage" | "locale">) =>
+    row.environmentId === environment._id &&
+    row.modelId === model.id &&
+    row.stage === stage &&
+    row.locale === NEUTRAL_LOCALE;
   if (order.target === "updatedAt") {
-    return async function* (direction, from, inclusive, until) {
+    const rows: RowSource = async function* (direction, from, inclusive, until) {
       const [lower, upper] = direction === "asc" ? [from, until] : [until, from];
       const low = typeof lower?.v === "number" ? lower.v : undefined;
       const high = typeof upper?.v === "number" ? upper.v : undefined;
@@ -192,14 +219,21 @@ function indexSource(scope: QueryScope, model: ModelDef, order: Order): RowSourc
         const at: IndexPosition = { k: "u", v: doc.updatedAt, t: doc._creationTime };
         if (beforeStart(at, direction, from, inclusive)) continue;
         if (reached(at, direction, until)) return;
-        yield { entryId: doc.entryId, at };
+        yield { id: doc._id, entryId: doc.entryId, at };
       }
     };
+    const find: IndexSource["find"] = async (id, asOf) => {
+      const docId = ctx.db.normalizeId("entryDocuments", id);
+      const doc = docId ? await ctx.db.get(docId) : null;
+      if (!doc || !own(doc) || doc.updatedAt > asOf) return null;
+      return { k: "u", v: doc.updatedAt, t: doc._creationTime };
+    };
+    return { rows, find };
   }
   // Distance orders (lib/geo.ts) aren't held by an index.
   if (typeof order.target === "string" || order.target.localized || order.from) return null;
   const field = order.target;
-  return async function* (direction, from, inclusive, until) {
+  const rows: RowSource = async function* (direction, from, inclusive, until) {
     const [lower, upper] = direction === "asc" ? [from, until] : [until, from];
     const rows = ctx.db
       .query("fieldIndex")
@@ -220,9 +254,17 @@ function indexSource(scope: QueryScope, model: ModelDef, order: Order): RowSourc
       const at: IndexPosition = { k: "f", v: row.value, t: row._creationTime };
       if (beforeStart(at, direction, from, inclusive)) continue;
       if (reached(at, direction, until)) return;
-      yield { entryId: row.entryId, at };
+      yield { id: row._id, entryId: row.entryId, at };
     }
   };
+  // Every write replaces an entry's index rows, so one that's still there hasn't changed.
+  const find: IndexSource["find"] = async (id) => {
+    const rowId = ctx.db.normalizeId("fieldIndex", id);
+    const row = rowId ? await ctx.db.get(rowId) : null;
+    if (!row || !own(row) || row.fieldId !== field.id) return null;
+    return { k: "f", v: row.value, t: row._creationTime };
+  };
+  return { rows, find };
 }
 
 /** Whether `rows` hold an entry the caller can read, within the scan budget (assumed so past it). */
@@ -268,17 +310,17 @@ async function indexPage(
   let scanned = 0;
   let farMore = false;
   let resume: Position | null = null;
-  let previous: IndexPosition | null = null;
+  let previous: IndexRow | null = null;
   const rows = source(direction, start, false, stop);
   for await (const row of rows) {
     if (scanned === CANDIDATE_LIMIT) {
       // Out of budget: a short page, continued from the last row read.
       farMore = true;
-      resume = previous;
+      resume = previous && { k: "x", i: previous.id, t: Date.now() };
       break;
     }
     scanned++;
-    previous = row.at;
+    previous = row;
     if (seen.has(row.entryId)) continue;
     seen.add(row.entryId);
     const view = await loadView(scope, row.entryId);
@@ -319,6 +361,7 @@ async function matchingViews(
   const candidates = driver?.ids ?? (await scanIds(scope, model));
   const loaded = await loadViews(
     scope,
+    model,
     released ? [...new Set([...candidates, ...released])] : candidates,
   );
   const views = [...(await filterViews(scope, keys, where, loaded))];
@@ -409,10 +452,19 @@ export async function findPage(
   let raw: RawPage;
   if (source) {
     const kind = plan.order.target === "updatedAt" ? "u" : "f";
-    const decode = (text: string | null | undefined, name: string) =>
-      text ? (decodeCursor(text, name, model, orderBy, kind) as IndexPosition) : null;
-    const after = decode(args.after, "after");
-    const before = decode(args.before, "before");
+    const decode = async (text: string | null | undefined, name: string) => {
+      if (!text) return null;
+      const at = decodeCursor(text, name, model, orderBy, kind, "x");
+      if (at.k !== "x") return at as IndexPosition;
+      const found = await source.find(at.i, at.t);
+      if (found) return found;
+      throw new ContentQueryError(
+        "BAD_REQUEST",
+        `The entry \`${name}\` stopped at has changed since: read the list again from its start`,
+      );
+    };
+    const after = await decode(args.after, "after");
+    const before = await decode(args.before, "before");
     const direction = backward
       ? plan.order.direction === "asc"
         ? "desc"
@@ -420,7 +472,7 @@ export async function findPage(
       : plan.order.direction;
     raw = await indexPage(
       scope,
-      source,
+      source.rows,
       direction,
       window,
       backward ? before : after,
@@ -495,6 +547,7 @@ export async function countEntries(
       ? (
           await loadViews(
             scope,
+            model,
             docs.map((doc) => doc.entryId),
           )
         ).length

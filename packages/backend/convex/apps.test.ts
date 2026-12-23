@@ -11,8 +11,9 @@ import {
   setupProject,
   signUp,
 } from "../test/setup";
-import { api } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import { api, internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { authenticateToken } from "./lib/apiTokens";
 
 const MANIFEST_URL = "https://apps.example.com/hello/manifest.json";
 
@@ -37,6 +38,7 @@ function serveManifest(body: unknown) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -163,6 +165,25 @@ describe("installing apps", () => {
   });
 });
 
+describe("installing apps with a limited role", () => {
+  it("is refused, since everyone who uses the app lends it their own access", async () => {
+    const t = newBackend();
+    const { projectId, environmentId } = await setupProject(t);
+    const permissions = ["settings:read", "settings:write", "content:read"];
+    const limited = await memberWith(t, projectId, "limited", permissions);
+    await t.run(async (ctx) => {
+      const role = await ctx.db
+        .query("roles")
+        .withIndex("by_project_key", (q) => q.eq("projectId", projectId).eq("key", "limited"))
+        .unique();
+      if (role) await ctx.db.patch(role._id, { contentRules: [{ actions: ["read"] }] });
+    });
+    expect(await errorCode(install(limited, projectId, environmentId))).toBe("FORBIDDEN");
+    const manager = await memberWith(t, projectId, "manager", permissions);
+    await install(manager, projectId, environmentId);
+  });
+});
+
 describe("app token scopes", () => {
   it("grants the scopes the installer holds, and each session what its user holds too", async () => {
     const t = newBackend();
@@ -214,14 +235,88 @@ describe("app token scopes", () => {
     expect(listed.map((token) => token.name)).toEqual(["App: Hello"]);
   });
 
+  it("gives assets:read no access through the API, unlike content:read", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const status = async (permissions: string[]) => {
+      const app = await install(owner, projectId, environmentId, { ...manifest, permissions });
+      const { installationId } = app;
+      const session = await owner.mutation(api.apps.startSession, {
+        installationId,
+        environmentId,
+      });
+      const read = async (token: string) =>
+        (
+          await t.fetch("/rest/v1/posts?stage=DRAFT", {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+        ).status;
+      const statuses = [await read(app.token), await read(session.token)];
+      await owner.mutation(api.apps.uninstall, { installationId });
+      return statuses;
+    };
+    expect(await status(["assets:read"])).toEqual([403, 403]);
+    expect(await status(["assets:read", "content:read"])).toEqual([200, 200]);
+  });
+
+  it("changes an app's settings only for roles with full access to content", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const { installationId } = await install(owner, projectId, environmentId);
+    const admin = await memberWith(t, projectId, "admin2", ["content:read", "settings:write"]);
+    const configure = () =>
+      admin.mutation(api.apps.configure, {
+        installationId,
+        config: { maxStars: 7 },
+        environmentIds: [environmentId],
+      });
+    await configure();
+    await t.run(async (ctx) => {
+      const role = await ctx.db
+        .query("roles")
+        .withIndex("by_project_key", (q) => q.eq("projectId", projectId).eq("key", "admin2"))
+        .unique();
+      if (!role) throw new Error("no role");
+      await ctx.db.patch(role._id, {
+        contentRules: [{ actions: ["read"], modelIds: [postModel.id] }],
+      });
+    });
+    expect(await errorCode(configure())).toBe("FORBIDDEN");
+  });
+
+  it("keeps only the permissions an app's scopes give when tokens are brought in line", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    const { installationId } = await install(owner, projectId, environmentId, {
+      ...manifest,
+      permissions: ["assets:read", "content:update"],
+    });
+    await t.run(async (ctx) => {
+      const token = await ctx.db.query("apiTokens").first();
+      if (token) await ctx.db.patch(token._id, { permissions: ["content:read", "content:update"] });
+    });
+    await t.mutation(internal.maintenance.limitTokenStages, {});
+    expect((await tokensOf(t, installationId))[0]?.permissions).toEqual(["content:update"]);
+  });
+
   it("stops sessions when the app's token is revoked, until a new one is issued", async () => {
     const t = newBackend();
     const { owner, projectId, environmentId } = await setupProject(t);
+    vi.useFakeTimers();
     const { installationId } = await install(owner, projectId, environmentId);
-    await owner.mutation(api.apps.startSession, { installationId, environmentId });
+    const session = await owner.mutation(api.apps.startSession, { installationId, environmentId });
+    const works = () =>
+      t.run(async (ctx) => (await authenticateToken(ctx, session.token)) !== null);
+    expect(await works()).toBe(true);
     const [own] = (await tokensOf(t, installationId)).filter((token) => !token.kind);
     if (!own) throw new Error("no app token");
+    vi.advanceTimersByTime(1000);
     await owner.mutation(api.apiTokens.revoke, { tokenId: own._id });
+    // At once, before the job that deletes it.
+    expect(await works()).toBe(false);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(await tokensOf(t, installationId)).toEqual([]);
     expect(
       await errorCode(owner.mutation(api.apps.startSession, { installationId, environmentId })),
@@ -234,6 +329,99 @@ describe("app token scopes", () => {
       secret.slice(0, 12),
     );
     await owner.mutation(api.apps.startSession, { installationId, environmentId });
+  });
+});
+
+describe("issuing an app's token again", () => {
+  const asking = {
+    ...manifest,
+    permissions: ["content:read", "content:update", "content:publish"],
+  };
+  const SETTINGS = ["settings:read", "settings:write"];
+  const prefixes = async (t: Backend, installationId: Id<"appInstallations">) =>
+    (await tokensOf(t, installationId)).map((token) => token.prefix);
+  const limit = (
+    t: Backend,
+    projectId: Id<"projects">,
+    name: string,
+    fields: Partial<Doc<"roles">>,
+  ) =>
+    t.run(async (ctx) => {
+      const role = await ctx.db
+        .query("roles")
+        .withIndex("by_project_key", (q) => q.eq("projectId", projectId).eq("key", name))
+        .unique();
+      if (role) await ctx.db.patch(role._id, fields);
+    });
+
+  it("needs everything the app's token may do, and keeps the old token when refused", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const { installationId } = await install(owner, projectId, environmentId, asking);
+    const before = await prefixes(t, installationId);
+
+    const settings = await memberWith(t, projectId, "settings", ["content:read", ...SETTINGS]);
+    expect(await errorCode(settings.mutation(api.apps.reissueToken, { installationId }))).toBe(
+      "FORBIDDEN",
+    );
+    const qa = await memberWith(t, projectId, "qa", [...asking.permissions, ...SETTINGS]);
+    await limit(t, projectId, "qa", { publishStages: ["QA"] });
+    expect(await errorCode(qa.mutation(api.apps.reissueToken, { installationId }))).toBe(
+      "FORBIDDEN",
+    );
+    const partial = await memberWith(t, projectId, "partial", [...asking.permissions, ...SETTINGS]);
+    await limit(t, projectId, "partial", {
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_title", access: "hidden" }],
+    });
+    expect(await errorCode(partial.mutation(api.apps.reissueToken, { installationId }))).toBe(
+      "FORBIDDEN",
+    );
+    expect(await prefixes(t, installationId)).toEqual(before);
+
+    const full = await memberWith(t, projectId, "full", [...asking.permissions, ...SETTINGS]);
+    const secret = await full.mutation(api.apps.reissueToken, { installationId });
+    expect(await prefixes(t, installationId)).toEqual([secret.slice(0, 12)]);
+  });
+
+  it("limits sessions to the stages both the person and the app's token publish to", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    await owner.mutation(api.stages.create, {
+      environmentId,
+      apiId: "QA",
+      displayName: "QA",
+      color: "#D97706",
+    });
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello" },
+    });
+    const publish = async (token: string, to: string) =>
+      (
+        await t.fetch(`/rest/v1/posts/${entryId}/publish`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ to }),
+        })
+      ).status;
+    const qa = await memberWith(t, projectId, "qa", [...asking.permissions, ...SETTINGS]);
+    await limit(t, projectId, "qa", { publishStages: ["QA"] });
+    const session = async (client: SessionClient, installationId: Id<"appInstallations">) =>
+      (await client.mutation(api.apps.startSession, { installationId, environmentId })).token;
+
+    const byOwner = await install(owner, projectId, environmentId, asking);
+    expect(await publish(await session(qa, byOwner.installationId), "PUBLISHED")).toBe(403);
+    expect(await publish(await session(qa, byOwner.installationId), "QA")).toBe(200);
+    expect(await publish(await session(owner, byOwner.installationId), "PUBLISHED")).toBe(200);
+    await owner.mutation(api.apps.uninstall, { installationId: byOwner.installationId });
+
+    const byQa = await install(qa, projectId, environmentId, asking);
+    expect(await publish(byQa.token, "PUBLISHED")).toBe(403);
+    expect(await publish(await session(owner, byQa.installationId), "PUBLISHED")).toBe(403);
+    expect(await publish(await session(owner, byQa.installationId), "QA")).toBe(200);
   });
 });
 

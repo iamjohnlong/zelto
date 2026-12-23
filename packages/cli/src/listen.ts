@@ -12,8 +12,9 @@ export const LISTEN_USAGE = `Local webhooks:
       narrow what's sent (default: every event and model); --webhook copies an existing
       webhook's filters and payload template, to try them locally. Verify requests with the
       signing secret it prints. Deliveries show in the Studio's delivery log. The token needs
-      settings:write. --convex-url (or $ZELTO_CONVEX_URL) overrides where it subscribes,
-      when the deployment's own URL isn't reachable from here.`;
+      settings:write and content:read, must read every stage, and can't follow a role limited
+      to some content. --convex-url (or $ZELTO_CONVEX_URL) overrides where it subscribes, when
+      the deployment's own URL isn't reachable from here.`;
 
 /** What `POST /management/v1/webhooks/listen` answers. */
 interface Session {

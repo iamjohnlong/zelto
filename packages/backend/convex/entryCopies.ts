@@ -16,8 +16,9 @@ async function loadEntry(ctx: MutationCtx, entryId: Id<"entries">) {
 }
 
 /**
- * Duplicates an entry as a new draft: every locale's values, with the title marked "(copy)",
- * slugs made again from it and other unique values made unique or cleared.
+ * Duplicates an entry as a new draft: the values of every locale the caller may read, with the
+ * title marked "(copy)", slugs made again from it and other unique values made unique or
+ * cleared.
  */
 export const duplicate = mutation({
   args: { entryId: v.id("entries") },
@@ -141,7 +142,7 @@ export const targets = query({
 /**
  * Copies an entry's draft into another environment or project as a new draft entry; returns it
  * with notes on what couldn't be copied (fields, locales, references and assets the target
- * doesn't have).
+ * doesn't have, and what the caller's role can't read).
  */
 export const copyTo = mutation({
   args: { entryId: v.id("entries"), targetEnvironmentId: v.id("environments") },

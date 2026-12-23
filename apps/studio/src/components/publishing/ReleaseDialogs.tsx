@@ -29,6 +29,7 @@ import {
   formatWhen,
   localTimeZone,
   type ReleaseSummary,
+  toastUnscheduled,
   zoneLabel,
 } from "./shared";
 
@@ -149,12 +150,13 @@ function ReleaseForm(props: Parameters<typeof ReleaseDialog>[0]) {
     const current = props.release;
     const saved = await submit(async () => {
       if (current) {
-        await update({
+        const { unscheduled } = await update({
           releaseId: current._id,
           name: name(),
           description: description(),
           allowBatched: allowBatched(),
         });
+        if (unscheduled) toastUnscheduled(name());
       } else {
         const releaseId = await create({
           environmentId: workspace().environment._id,
@@ -306,13 +308,18 @@ function MergeFormBody(
     const target = targets().find((release) => release._id === targetId());
     if (!target) return;
     let moved = 0;
+    let unscheduled = false;
     const saved = await submit(async () => {
-      moved = (await merge({ sourceId: props.release._id, targetId: target._id })).moved;
+      ({ moved, unscheduled } = await merge({
+        sourceId: props.release._id,
+        targetId: target._id,
+      }));
     });
     if (saved) {
       toast(t("releaseDialogs.mergedInto", { name: target.name }), {
         description: t("releaseDialogs.moved", { moved }),
       });
+      if (unscheduled) toastUnscheduled(target.name);
       props.onOpenChange(false);
       props.onMerged?.(target._id);
     }

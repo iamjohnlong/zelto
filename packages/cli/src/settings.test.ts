@@ -252,6 +252,42 @@ describe("settings as code", () => {
     ]);
   });
 
+  it("compares webhooks a token sees only the origin of, and doesn't pull them", () => {
+    const [webhook] = live.settings.webhooks;
+    if (!webhook) throw new Error("no webhook");
+    const { secretSha256: _secret, ...shown } = webhook;
+    const remote = {
+      ...live,
+      settings: { ...live.settings, webhooks: [{ ...shown, url: "https://example.com" }] },
+    };
+    const planned = (url: string) =>
+      planSettings({
+        config: {
+          webhooks: [
+            {
+              id: "wh_1",
+              name: "Deploy",
+              url,
+              events: ["entry.publish", "entry.unpublish"],
+              models: ["Post"],
+              stages: ["PUBLISHED"],
+            },
+          ],
+        },
+        remote,
+        snapshot: blogSnapshot,
+        env: {},
+        requireSecrets: false,
+      });
+    expect(planned("https://example.com/deploy")).toMatchObject({
+      changes: [],
+      notes: [expect.stringContaining("sees only its URL's origin")],
+    });
+    expect(planned("https://other.example.com/deploy").lines).toEqual([`~ webhook "Deploy": url`]);
+    expect(settingsToConfig(remote, blogSnapshot)).not.toHaveProperty("webhooks");
+    expect(settingsToConfig(live, blogSnapshot).webhooks).toHaveLength(1);
+  });
+
   it("refers to models, fields, roles and tokens that must exist", () => {
     expect(() =>
       plan({ previewUrls: [{ model: "Page", name: "Site", template: "https://x.test" }] }),

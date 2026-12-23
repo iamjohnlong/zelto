@@ -1,3 +1,4 @@
+import { toast } from "@ui-sdk/solid/toast";
 import { Badge } from "@zelto/ui";
 import type { FunctionReturnType } from "convex/server";
 import { createSignal } from "solid-js";
@@ -127,6 +128,16 @@ export const EDITABLE_RELEASE: Record<ReleaseStatus, boolean> = {
   failed: true,
   partial: true,
 };
+
+/**
+ * Says that the person's change took a release someone else had scheduled off the schedule
+ * (`unscheduled` from releases.addItems, removeItem and merge).
+ */
+export function toastUnscheduled(name: string) {
+  toast(t("publishingShared.isOffTheSchedule", { name }), {
+    description: t("publishingShared.someoneElseHadScheduledIt"),
+  });
+}
 
 /** "Publish to Published" / "Unpublish from Published", with the chosen locales. */
 export function describeAction(

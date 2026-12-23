@@ -1,22 +1,38 @@
-import { v } from "convex/values";
+import { getConvexSize, v } from "convex/values";
 import { components, internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 import { requirePermission } from "./lib/access";
+import { actorGuard } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { loadSnapshot } from "./lib/snapshot";
-import { purgeTrashed, restoreFromTrash, trashRetentionMs } from "./lib/trash";
+import {
+  assertCanDeleteTrashed,
+  purgeTrashed,
+  readTrashed,
+  restoreFromTrash,
+  trashedDocs,
+  trashRetentionMs,
+} from "./lib/trash";
 import { TOKEN_ACTOR } from "./lib/webhooks";
 
 const LIST_LIMIT = 200;
+/** How much of the trash one list reads to judge what a restricted role may see. */
+const LIST_SCAN = { rows: 2000, documents: 16_000, bytes: 8 * 1024 * 1024 };
 /** Entries the purge cron deletes per run; it reschedules itself until none are due. */
 const PURGE_BATCH = 25;
 
-/** The environment's trash, most recently deleted first, with when each entry is purged. */
+/**
+ * The environment's trash, most recently deleted first, with when each entry is purged: the
+ * latest LIST_LIMIT entries the caller may read, without the titles hidden from them. `partial`
+ * when the list ended before the trash did, so there may be older ones.
+ */
 export const list = query({
   args: { environmentId: v.id("environments") },
   returns: v.object({
     retentionDays: v.number(),
+    partial: v.boolean(),
     items: v.array(
       v.object({
         entryId: v.id("entries"),
@@ -35,13 +51,34 @@ export const list = query({
   handler: async (ctx, { environmentId }) => {
     const environment = await ctx.db.get(environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
     const snapshot = await loadSnapshot(ctx, environmentId);
-    const rows = await ctx.db
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const rows: Doc<"trash">[] = [];
+    let partial = false;
+    const scanned = { rows: 0, documents: 0, bytes: 0 };
+    // Unreadable entries don't use up the limit, so readable ones behind them still show.
+    for await (const row of ctx.db
       .query("trash")
       .withIndex("by_env_deletedAt", (q) => q.eq("environmentId", environmentId))
-      .order("desc")
-      .take(LIST_LIMIT);
+      .order("desc")) {
+      partial =
+        rows.length === LIST_LIMIT ||
+        scanned.rows >= LIST_SCAN.rows ||
+        scanned.documents >= LIST_SCAN.documents ||
+        scanned.bytes >= LIST_SCAN.bytes;
+      if (partial) break;
+      if (guard.restricted) {
+        const docs = await trashedDocs(ctx, row.entryId);
+        const seen = readTrashed({ row, docs, environment, snapshot, guard });
+        if (seen) rows.push({ ...row, title: seen.title });
+        scanned.rows += 1;
+        scanned.documents += docs.length;
+        for (const doc of docs) scanned.bytes += getConvexSize(doc.data);
+      } else {
+        rows.push(row);
+      }
+    }
     const retention = trashRetentionMs();
     const names = new Map<string, string | null>();
     for (const row of rows) {
@@ -53,6 +90,7 @@ export const list = query({
     }
     return {
       retentionDays: Math.round(retention / (24 * 60 * 60 * 1000)),
+      partial,
       items: rows.map((row) => {
         const model = snapshot.models.find((candidate) => candidate.id === row.modelId);
         return {
@@ -74,7 +112,8 @@ export const list = query({
 /**
  * Restores a trashed entry under its old id. Its draft always comes back; with `published` the
  * stages it was published to come back too, as they were (failing with UNIQUE_VIOLATION when a
- * unique value was taken meanwhile). A draft-only restore reports such conflicts instead.
+ * unique value was taken meanwhile). A draft-only restore reports such conflicts instead. The
+ * caller must be allowed to delete the entry, and with `published` to publish it there.
  */
 export const restore = mutation({
   args: { entryId: v.id("entries"), published: v.boolean() },
@@ -89,6 +128,7 @@ export const restore = mutation({
     const environment = await ctx.db.get(entry.environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
     const { userId } = await requirePermission(ctx, entry.projectId, "content:delete");
+    await assertCanDeleteTrashed(ctx, { entry, environment, userId });
     return await restoreFromTrash(ctx, { entry, environment, userId, published });
   },
 });
@@ -100,7 +140,10 @@ export const purge = mutation({
   handler: async (ctx, { entryId }) => {
     const entry = await ctx.db.get(entryId);
     if (!entry) fail("NOT_FOUND", "Entry not found");
+    const environment = await ctx.db.get(entry.environmentId);
+    if (!environment) fail("NOT_FOUND", "Environment not found");
     const { userId } = await requirePermission(ctx, entry.projectId, "content:delete");
+    await assertCanDeleteTrashed(ctx, { entry, environment, userId });
     await purgeTrashed(ctx, { entryId, userId, projectId: entry.projectId });
     return null;
   },

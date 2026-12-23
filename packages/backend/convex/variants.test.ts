@@ -1,7 +1,9 @@
-import type { ModelDef } from "@zelto/core";
+import { type ModelDef, newId } from "@zelto/core";
+import type { FunctionArgs } from "convex/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addMember,
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
@@ -11,7 +13,7 @@ import {
   setupProject,
   signUp,
 } from "../test/setup";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { deleteEntryEverywhere } from "./lib/entryStore";
 
@@ -377,6 +379,315 @@ describe("variants", () => {
     expect(await errorCode(editor.mutation(api.variants.publish, { variantId: owned }))).toBe(
       "FORBIDDEN",
     );
+
+    // A list of locales names at least one configured locale.
+    for (const locales of [[], ["*"], ["fr"]]) {
+      for (const change of [api.variants.publish, api.variants.unpublish]) {
+        expect(await errorCode(editor.mutation(change, { variantId, locales }))).toBe(
+          "VALIDATION_FAILED",
+        );
+        expect(await errorCode(owner.mutation(change, { variantId, locales }))).toBe(
+          "VALIDATION_FAILED",
+        );
+      }
+    }
+    await editor.mutation(api.variants.unpublish, { variantId, locales: ["en"] });
+    await editor.mutation(api.variants.publish, { variantId, locales: ["en"] });
+    await editor.mutation(api.variants.unpublish, { variantId });
+  });
+
+  it("show only the variants, stages and values a role can read", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, segments, offer, variant } = await setup(t);
+    const entryId = await offer("spring");
+    const vip = await variant(entryId, [segments.vip], { headline: "VIP", discount: 50 });
+    await variant(entryId, [segments.students], { headline: "Students", discount: 20 });
+    await owner.mutation(api.variants.publish, { variantId: vip });
+    const list = async (client: SessionClient) =>
+      (await client.query(api.variants.list, { entryId, locale: "en" })).variants;
+    expect(await list(owner)).toMatchObject([
+      { documentInStages: ["DRAFT", "PUBLISHED"], data: { headline: "VIP", discount: 50 } },
+      { documentInStages: ["DRAFT"], data: { headline: "Students", discount: 20 } },
+    ]);
+
+    const permissions = ["content:read"];
+    const where = (fieldId: string, op: "eq" | "not", value: string | number) => ({
+      permissions,
+      contentRules: [
+        { actions: ["read" as const], modelIds: [offerModel.id], where: [{ fieldId, op, value }] },
+      ],
+    });
+    const other = await addRoleMember(
+      t,
+      owner,
+      projectId,
+      "other",
+      where("fld_slug", "eq", "other"),
+    );
+    expect(await list(other)).toEqual([]);
+    const live = await addRoleMember(t, owner, projectId, "live", {
+      permissions,
+      contentRules: [{ actions: ["read"], stages: ["PUBLISHED"] }],
+    });
+    expect(await list(live)).toEqual([]);
+    const drafts = await addRoleMember(t, owner, projectId, "drafts", {
+      permissions,
+      contentRules: [{ actions: ["read"], stages: ["DRAFT"] }],
+      fieldAccess: [{ modelId: offerModel.id, fieldId: "fld_discount", access: "hidden" }],
+    });
+    const [first] = await list(drafts);
+    expect(first).toMatchObject({ documentInStages: ["DRAFT"], status: "draft" });
+    expect(first?.data).toEqual({ headline: "VIP" });
+    // A variant whose own values fall outside the rule is left out.
+    const modest = await addRoleMember(
+      t,
+      owner,
+      projectId,
+      "modest",
+      where("fld_discount", "not", 50),
+    );
+    expect((await list(modest)).map((item) => item.data.headline)).toEqual(["Students"]);
+
+    const roles = await owner.query(api.roles.list, { projectId });
+    const roleId = roles.find((role) => role.name === "modest")?._id;
+    if (!roleId) throw new Error("no role");
+    const { token } = await owner.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "Modest",
+      permissions,
+      stages: ["DRAFT", "PUBLISHED"],
+      roleId,
+    });
+    const read = async (stage: string) => {
+      const response = await t.fetch(`/rest/v1/offers/${entryId}?variants=*&stage=${stage}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return JSON.stringify(await response.json());
+    };
+    expect(await read("PUBLISHED")).not.toContain("VIP");
+    expect(await read("DRAFT")).toContain("Students");
+  });
+
+  it("are changed and deleted as the entry's rules allow", async () => {
+    const t = newBackend();
+    const { owner, projectId, segments, offer, variant } = await setup(t);
+    const permissions = ["content:read", "content:update", "content:publish"];
+    const spring = await offer("spring");
+    const draft = await variant(spring, [segments.vip], { headline: "VIP" });
+    const published = await variant(spring, [segments.students], { headline: "Students" });
+    await owner.mutation(api.variants.publish, { variantId: published });
+    const rename = (client: SessionClient, variantId: Id<"entryVariants">) =>
+      client.mutation(api.variants.configure, { variantId, name: "Renamed" });
+    const retarget = (
+      client: SessionClient,
+      variantId: Id<"entryVariants">,
+      segmentIds: Id<"segments">[],
+    ) => client.mutation(api.variants.configure, { variantId, segmentIds });
+    const remove = (client: SessionClient, variantId: Id<"entryVariants">) =>
+      client.mutation(api.variants.remove, { variantId });
+
+    const outsider = await addRoleMember(t, owner, projectId, "outsider", {
+      permissions,
+      contentRules: [
+        {
+          actions: ["update"],
+          modelIds: [offerModel.id],
+          where: [{ fieldId: "fld_slug", op: "eq", value: "other" }],
+        },
+      ],
+    });
+    expect(await errorCode(rename(outsider, draft))).toBe("FORBIDDEN");
+    expect(await errorCode(retarget(outsider, draft, [segments.students]))).toBe("FORBIDDEN");
+    expect(await errorCode(remove(outsider, draft))).toBe("FORBIDDEN");
+
+    const contributor = await addMember(t, projectId, "writer", "contributor");
+    const stagingOnly = await addRoleMember(t, owner, projectId, "staging-only", {
+      permissions,
+      publishStages: ["STAGING"],
+    });
+    const noPublish = await addRoleMember(t, owner, projectId, "no-publish", {
+      permissions,
+      contentRules: [
+        {
+          actions: ["publish", "unpublish"],
+          modelIds: [offerModel.id],
+          where: [{ fieldId: "fld_slug", op: "eq", value: "other" }],
+        },
+      ],
+    });
+    for (const client of [contributor, stagingOnly, noPublish]) {
+      // The name and the same segments change nothing readers see.
+      await rename(client, published);
+      await retarget(client, published, [segments.students]);
+      await retarget(client, draft, [segments.vip]);
+      expect(await errorCode(retarget(client, published, [segments.vip]))).toBe("FORBIDDEN");
+      expect(await errorCode(remove(client, published))).toBe("FORBIDDEN");
+    }
+    await remove(contributor, draft);
+
+    const editor = await addMember(t, projectId, "chief", "editor");
+    await retarget(editor, published, [segments.vip, segments.students]);
+    await remove(editor, published);
+    const left = await owner.query(api.variants.list, { entryId: spring, locale: "en" });
+    expect(left.variants).toEqual([]);
+  });
+
+  it("follow locale rules in the locales they have content in", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, segments, offer } = await setup(t);
+    await changeSchema(owner, environmentId, [
+      {
+        op: "addField",
+        modelId: offerModel.id,
+        field: field({
+          id: "fld_story",
+          apiId: "story",
+          type: "richText",
+          localized: true,
+          variant: true,
+          config: { allowAssetEmbeds: true },
+        }),
+      },
+    ]);
+    await owner.mutation(api.environments.updateLocales, {
+      environmentId,
+      defaultLocale: "en",
+      locales: [
+        { code: "en", displayName: "English", fallbacks: [] },
+        { code: "de", displayName: "German", fallbacks: ["en"] },
+      ],
+    });
+    const storageId = await t.run((ctx) =>
+      ctx.storage.store(new Blob(["%PDF-1.7"], { type: "application/pdf" })),
+    );
+    const { assetId } = await owner.mutation(api.assets.create, {
+      environmentId,
+      storageId,
+      fileName: "terms.pdf",
+    });
+    const limitedTo = (locale: string) =>
+      addRoleMember(t, owner, projectId, `only-${locale}`, {
+        permissions: ["content:read", "content:update", "content:publish"],
+        contentRules: [{ actions: ["update", "publish", "unpublish"], locales: [locale] }],
+      });
+    const english = await limitedTo("en");
+    const german = await limitedTo("de");
+    // The entry is English only; its variant has German content.
+    const entryId = await offer("spring");
+    const create = (client: SessionClient) =>
+      client.mutation(api.variants.create, {
+        entryId,
+        segmentIds: [segments.vip],
+        locale: "de",
+        data: {
+          headline: "Nur für dich",
+          story: { type: "doc", content: [{ type: "assetEmbed", attrs: { assetId } }] },
+        },
+      });
+    expect(await errorCode(create(english))).toBe("FORBIDDEN");
+    const variantId = await create(german);
+
+    const publish = (client: SessionClient) => client.mutation(api.variants.publish, { variantId });
+    const unpublish = (client: SessionClient) =>
+      client.mutation(api.variants.unpublish, { variantId });
+    const retarget = (client: SessionClient) =>
+      client.mutation(api.variants.configure, { variantId, segmentIds: [segments.students] });
+    const remove = (client: SessionClient) => client.mutation(api.variants.remove, { variantId });
+    const replaceable = (client: SessionClient) => client.query(api.assets.canReplace, { assetId });
+
+    expect(await errorCode(publish(english))).toBe("FORBIDDEN");
+    await publish(german);
+    expect(await replaceable(english)).toBe(false);
+    expect(await replaceable(german)).toBe(true);
+    for (const change of [unpublish, retarget, remove]) {
+      expect(await errorCode(change(english))).toBe("FORBIDDEN");
+    }
+    await retarget(german);
+    await unpublish(german);
+    await publish(german);
+    await remove(german);
+    const left = await owner.query(api.variants.list, { entryId, locale: "de" });
+    expect(left.variants).toEqual([]);
+  });
+
+  it("are judged on the entry's shared values where it lacks their locale", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, segments, offer } = await setup(t);
+    await owner.mutation(api.environments.updateLocales, {
+      environmentId,
+      defaultLocale: "en",
+      locales: [
+        { code: "en", displayName: "English", fallbacks: [] },
+        { code: "de", displayName: "German", fallbacks: ["en"] },
+      ],
+    });
+    const spring = await addRoleMember(t, owner, projectId, "spring", {
+      permissions: ["content:read", "content:update", "content:publish"],
+      contentRules: [
+        {
+          actions: ["update", "publish"],
+          modelIds: [offerModel.id],
+          where: [{ fieldId: "fld_slug", op: "eq", value: "spring" }],
+        },
+      ],
+    });
+    const german = async (slug: string) =>
+      await owner.mutation(api.variants.create, {
+        entryId: await offer(slug),
+        segmentIds: [segments.vip],
+        locale: "de",
+        data: { headline: "Nur für dich" },
+      });
+    const publish = async (slug: string) =>
+      await spring.mutation(api.variants.publish, { variantId: await german(slug) });
+    expect(await publish("spring")).toEqual({ revision: 1 });
+    expect(await errorCode(publish("summer"))).toBe("FORBIDDEN");
+  });
+
+  it("are published in the workflow step of their own locales", async () => {
+    const t = newBackend();
+    const { owner, environmentId, segments, offer } = await setup(t);
+    await owner.mutation(api.environments.updateLocales, {
+      environmentId,
+      defaultLocale: "en",
+      locales: [
+        { code: "en", displayName: "English", fallbacks: [] },
+        { code: "de", displayName: "German", fallbacks: ["en"] },
+      ],
+    });
+    const entryId = await offer("spring");
+    const variantIn = (locale: string, segmentId: Id<"segments">) =>
+      owner.mutation(api.variants.create, {
+        entryId,
+        segmentIds: [segmentId],
+        locale,
+        data: { headline: "For you" },
+      });
+    const english = await variantIn("en", segments.students);
+    const german = await variantIn("de", segments.vip);
+    const step = { color: "#64748b", editable: true, roleKeys: [], tokenIds: [] };
+    await owner.mutation(api.workflows.create, {
+      environmentId,
+      name: "German review",
+      modelIds: [offerModel.id],
+      overrideRoleKeys: [],
+      perLocale: true,
+      locales: ["de"],
+      steps: [
+        { ...step, id: newId("wfs"), apiId: "DRAFT", name: "Draft", publishStages: [] },
+        {
+          ...step,
+          id: newId("wfs"),
+          apiId: "APPROVED",
+          name: "Approved",
+          publishStages: ["PUBLISHED"],
+        },
+      ],
+    });
+    expect(await errorCode(owner.mutation(api.variants.publish, { variantId: german }))).toBe(
+      "WORKFLOW_REQUIRED",
+    );
+    await owner.mutation(api.variants.publish, { variantId: english });
   });
 
   it("go with the entry and with the model's variants", async () => {
@@ -538,6 +849,146 @@ describe("variants outside the entry editor", () => {
     ]);
   });
 
+  it("use the files their rich text embeds, in each stage they're in", async () => {
+    vi.useFakeTimers();
+    const t = newBackend();
+    const { owner, projectId, environmentId, segments, offer, variant } = await setup(t);
+    await changeSchema(owner, environmentId, [
+      {
+        op: "addField",
+        modelId: offerModel.id,
+        field: field({
+          id: "fld_story",
+          apiId: "story",
+          type: "richText",
+          variant: true,
+          config: { allowAssetEmbeds: true },
+        }),
+      },
+    ]);
+    const contributor = await addMember(t, projectId, "contributor", "contributor");
+    const storageId = await t.run((ctx) =>
+      ctx.storage.store(new Blob(["%PDF-1.7"], { type: "application/pdf" })),
+    );
+    const { assetId } = await owner.mutation(api.assets.create, {
+      environmentId,
+      storageId,
+      fileName: "terms.pdf",
+    });
+    const replaceable = () => contributor.query(api.assets.canReplace, { assetId });
+    const usedIn = async (of: Id<"assets">) =>
+      (await owner.query(api.assetUsages.usage, { assetId: of })).entries.map((use) => [
+        use.entryId,
+        use.stages.sort(),
+      ]);
+
+    const entryId = await offer("spring");
+    const variantId = await variant(entryId, [segments.vip], {
+      story: { type: "doc", content: [{ type: "assetEmbed", attrs: { assetId } }] },
+    });
+    expect(await usedIn(assetId)).toEqual([[entryId, ["DRAFT"]]]);
+    expect(await replaceable()).toBe(true);
+
+    await owner.mutation(api.variants.publish, { variantId });
+    // The entry's own saves leave its variants' uses alone.
+    await owner.mutation(api.entries.update, {
+      entryId,
+      locale: "en",
+      data: { body: "Last chance" },
+    });
+    await owner.mutation(api.entries.publish, { entryId });
+    expect(await usedIn(assetId)).toEqual([[entryId, ["DRAFT", "PUBLISHED"]]]);
+    expect(await replaceable()).toBe(false);
+
+    // Rows from before they were tracked come back with the backfill.
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("assetUsages").collect()) await ctx.db.delete(row._id);
+    });
+    expect(await replaceable()).toBe(true);
+    await t.mutation(internal.assetUsages.backfill, {});
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await replaceable()).toBe(false);
+
+    // A clone's variant embeds the clone's own file.
+    const { environmentId: staging } = await owner.mutation(api.environments.clone, {
+      sourceEnvironmentId: environmentId,
+      apiId: "staging",
+      displayName: "Staging",
+      includeContent: true,
+      includeVersions: false,
+      includeFreezes: false,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const copy = await t.run(async (ctx) =>
+      (await ctx.db.query("assets").collect()).find((asset) => asset.environmentId === staging),
+    );
+    if (!copy) throw new Error("the clone has the file");
+    expect((await usedIn(copy._id)).map(([, stages]) => stages)).toEqual([["DRAFT", "PUBLISHED"]]);
+    expect(await usedIn(assetId)).toHaveLength(1);
+
+    // A variant shows only while its entry does.
+    await owner.mutation(api.entries.unpublish, { entryId });
+    expect(await usedIn(assetId)).toEqual([[entryId, ["DRAFT"]]]);
+    expect(await replaceable()).toBe(true);
+    await owner.mutation(api.entries.publish, { entryId });
+    expect(await replaceable()).toBe(false);
+
+    await owner.mutation(api.variants.unpublish, { variantId });
+    expect(await usedIn(assetId)).toEqual([[entryId, ["DRAFT"]]]);
+    expect(await replaceable()).toBe(true);
+    await owner.mutation(api.variants.remove, { variantId });
+    expect(await usedIn(assetId)).toEqual([]);
+  });
+
+  it("are exported only where the exporter's role can read them", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await seeded(t);
+    const variantsFor = async (role: Omit<FunctionArgs<typeof api.roles.create>, "projectId">) => {
+      const roleId = await owner.mutation(api.roles.create, { projectId, ...role });
+      const { token } = await owner.mutation(api.apiTokens.create, {
+        environmentId,
+        name: role.name,
+        permissions: role.permissions,
+        stages: ["DRAFT", "PUBLISHED"],
+        roleId,
+      });
+      const response = await t.fetch("/management/v1/export/entries?limit=50", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const { entries } = await response.json();
+      expect(entries).toHaveLength(1);
+      return entries[0].variants;
+    };
+    const permissions = ["content:read"];
+    const vip = { "*": { discount: 30 }, en: { headline: "VIP sale" } };
+    // The students' variant shows a discount of 50, which the rule doesn't cover.
+    expect(
+      await variantsFor({
+        name: "No half price",
+        permissions,
+        contentRules: [
+          {
+            actions: ["read"],
+            modelIds: [offerModel.id],
+            where: [{ fieldId: "fld_discount", op: "not", value: 50 }],
+          },
+        ],
+      }),
+    ).toEqual([
+      { id: expect.any(String), segments: ["vip"], documents: { DRAFT: vip, PUBLISHED: vip } },
+    ]);
+    expect(
+      await variantsFor({
+        name: "No discounts",
+        permissions,
+        fieldAccess: [{ modelId: offerModel.id, fieldId: "fld_discount", access: "hidden" }],
+      }),
+    ).toMatchObject([
+      { segments: ["vip"], documents: { DRAFT: { "*": {}, en: { headline: "VIP sale" } } } },
+      { segments: ["students"], documents: { DRAFT: { "*": {}, en: {} } } },
+    ]);
+  });
+
   it("travel in export bundles and are recreated on import, published where they were", async () => {
     const t = newBackend();
     const { owner, environmentId } = await seeded(t);
@@ -634,24 +1085,28 @@ describe("variants outside the entry editor", () => {
     vi.useFakeTimers();
     const t = newBackend();
     const { owner, environmentId, segments, offer, variant } = await setup(t);
-    const received: string[] = [];
+    const received: { url: string; body: string }[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
-        received.push(String(init.body));
+      vi.fn(async (url: string, init: RequestInit) => {
+        received.push({ url: String(url), body: String(init.body) });
         return new Response("ok", { status: 200 });
       }),
     );
-    await owner.mutation(api.webhooks.create, {
-      environmentId,
-      name: "Personalization",
-      url: "https://hooks.example.com/variants",
-      enabled: true,
-      events: ["variant.publish", "variant.unpublish", "variant.delete"],
-      modelIds: [],
-      stages: [],
-      includePayload: false,
-    });
+    const plainUrl = "https://hooks.example.com/variants";
+    const fullUrl = "https://hooks.example.com/variants-with-data";
+    for (const url of [plainUrl, fullUrl]) {
+      await owner.mutation(api.webhooks.create, {
+        environmentId,
+        name: "Personalization",
+        url,
+        enabled: true,
+        events: ["variant.publish", "variant.unpublish", "variant.delete"],
+        modelIds: [],
+        stages: [],
+        includePayload: url === fullUrl,
+      });
+    }
     const entryId = await offer("spring");
     const variantId = await variant(entryId, [segments.vip, segments.students], {
       headline: "Members' sale",
@@ -661,18 +1116,32 @@ describe("variants outside the entry editor", () => {
     await owner.mutation(api.variants.remove, { variantId });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
-    const events = received.map((body) => JSON.parse(body));
+    expect(received).toHaveLength(6);
+    // Deliveries go out side by side, so they arrive in any order.
+    const byType = (url: string) =>
+      Object.fromEntries(
+        received
+          .filter((request) => request.url === url)
+          .map((request) => JSON.parse(request.body))
+          .map((event) => [event.type, event]),
+      );
     const entry = { id: entryId, model: "Offer" };
-    const target = { id: variantId, name: null, segments: ["vip", "students"] };
-    expect(events).toMatchObject([
-      {
-        type: "variant.publish",
-        entry: { ...entry, stage: "PUBLISHED", locales: ["en"] },
-        variant: target,
-      },
-      { type: "variant.unpublish", entry: { ...entry, stage: "PUBLISHED" }, variant: target },
-      { type: "variant.delete", entry: { ...entry, stage: null }, variant: target },
-    ]);
+    const target = { id: variantId, segments: ["vip", "students"] };
+    // The variant's name is text people write: only webhooks with entry data get it.
+    for (const [url, variant] of [
+      [plainUrl, target],
+      [fullUrl, { ...target, name: null }],
+    ] as const) {
+      const events = byType(url);
+      expect(events).toMatchObject({
+        "variant.publish": { entry: { ...entry, stage: "PUBLISHED", locales: ["en"] } },
+        "variant.unpublish": { entry: { ...entry, stage: "PUBLISHED" } },
+        "variant.delete": { entry: { ...entry, stage: null } },
+      });
+      for (const type of ["variant.publish", "variant.unpublish", "variant.delete"]) {
+        expect(events[type].variant).toEqual(variant);
+      }
+    }
 
     const feed = await owner.query(api.activity.list, {
       environmentId,

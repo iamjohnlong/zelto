@@ -9,19 +9,28 @@ import { emailBrand, emailSettings, sendEmail, studioUrl } from "./lib/email";
 import { renderInvitation } from "./lib/emailTemplates";
 import { fail } from "./lib/errors";
 import { mutation, query, unguardedMutation, unguardedQuery } from "./lib/functions";
-import { grantableRole } from "./lib/roles";
+import { grantableRole, invitationStands } from "./lib/roles";
 import { invitationBySecret as bySecret, INVITE_PREFIX } from "./lib/signups";
 
 /**
  * Invitations are single-use links: whoever opens one while signed in (or after creating an
  * account) joins the project with its role. A link also lets one new account be created when
- * sign-ups are invite-only (lib/signups.ts). With an email address and email set up
+ * sign-ups are invite-only (lib/signups.ts). A link works only while the person who sent it may
+ * still invite people with its role. With an email address and email set up
  * (lib/email.ts), the link is emailed (`sendEmail`); otherwise the inviter shares it however
  * they like. The secret is shown once and stored hashed.
  */
 
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** The invitation behind a link, with its project; null when unknown or its sender couldn't send it now. */
+async function openInvitation(ctx: QueryCtx, secret: string) {
+  const invitation = await bySecret(ctx, secret);
+  const project = invitation ? await ctx.db.get(invitation.projectId) : null;
+  if (!invitation || !project || !(await invitationStands(ctx, invitation))) return null;
+  return { invitation, project };
+}
 
 const username = (ctx: QueryCtx, userId: string) =>
   ctx.runQuery(components.authUsername.public.getUsername, { userId });
@@ -160,9 +169,9 @@ export const preview = unguardedQuery({
   ),
   handler: async (ctx, { secret }) => {
     const userId = await requireUserId(ctx);
-    const invitation = await bySecret(ctx, secret);
-    const project = invitation ? await ctx.db.get(invitation.projectId) : null;
-    if (!invitation || !project) return null;
+    const open = await openInvitation(ctx, secret);
+    if (!open) return null;
+    const { invitation, project } = open;
     const member = await ctx.db
       .query("projectMembers")
       .withIndex("by_project_user", (q) => q.eq("projectId", project._id).eq("userId", userId))
@@ -187,9 +196,9 @@ export const accept = unguardedMutation({
   returns: v.string(),
   handler: async (ctx, { secret }) => {
     const userId = await requireUserId(ctx);
-    const invitation = await bySecret(ctx, secret);
-    const project = invitation ? await ctx.db.get(invitation.projectId) : null;
-    if (!invitation || !project) fail("NOT_FOUND", "This invitation doesn't exist or was used");
+    const open = await openInvitation(ctx, secret);
+    if (!open) fail("NOT_FOUND", "This invitation doesn't exist or was used");
+    const { invitation, project } = open;
     if (invitation.expiresAt <= Date.now()) {
       fail("CONFLICT", "This invitation has expired: ask for a new one");
     }

@@ -1,7 +1,8 @@
 /**
  * The script-tag build: `window.ZeltoVisualEditing` holds the package's API, and the overlay
  * starts once the page has loaded unless the tag says `data-manual`. `data-studio-origin` lists
- * the Studio origins (comma-separated) allowed to drive it.
+ * the Studio origins (comma-separated) allowed to drive it and to be linked to; without it the
+ * overlay works in the Studio's preview frame only, and shows no edit links.
  *
  *   <script src="zelto-visual-editing.js" data-studio-origin="https://studio.example.com"></script>
  */

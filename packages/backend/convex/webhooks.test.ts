@@ -12,6 +12,7 @@ import { api } from "./_generated/api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -46,6 +47,7 @@ async function setup() {
       modelIds: string[];
       stages: string[];
       url: string;
+      headers: { name: string; value: string }[];
     }> = {},
   ) =>
     owner.mutation(api.webhooks.create, {
@@ -105,6 +107,58 @@ describe("webhooks", () => {
     expect(page.page).toMatchObject([
       { event: "entry.publish", status: "succeeded", attempts: 1, responseStatus: 200 },
     ]);
+  });
+
+  it("keep their header values on the same origin, and ask for them again on another", async () => {
+    vi.stubEnv("ZELTO_ENCRYPTION_KEY", "test-encryption-key-0123456789abcdef");
+    const { owner, addWebhook, run } = await setup();
+    const received = receiver(() => 200);
+    const settings = {
+      name: "Build",
+      enabled: true,
+      events: ["entry.publish"],
+      modelIds: [],
+      stages: [],
+      includePayload: false,
+    };
+    const webhookId = await addWebhook({
+      url: "https://receiver.example.com/a",
+      headers: [{ name: "Authorization", value: "Bearer one" }],
+    });
+    const update = (url: string, headers?: { name: string; value?: string }[]) =>
+      owner.mutation(api.webhooks.update, {
+        webhookId,
+        ...settings,
+        url,
+        ...(headers ? { headers } : {}),
+      });
+    const sent = async () => {
+      await owner.mutation(api.webhooks.sendTest, { webhookId });
+      await run();
+      return received.at(-1)?.headers.get("Authorization");
+    };
+
+    await update("https://receiver.example.com/b", [{ name: "Authorization" }]);
+    expect(await sent()).toBe("Bearer one");
+
+    for (const url of [
+      "https://other.example.com/b",
+      "http://receiver.example.com/b",
+      "https://receiver.example.com:8443/b",
+    ]) {
+      await expect(update(url, [{ name: "Authorization" }])).rejects.toMatchObject({
+        data: { code: "VALIDATION_FAILED", details: { field: "headers" } },
+      });
+      // Leaving the headers out keeps them too.
+      expect(await errorCode(update(url))).toBe("VALIDATION_FAILED");
+    }
+    expect(await sent()).toBe("Bearer one");
+
+    await update("https://other.example.com/b", [{ name: "Authorization", value: "Bearer two" }]);
+    expect(await sent()).toBe("Bearer two");
+    // Without the header there's nothing to give again.
+    await update("https://third.example.com/b", []);
+    expect(await sent()).toBeNull();
   });
 
   it("skip stages they don't watch, and refuse unknown models and stages", async () => {

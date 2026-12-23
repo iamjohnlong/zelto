@@ -15,7 +15,7 @@ import { t } from "~/i18n";
 import { api, type Id } from "~/lib/convex";
 import { toAppError } from "~/lib/errors";
 import { useWorkspace } from "~/lib/workspace";
-import { EDITABLE_RELEASE, type ReleaseSummary } from "./shared";
+import { EDITABLE_RELEASE, type ReleaseSummary, toastUnscheduled } from "./shared";
 
 const NEW_RELEASE = "__new";
 /** The backend takes this many entries per call. */
@@ -91,14 +91,16 @@ function AddFormBody(
         releaseId() === NEW_RELEASE
           ? await create({ environmentId: workspace().environment._id, name: name() })
           : (releaseId() as Id<"releases">);
+      let unscheduled = false;
       for (let start = 0; start < props.entryIds.length; start += CHUNK) {
-        await addItems({
+        const result = await addItems({
           releaseId: target,
           entryIds: props.entryIds.slice(start, start + CHUNK),
           action: action(),
           stage: stage(),
           ...(locales().length > 0 ? { locales: locales() } : {}),
         });
+        unscheduled ||= result.unscheduled;
       }
       const releaseName =
         releaseId() === NEW_RELEASE
@@ -108,6 +110,7 @@ function AddFormBody(
       toast(t("addToReleaseDialog.addedTo", { releaseName }), {
         description: t("addToReleaseDialog.to", { count: props.entryIds.length, action: action() }),
       });
+      if (unscheduled) toastUnscheduled(releaseName);
       props.onAdded?.();
       props.onOpenChange(false);
     } catch (caught) {

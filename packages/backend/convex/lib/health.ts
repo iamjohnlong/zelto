@@ -23,6 +23,7 @@ export interface HealthCheck {
     | "schedules"
     | "agents"
     | "exports"
+    | "privateFiles"
     | "telemetry";
   label: string;
   status: HealthStatus;
@@ -88,6 +89,20 @@ export interface HealthFacts {
     lastSuccessAt?: number | undefined;
     lastError?: { at: number; message: string } | undefined;
   }[];
+  privateFiles: {
+    /** Whether `R2_PRIVATE_BUCKET` names a bucket for files that aren't public. */
+    hasPrivateBucket: boolean;
+    environments: {
+      environment: string;
+      /** Assets that aren't public with a file in the bucket that has a public address. */
+      inPublicBucket: number;
+      /** Assets that aren't public whose files may be where they were while the asset was. */
+      notMoved: number;
+      /** Assets that stopped being public STUCK_MS ago with a file still at its old address. */
+      atOldAddress: number;
+      lastError?: { at: number; message: string } | undefined;
+    }[];
+  };
   telemetry: {
     configured: boolean;
     lastExportAt?: number | undefined;
@@ -336,6 +351,39 @@ export function healthChecks(facts: HealthFacts): HealthCheck[] {
           : "No successful run in 3 intervals",
       ...(row.lastError ? { at: row.lastError.at } : {}),
     })),
+  });
+
+  const { hasPrivateBucket, environments } = facts.privateFiles;
+  const exposed = environments.filter((row) => row.inPublicBucket > 0);
+  const notMoved = environments.filter((row) => row.notMoved > 0);
+  const waiting = environments.filter((row) => row.atOldAddress > 0);
+  checks.push({
+    id: "privateFiles",
+    label: "Private files",
+    status: exposed.length > 0 || notMoved.length > 0 || waiting.length > 0 ? "error" : "ok",
+    summary:
+      exposed.length > 0
+        ? `Files that aren't public are in a bucket with a public address: ${hasPrivateBucket ? "" : "set R2_PRIVATE_BUCKET, then "}run assetMigration:start '{"to":"r2"}'`
+        : notMoved.length > 0
+          ? "Files that aren't public may have an address from when they were: run maintenance:upgrade"
+          : waiting.length > 0
+            ? "Files of assets that aren't public anymore still answer at their old address"
+            : "Kept away from public addresses",
+    issues: [
+      ...exposed.map((row) => ({
+        environment: row.environment,
+        message: `${plural(row.inPublicBucket, "asset")} in the public bucket`,
+      })),
+      ...notMoved.map((row) => ({
+        environment: row.environment,
+        message: `${plural(row.notMoved, "asset")} not moved to a new address yet`,
+      })),
+      ...waiting.map((row) => ({
+        environment: row.environment,
+        message: `${plural(row.atOldAddress, "asset")} at an old address${row.lastError ? ` (last: ${row.lastError.message})` : ""}`,
+        ...(row.lastError ? { at: row.lastError.at } : {}),
+      })),
+    ],
   });
 
   const telemetry = facts.telemetry;

@@ -8,6 +8,10 @@ export interface ApiToken {
   prefix: string;
   permissions: string[];
   stages: string[];
+  /** The stages it may publish to now; empty when it can't publish. */
+  publishStages: string[];
+  /** The member, or the token, it was made by; `name` is null once they're gone. */
+  createdBy: { kind: "user" | "token"; id: string; name: string | null };
   /** The custom role whose content rules and field access the token follows. */
   role: string | null;
   /** The environment alias the token follows. */
@@ -48,7 +52,8 @@ export const listTokens = async (remote: Remote) =>
 /**
  * Creates a token on the caller's environment and returns its secret (shown only here). Needs
  * settings:write; the new token can't have a permission, stage or IP address the caller lacks,
- * and expires no later than it.
+ * and expires no later than it. One with content:publish reads DRAFT and can publish to at least
+ * one of its stages.
  */
 export const createToken = (remote: Remote, token: NewToken) =>
   post<{ token: string; apiToken: ApiToken }>(remote, "tokens", token);

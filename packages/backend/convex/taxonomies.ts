@@ -22,6 +22,7 @@ import { requirePermission } from "./lib/access";
 import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { audit } from "./lib/audit";
 import { brandInstructionsFor } from "./lib/brandKit";
+import { actorGuard } from "./lib/contentRules";
 import { NEUTRAL_LOCALE } from "./lib/entryStore";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
@@ -327,11 +328,14 @@ export const moveTerm = mutation({
   },
 });
 
-/** How much uses a term or a term below it: tagged entries (up to 100) and subtree fields. */
+/**
+ * How much uses a term or a term below it: tagged entries (up to 100; null for a caller whose
+ * role can't read all of them) and subtree fields.
+ */
 export const usage = query({
   args: { environmentId: v.id("environments"), termId: v.string() },
   returns: v.object({
-    entries: v.number(),
+    entries: v.union(v.number(), v.null()),
     /** Fields limited to a subtree rooted at this term or below it, as `Model.field`. */
     fields: v.array(v.string()),
     /** The term and its descendants. */
@@ -339,12 +343,18 @@ export const usage = query({
   }),
   handler: async (ctx, args) => {
     const environment = await loadEnvironment(ctx, args.environmentId);
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
     const term = await loadTerm(ctx, environment._id, args.termId);
     const snapshot = await loadSnapshot(ctx, environment._id);
     const subtree = await subtreeTerms(ctx, term);
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const readsAll =
+      !guard.limitsRead &&
+      fieldsUsing(snapshot, term.taxonomyId).every(
+        ({ model, field }) => guard.fields(model.id)[field.apiId] !== "hidden",
+      );
     return {
-      entries: (await taggedEntries(ctx, environment, snapshot, term, 100)).size,
+      entries: readsAll ? (await taggedEntries(ctx, environment, snapshot, term, 100)).size : null,
       fields: subtreeFields(snapshot, subtree),
       terms: subtree.length,
     };

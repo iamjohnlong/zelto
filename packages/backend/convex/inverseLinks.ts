@@ -62,11 +62,10 @@ export const list = query({
       const chain = localeChain(environment, environment.defaultLocale);
       const views = await Promise.all(
         ids.map(async (id) => {
-          const owner = await ctx.db.get(id);
-          const view = owner
-            ? await describeEntry(ctx, { entry: owner, snapshot, stage: args.stage, chain })
+          const entry = await ctx.db.get(id);
+          return entry
+            ? await describeEntry(ctx, { entry, snapshot, stage: args.stage, chain, guard })
             : null;
-          return view && guard.view(view);
         }),
       );
       ids = ids.filter((_, index) => views[index] !== null);

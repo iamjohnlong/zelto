@@ -33,9 +33,9 @@ A run is one agent working through a set of entries:
 
 - one entry, a selection, all entries of a model, or the entries of a saved view;
 - **at most 500 entries per run**; larger sets are refused, so pick a view or a selection;
-- only entries the person who starts it may read (content rules apply).
+- only what the person who starts it may read: entries and locales their [content rules](./PERMISSIONS.md#content-rules) leave out are skipped, and the agent doesn't see fields hidden from them. Their access is checked again before each batch, and the run stops when they can't change drafts any more.
 
-Runs work in batches of scheduled actions (4–20 entries each, depending on the agent) and report their status, progress, cost and errors per entry. Starting, cancelling and deleting runs needs `content:update`. **Suggestions** in the Tools section of the sidebar lists the recent runs; open one to see its progress, cost and errors and to review it.
+Runs work in batches of scheduled actions (4–20 entries each, depending on the agent) and report their status, progress, cost and errors per entry (for entries your role can't read, only how many errors there were). Starting, cancelling and deleting runs needs `content:update`. **Suggestions** in the Tools section of the sidebar lists the recent runs; open one to see its progress, cost and errors and to review it.
 
 A run stops when the project's AI budget is used up, the provider refuses, or AI isn't set up (`ANTHROPIC_API_KEY`); suggestions made until then stay. When the person's AI rate limit is hit, the run waits and picks up where it was.
 
@@ -48,7 +48,7 @@ Each suggestion is one field of one entry in one locale, or one value inside a b
 - The entry editor's sidebar shows a **Suggestions** card when an entry has suggestions waiting, with the review in a dialog.
 - A newer run's suggestion for the same field replaces an older one that's still waiting.
 
-Approving goes through the same write path as editing: the draft is validated, and content rules, content freezes and workflow locks apply. If a value can't be saved, it stays pending and shows why. Approving is recorded in the audit log as `agent.approve` by the person who approved it, with the agent, the run and the field in its details. Rejecting is recorded as `agent.reject`.
+Approving goes through the same write path as editing: the draft is validated, and content rules, content freezes and workflow locks apply. If a value can't be saved, it stays pending and shows why; when it's your role that may not change it, only you are told, and it keeps waiting for someone who may. A member sees, counts and decides only the suggestions on entries and fields their role can read, and **Approve all valid** takes the ones they may also change. Approving is recorded in the audit log as `agent.approve` by the person who approved it, with the agent, the run and the field in its details. Rejecting is recorded as `agent.reject`.
 
 ## Guardrails (AI-05)
 

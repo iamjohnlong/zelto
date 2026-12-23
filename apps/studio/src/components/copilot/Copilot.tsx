@@ -552,6 +552,9 @@ function Conversation(props: { session: Session; latest?: boolean }) {
             </Match>
           </Switch>
           <Show when={current().error}>{(error) => <CopilotAlert>{error()}</CopilotAlert>}</Show>
+          <Show when={!current().modelAllowed && props.session.store.model() === null}>
+            <ModelNotice model={current().model} />
+          </Show>
         </>
       )}
     </Show>
@@ -637,6 +640,34 @@ function SessionComposer(props: {
 const providerOf = (ref: string) =>
   ref.includes(":") ? ref.slice(0, ref.indexOf(":")) : "anthropic";
 
+const labelOfModel = (model: { family: string; version: string }) =>
+  model.version ? `${model.family} ${model.version}` : model.family;
+
+/** The project stopped allowing the conversation's `model`: what the next message does instead. */
+function ModelNotice(props: { model: string | null }) {
+  const workspace = useWorkspace();
+  const options = useQuery(() =>
+    convexQuery(api.aiModels.options, { projectId: workspace().project._id }),
+  );
+  /** The project's default, when it can carry the conversation on: one of the same provider. */
+  const next = () => {
+    if (!options.isSuccess) return null;
+    const ref = options.data.defaults.copilot;
+    if (providerOf(ref) !== providerOf(props.model ?? "")) return null;
+    const model = options.data.models.find((candidate) => candidate.ref === ref);
+    return model ? labelOfModel(model) : ref;
+  };
+  return (
+    <Show when={options.isSuccess}>
+      <CopilotAlert>
+        <Show when={next()} fallback={t("copilotModels.notAllowedPickAnother")}>
+          {(model) => t("copilotModels.notAllowedNextUses", { model: model() })}
+        </Show>
+      </CopilotAlert>
+    </Show>
+  );
+}
+
 /**
  * The conversation's model (convex/aiModels.ts): pick one before the first message. Once the
  * conversation has started, only models of its provider are offered; another provider needs a
@@ -650,7 +681,10 @@ function ModelMenu(props: { session: Session }) {
   const data = () => (options.isSuccess ? options.data : null);
   const conversation = () => props.session.state.data;
   const current = () =>
-    props.session.store.model() ?? conversation()?.model ?? data()?.defaults.copilot ?? null;
+    props.session.store.model() ??
+    (conversation()?.modelAllowed ? conversation()?.model : null) ??
+    data()?.defaults.copilot ??
+    null;
   const lockedTo = () => {
     const started = conversation();
     if (!started || started.messages.length === 0) return null;
@@ -663,12 +697,10 @@ function ModelMenu(props: { session: Session }) {
     return known.models.filter((model) => !known.pickable || known.pickable.includes(model.ref));
   };
   const providers = () => [...new Set(choices().map((model) => model.provider))];
-  const labelOf = (model: { family: string; version: string }) =>
-    model.version ? `${model.family} ${model.version}` : model.family;
   const shown = () => {
     const ref = current();
     const model = choices().find((choice) => choice.ref === ref);
-    return model ? labelOf(model) : ref ? ref.slice(ref.indexOf(":") + 1) : "";
+    return model ? labelOfModel(model) : ref ? ref.slice(ref.indexOf(":") + 1) : "";
   };
   return (
     <Show when={data() && choices().length > 0}>
@@ -713,7 +745,7 @@ function ModelMenu(props: { session: Session }) {
                       disabled={lockedTo() !== null && lockedTo() !== provider}
                     >
                       <MenuItemIndicator />
-                      {labelOf(model)}
+                      {labelOfModel(model)}
                     </MenuRadioItem>
                   )}
                 </For>
@@ -1126,7 +1158,7 @@ function WritingPreview(props: { model: string; entryId: string; locale: string 
       locale: props.locale,
     }),
   );
-  const token = createPreviewToken(() => workspace().environment._id);
+  const token = createPreviewToken();
   const model = () => workspace().snapshot.models.find((each) => each.apiId === props.model);
   const template = () => urls.data.find((url) => url.modelId === model()?.id)?.template;
   const src = (previewToken: string) => {

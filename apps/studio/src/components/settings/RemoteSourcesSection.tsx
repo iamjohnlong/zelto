@@ -244,7 +244,12 @@ export function RemoteSourcesSection() {
                                     </MenuItemIcon>
                                     {t("remoteSourcesSection.editSource")}
                                   </MenuItem>
-                                  <MenuItem onSelect={() => void onClearCache(source)}>
+                                  <MenuItem
+                                    data-agent-confirm={t(
+                                      "remoteSourcesSection.dropsEveryCachedAnswer",
+                                    )}
+                                    onSelect={() => void onClearCache(source)}
+                                  >
                                     <MenuItemIcon>
                                       <Icon name="history" class="size-4" />
                                     </MenuItemIcon>

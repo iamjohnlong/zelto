@@ -27,25 +27,27 @@ cp docker/env.example .env   # optional: setup.sh does it when .env is missing
 
 `setup.sh` is safe to run again (after an upgrade, for example). It:
 
-1. starts the backend and waits until it is healthy;
-2. generates an admin key with the backend's `generate_admin_key.sh` and stores it in `.env` as `CONVEX_SELF_HOSTED_ADMIN_KEY` (only when `.env` has none yet);
-3. runs the one-shot `deploy` service, which copies your deployment settings (see below) to the backend and pushes the functions and schema with `npx convex deploy`;
-4. builds the Studio image and starts the dashboard and the Studio.
+1. on the first run, makes up a setup code and stores it in `.env` as `ZELTO_SETUP_TOKEN` (only when `.env` has none yet);
+2. starts the backend and waits until it is healthy;
+3. generates an admin key with the backend's `generate_admin_key.sh` and stores it in `.env` as `CONVEX_SELF_HOSTED_ADMIN_KEY` (only when `.env` has none yet);
+4. runs the one-shot `deploy` service, which copies your deployment settings (see below) to the backend and pushes the functions and schema with `npx convex deploy`;
+5. builds the Studio image, starts the dashboard and the Studio, and prints their addresses and the setup code.
 
-Then open the Studio (http://localhost:3000 by default) and sign up. **The first account becomes the instance owner**; everyone after that joins as a member, and only owners and admins can create projects.
+Then open the Studio (http://localhost:3000 by default) and create an account with the setup code. **The first account becomes the instance owner**, and the [setup code](AUTH.md#setup-code) keeps anyone else who can reach the Studio from creating it before you; everyone after that joins as a member, and only owners and admins can create projects.
 
 The same steps by hand:
 
 ```sh
 docker compose up -d --wait backend
 # put the key in .env: CONVEX_SELF_HOSTED_ADMIN_KEY=…
+# and a setup code: ZELTO_SETUP_TOKEN=$(openssl rand -hex 16)
 docker compose exec backend ./generate_admin_key.sh
 # env vars + `npx convex deploy`
 docker compose run --rm --build deploy
 docker compose up -d --build --wait                   # dashboard + Studio
 ```
 
-Keep `.env` private: the admin key gives full access to the deployment. It is in `.gitignore`.
+Keep `.env` private: the admin key gives full access to the deployment. It is in `.gitignore`, and `setup.sh` makes it readable by its owner only (mode 600). When you write it by hand, run `chmod 600 .env`.
 
 ## Ports and URLs
 
@@ -74,18 +76,21 @@ Routes on the HTTP actions port (`CONVEX_SITE_ORIGIN`):
 
 Convex functions read their configuration from the deployment's environment variables, not from the containers. The `deploy` service copies the variables below from `.env` to the deployment **before** it pushes the code (empty ones are skipped), so after changing one run `docker compose run --rm deploy` again.
 
-| Variable                                                                               | Used for                                                                                             |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY`                                                                    | Model Copilot and AI Assist ([AI](AI.md)); without it the Studio says AI isn't set up                |
-| `ZELTO_AI_MODEL`, `ZELTO_AI_FAST_MODEL`                                                | Optional: the deployment's models when a project hasn't picked any (`provider:model`)                |
-| `OPENAI_API_KEY`                                                                       | Optional: OpenAI's models for AI features ([AI](AI.md)), and OpenAI embeddings                       |
-| `ZELTO_AI_COMPATIBLE_URL`, `ZELTO_AI_COMPATIBLE_KEY`, `ZELTO_AI_COMPATIBLE_NAME`       | Optional: an OpenAI-compatible server's models for AI features ([AI](AI.md))                         |
-| `IMGPROXY_URL`, `IMGPROXY_KEY`, `IMGPROXY_SALT`, `IMGPROXY_SOURCE_URL`                 | Image transforms ([Content API](CONTENT-API.md)); in compose the source URL is `http://backend:3210` |
-| `SITE_URL`                                                                             | The Studio's public URL: OAuth redirects, magic-link pages, passkeys                                 |
-| `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` (and the Google, Discord and Apple equivalents) | OAuth sign-in                                                                                        |
-| `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`                                                   | Magic-link email sign-in                                                                             |
-| `RESEND_API_KEY` or `EMAIL_WEBHOOK_URL` (+ `EMAIL_WEBHOOK_SECRET`), `EMAIL_FROM`       | Notification and invitation emails ([NOTIFICATIONS.md](NOTIFICATIONS.md)); off when unset            |
-| `ZELTO_ENCRYPTION_KEY`                                                                 | Seals secrets the Studio stores, like the SSO client secret ([SSO.md](SSO.md#secrets)); keep it      |
+| Variable                                                                                                                            | Used for                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`                                                                                                                 | Model Copilot and AI Assist ([AI](AI.md)); without it the Studio says AI isn't set up                                                                                                                 |
+| `ZELTO_AI_MODEL`, `ZELTO_AI_FAST_MODEL`                                                                                             | Optional: the deployment's models when a project hasn't picked any (`provider:model`)                                                                                                                 |
+| `OPENAI_API_KEY`                                                                                                                    | Optional: OpenAI's models for AI features ([AI](AI.md)), and OpenAI embeddings                                                                                                                        |
+| `ZELTO_AI_COMPATIBLE_URL`, `ZELTO_AI_COMPATIBLE_KEY`, `ZELTO_AI_COMPATIBLE_NAME`                                                    | Optional: an OpenAI-compatible server's models for AI features ([AI](AI.md))                                                                                                                          |
+| `IMGPROXY_URL`, `IMGPROXY_KEY`, `IMGPROXY_SALT`, `IMGPROXY_SOURCE_URL`                                                              | Image transforms ([Content API](CONTENT-API.md)); in compose the source URL is `http://backend:3210`                                                                                                  |
+| `IMGPROXY_INTERNAL_URL`, `IMGPROXY_SITE_SOURCE_URL`                                                                                 | Optional: where the deployment reaches imgproxy, and imgproxy the HTTP actions (`http://backend:3211` in compose), when their public URLs don't work from inside ([Assets](ASSETS.md#private-assets)) |
+| `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `ZELTO_ASSET_STORAGE`, `R2_PUBLIC_URL`, `R2_PRIVATE_BUCKET` | Asset files in a bucket ([below](#asset-storage-r2))                                                                                                                                                  |
+| `SITE_URL`                                                                                                                          | The Studio's public URL: OAuth redirects, magic-link pages, passkeys                                                                                                                                  |
+| `ZELTO_SETUP_TOKEN`                                                                                                                 | The code the first account needs, at least 16 characters ([AUTH.md](AUTH.md#setup-code)); no effect once an account exists                                                                            |
+| `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` (and the Google, Discord and Apple equivalents)                                              | OAuth sign-in                                                                                                                                                                                         |
+| `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`                                                                                                | Magic-link email sign-in                                                                                                                                                                              |
+| `RESEND_API_KEY` or `EMAIL_WEBHOOK_URL` (+ `EMAIL_WEBHOOK_SECRET`), `EMAIL_FROM`                                                    | Notification and invitation emails ([NOTIFICATIONS.md](NOTIFICATIONS.md)); off when unset                                                                                                             |
+| `ZELTO_ENCRYPTION_KEY`                                                                                                              | Seals secrets the Studio stores, like the SSO client secret ([SSO.md](SSO.md#secrets)); keep it                                                                                                       |
 
 To set anything else, or to look: `docker compose run --rm deploy env set NAME value`, `docker compose run --rm deploy env list` (any arguments after `deploy` go to the Convex CLI).
 
@@ -166,9 +171,19 @@ npx convex env set R2_SECRET_ACCESS_KEY …
 npx convex env set ZELTO_ASSET_STORAGE r2
 ```
 
-Optional: `R2_PUBLIC_URL` (a custom domain on the bucket, for cached public files), `ZELTO_ASSET_MAX_BYTES` (default 5 GB), `ZELTO_MULTIPART_THRESHOLD_BYTES` (default 64 MB), `ZELTO_MULTIPART_PART_BYTES` (default 16 MB, at least 5 MB), `R2_FORCE_PATH_STYLE=true` for stores that only take `endpoint/bucket/key` URLs (IP endpoints use it already).
+Optional: `R2_PUBLIC_URL` (a custom domain on the bucket, for cached public files; private assets then also need `R2_PRIVATE_BUCKET`, see below), `ZELTO_ASSET_MAX_BYTES` (default 5 GB), `ZELTO_MULTIPART_THRESHOLD_BYTES` (default 64 MB), `ZELTO_MULTIPART_PART_BYTES` (default 16 MB, at least 5 MB), `R2_FORCE_PATH_STYLE=true` for stores that only take `endpoint/bucket/key` URLs (IP endpoints use it already).
 
-The Studio uploads straight to the bucket, so the bucket needs a CORS rule for the Studio's origin:
+**Private assets with `R2_PUBLIC_URL`.** The custom domain serves everything in the bucket. Create a second bucket in the same account, without a custom domain or an `r2.dev` address, and give the same API token Object Read & Write on it too:
+
+```sh
+npx convex env set R2_PRIVATE_BUCKET zelto-assets-private
+# once, when there are private assets already
+npx convex run assetMigration:start '{"to":"r2"}'
+```
+
+Without it, Zelto refuses to make assets private, and Settings → Monitoring → Health shows an error when private files are still in the public bucket. Once files are in the private bucket, keep the variable set: they can't be read without it.
+
+The Studio uploads straight to the bucket, so the bucket (and the private one, for replacing private files) needs a CORS rule for the Studio's origin:
 
 ```json
 [
@@ -218,6 +233,22 @@ git pull
 ./docker/setup.sh
 ```
 
+If you run the [edge Worker](CACHING.md#the-edge-worker), redeploy it too: neither `git pull` nor `setup.sh` updates it. Run `npx wrangler deploy` in `packages/edge`, with your own `ORIGIN_URL` and KV id in `wrangler.jsonc`.
+
+**Data from before the upgrade** is brought in line with the new version by itself, within a day. To do it right away:
+
+```sh
+docker compose run --rm deploy run maintenance:upgrade
+```
+
+It starts these jobs in the background and prints their names. Each runs once per deployment, except the last, so running it again is safe:
+
+- API tokens get the publish limit of whoever made them ([PUBLISHING.md](./PUBLISHING.md#stage-permissions)), and only the permissions their role still has;
+- files count as used where content written before usage was tracked shows them ([ASSETS.md](./ASSETS.md#where-an-asset-is-used));
+- people whose domain requires SSO are signed out of sessions they started another way, and account links to an identity provider you replaced are deleted ([SSO.md](./SSO.md));
+- files in an R2 bucket that must arrive as a download, such as HTML and SVG, are stored with a header that says so ([ASSETS.md](./ASSETS.md#public-assets-the-default)); files over 5 GB are left as they are and logged;
+- files of assets that aren't public get an address that was never public ([ASSETS.md](./ASSETS.md#private-assets)). With `R2_PUBLIC_URL`, set [`R2_PRIVATE_BUCKET`](#asset-storage-r2) first.
+
 The backend and dashboard images are pinned to a tested Convex release in `compose.yaml`; set `CONVEX_VERSION` in `.env` to another commit tag of `ghcr.io/convex/convex-backend` to move on. Read Convex's [upgrade notes](https://github.com/get-convex/convex-backend/blob/main/self-hosted/advanced/upgrading.md) before changing it; they recommend an export and import across some versions.
 
 ## How the Studio is served
@@ -237,7 +268,7 @@ PORT=3000 pnpm --filter @zelto/studio start
 
 ## The example site
 
-The `starter` profile builds [examples/starter](../examples/starter) the same way. Create an API token that reads published content in the Studio (Settings → API tokens), set `STARTER_TOKEN` in `.env`, then `docker compose --profile starter up -d --build starter` (port `STARTER_PORT`, 3001). The starter renders pages on its server too, so `CONVEX_CLOUD_ORIGIN` must be reachable from inside its container: a real hostname works, `127.0.0.1` doesn't.
+The `starter` profile builds [examples/starter](../examples/starter) the same way. Create an API token that reads published content in the Studio (Settings → API tokens), set `STARTER_TOKEN` in `.env`, then `docker compose --profile starter up -d --build starter` (port `STARTER_PORT`, 3001). Its preview mode links to the Studio at `SITE_URL`. The starter renders pages on its server too, so `CONVEX_CLOUD_ORIGIN` must be reachable from inside its container: a real hostname works, `127.0.0.1` doesn't.
 
 ## Troubleshooting
 

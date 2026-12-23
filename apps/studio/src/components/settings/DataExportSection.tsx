@@ -3,6 +3,7 @@ import { createConfirm } from "@ui-sdk/solid/alert-dialog";
 import { MenuItem, MenuItemIcon } from "@ui-sdk/solid/menu";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexAction, useConvexMutation } from "@zelto/convex-solid";
+import { movesOrigin } from "@zelto/core";
 import {
   Badge,
   Button,
@@ -187,12 +188,18 @@ export function DataExportSection() {
       actions={
         <Show when={canWrite()} fallback={<ViewOnlyBadge permission="settings:write" />}>
           <Show when={status.data?.settings}>
-            <Button onClick={() => void start("incremental")}>
+            <Button
+              data-agent-confirm={t("dataExportSection.sendsContentToTheStorage")}
+              onClick={() => void start("incremental")}
+            >
               <Icon name="upload" class="size-4" />
               {t("dataExportSection.exportChangesNow")}
             </Button>
             <RowMenu label={t("dataExportSection.moreExportActions")}>
-              <MenuItem onSelect={() => void start("snapshot")}>
+              <MenuItem
+                data-agent-confirm={t("dataExportSection.sendsContentToTheStorage")}
+                onSelect={() => void start("snapshot")}
+              >
                 <MenuItemIcon>
                   <Icon name="database" class="size-4" />
                 </MenuItemIcon>
@@ -261,6 +268,9 @@ function ExportForm(props: {
   const [fieldErrors, setFieldErrors] = createSignal<FormErrors>({});
   const patch = (next: Partial<Draft>) => setDraft({ ...draft(), ...next });
   const dirty = () => JSON.stringify(draft()) !== JSON.stringify(initial());
+  /** The endpoint moved to another origin: the stored key doesn't go there. */
+  const secretAgain = () =>
+    (props.saved?.hasSecret ?? false) && movesOrigin([props.saved?.endpoint], [draft().endpoint]);
   const stageOptions = () => {
     const seen: Record<string, string> = {};
     for (const environment of props.environments) {
@@ -393,10 +403,13 @@ function ExportForm(props: {
             <PasswordField
               label={t("dataExportSection.secretAccessKey")}
               description={
-                props.saved?.hasSecret
-                  ? t("dataExportSection.storedSealedTypeANewOne")
-                  : t("dataExportSection.storedSealedNeverShownAgain")
+                secretAgain()
+                  ? t("common.enterItAgainForTheNew")
+                  : props.saved?.hasSecret
+                    ? t("dataExportSection.storedSealedTypeANewOne")
+                    : t("dataExportSection.storedSealedNeverShownAgain")
               }
+              required={secretAgain()}
               autocomplete="new-password"
               disabled={!props.canWrite}
               error={fieldErrors().secretAccessKey}

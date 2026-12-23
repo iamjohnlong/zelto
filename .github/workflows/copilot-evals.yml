@@ -20,27 +20,24 @@ jobs:
   evals:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      # The input, else the repository variable, else the eval's default (Claude Sonnet).
-      ZELTO_EVAL_MODELS: ${{ inputs.models || vars.ZELTO_EVAL_MODELS }}
     steps:
       - name: Skip without a provider key
         id: keys
+        env:
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.OPENAI_API_KEY != '' }}
         run: |
-          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ]; then
+          if [ "$HAS_KEY" != "true" ]; then
             echo "No ANTHROPIC_API_KEY or OPENAI_API_KEY secret: skipping." >> "$GITHUB_STEP_SUMMARY"
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.keys.outputs.run == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - if: steps.keys.outputs.run == 'true'
-        uses: pnpm/action-setup@v4 # the version in package.json's packageManager
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0; pnpm's version is package.json's packageManager
       - if: steps.keys.outputs.run == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: pnpm
@@ -48,3 +45,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.keys.outputs.run == 'true'
         run: pnpm --filter @zelto/backend eval
+        # The provider keys go to this step only, so installing dependencies never sees them.
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # The input, else the repository variable, else the eval's default (Claude Sonnet).
+          ZELTO_EVAL_MODELS: ${{ inputs.models || vars.ZELTO_EVAL_MODELS }}

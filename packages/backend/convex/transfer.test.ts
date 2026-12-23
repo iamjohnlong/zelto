@@ -387,6 +387,142 @@ describe("import", { timeout: 30_000 }, () => {
     expect(linked[3].error).toBe("VALIDATION_FAILED: title: title is required");
   });
 
+  it("needs content:publish for variants with published content, like for entries", async () => {
+    const t = newBackend();
+    const { owner, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [
+      {
+        op: "createModel",
+        model: {
+          ...postModel,
+          variants: true,
+          fields: postModel.fields.map((item) =>
+            item.apiId === "title" ? { ...item, variant: true } : item,
+          ),
+        },
+      },
+    ]);
+    await owner.mutation(api.segments.create, { environmentId, apiId: "vip", name: "VIP" });
+    const entry = (stage: string): BundleEntry => ({
+      id: "1",
+      model: "Post",
+      documents: { DRAFT: { "*": { title: "Hello" }, en: {} } },
+      variants: [
+        {
+          id: "v",
+          segments: ["vip"],
+          documents: { [stage]: { "*": { title: "For VIPs" }, en: {} } },
+        },
+      ],
+    });
+    const drafts = ["content:read", "content:create", "content:update"];
+    const drafter = client(t, await token(owner, environmentId, drafts));
+    const publisher = client(t, await token(owner, environmentId, [...drafts, "content:publish"]));
+    const link = { source: "x", pass: "link" };
+    const created = await drafter("POST", "import/entries", {
+      source: "x",
+      pass: "create",
+      entries: [entry("PUBLISHED")],
+    });
+    expect(created.body).toMatchObject([{ status: "created" }]);
+    await owner.mutation(api.entries.publish, { entryId: created.body[0].entryId });
+    const refused = await drafter("POST", "import/entries", {
+      ...link,
+      entries: [entry("PUBLISHED")],
+    });
+    expect(refused).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN" } } });
+    const variants = () =>
+      t.run(async (ctx) =>
+        (await ctx.db.query("variantDocuments").collect()).map((row) => row.stage),
+      );
+    expect(await variants()).toEqual([]);
+    const linked = await publisher("POST", "import/entries", {
+      ...link,
+      entries: [entry("PUBLISHED")],
+    });
+    expect(linked.body).toMatchObject([{ status: "linked" }]);
+    expect(await variants()).toContain("PUBLISHED");
+
+    // Draft-only variants need no content:publish.
+    const second = { ...entry("DRAFT"), id: "2" };
+    await drafter("POST", "import/entries", { source: "x", pass: "create", entries: [second] });
+    const drafted = await drafter("POST", "import/entries", { ...link, entries: [second] });
+    expect(drafted.body).toMatchObject([{ status: "linked" }]);
+  });
+
+  it("commits an upload once, and only one that nothing uses", async () => {
+    const t = newBackend();
+    const { owner, assetId } = await seed(t);
+    const copyId = await owner.mutation(api.projects.create, { name: "Copy", slug: "copy" });
+    const [copy] = await owner.query(api.environments.listByProject, { projectId: copyId });
+    if (!copy) throw new Error("copy has an environment");
+    const importer = client(t, await token(owner, copy._id, ALL));
+    const store = (text: string) =>
+      t.run((ctx) => ctx.storage.store(new Blob([text], { type: "text/plain" })));
+    const commit = (storageId: Id<"_storage"> | undefined) =>
+      importer("POST", "import/assets", {
+        source: "x",
+        asset: { id: "a1", fileName: "a.txt" },
+        storageId,
+      });
+    const exists = (id: Id<"_storage">) =>
+      t.run(async (ctx) => (await ctx.db.system.get(id)) !== null);
+
+    const upload = await store("cover bytes");
+    const first = await commit(upload);
+    expect(first).toMatchObject({ status: 200, body: { duplicate: false } });
+    // The same upload again, as after a lost answer.
+    expect((await commit(upload)).body).toEqual({ assetId: first.body.assetId, duplicate: true });
+    expect(await exists(upload)).toBe(true);
+    // The other project's file has the same bytes, but it isn't this caller's upload.
+    const source = await t.run((ctx) => ctx.db.get(assetId));
+    if (!source?.storageId) throw new Error("the source asset has no file");
+    expect((await commit(source.storageId)).body).toMatchObject({ error: { code: "CONFLICT" } });
+    expect(await exists(source.storageId)).toBe(true);
+    // A second upload of the same bytes is dropped.
+    const again = await store("cover bytes");
+    expect((await commit(again)).body).toEqual({ assetId: first.body.assetId, duplicate: true });
+    expect(await exists(again)).toBe(false);
+  });
+
+  it("keeps files that aren't public that way, from the moment they're imported", async () => {
+    const t = newBackend();
+    const { owner, environmentId, assetId } = await seed(t);
+    const call = client(t, await token(owner, environmentId, ALL));
+    const exported = async () => (await call("GET", "export/assets?limit=10")).body.assets[0];
+    await t.run((ctx) => ctx.db.patch(assetId, { locationCheck: undefined }));
+    expect(await exported()).not.toHaveProperty("visibility");
+    await owner.mutation(api.assets.update, { assetId, visibility: "draft" });
+    expect(await exported()).toMatchObject({ visibility: "draft" });
+
+    const copyId = await owner.mutation(api.projects.create, { name: "Copy", slug: "copy" });
+    const [copy] = await owner.query(api.environments.listByProject, { projectId: copyId });
+    if (!copy) throw new Error("copy has an environment");
+    const importer = client(t, await token(owner, copy._id, ALL));
+    const commit = async (id: string, extra: Record<string, unknown>) => {
+      const storageId = await t.run((ctx) =>
+        ctx.storage.store(new Blob([id], { type: "text/plain" })),
+      );
+      return await importer("POST", "import/assets", {
+        source: "x",
+        asset: { id, fileName: `${id}.txt`, ...extra },
+        storageId,
+      });
+    };
+    for (const visibility of ["private", "draft"] as const) {
+      const { body } = await commit(visibility, { visibility });
+      const asset = await owner.query(api.assets.get, { assetId: body.assetId });
+      expect(asset).toMatchObject({ visibility, publicUrl: null });
+      expect(asset?.url).toContain("/assets/signed/");
+      expect((await t.fetch(`/assets/${body.assetId}/a.txt`)).status).toBe(404);
+    }
+    const plain = await commit("plain", {});
+    expect(await owner.query(api.assets.get, { assetId: plain.body.assetId })).toMatchObject({
+      visibility: "public",
+    });
+    expect((await commit("odd", { visibility: "secret" })).status).toBe(400);
+  });
+
   it("needs a token that may write content", async () => {
     const t = newBackend();
     const { owner, environmentId } = await setupProject(t);

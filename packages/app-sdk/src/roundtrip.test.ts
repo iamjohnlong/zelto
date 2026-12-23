@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { AppRequestError, connect } from "./client";
 import { createHost, HostError, type HostHandlers } from "./host";
+import { APP_LOCATION_TYPES } from "./manifest";
 import { type AppContext, appEnvelope, parseHostMessage, type Transport } from "./protocol";
 
 /** Two ends of an in-memory channel; messages are cloned and arrive asynchronously, like
@@ -117,6 +118,55 @@ describe("app ↔ host", () => {
     await expect(sdk.toast("Saved")).resolves.toBeUndefined();
   });
 
+  it("keeps the entry's data from an app without content:read, at every location", async () => {
+    const getData = vi.fn(() => ({ data: { title: "Hello" } }));
+    for (const type of APP_LOCATION_TYPES) {
+      const { host, appSide } = setup(
+        { "entry.getData": getData, "field.setValue": () => null },
+        { scopes: ["content:update"], location: { type, path: "/app.html" } },
+      );
+      const sdk = await connect({ transport: appSide });
+      const received: unknown[] = [];
+      appSide.listen((data) => received.push(data));
+      // Always an object, which every version of the client requires in the context.
+      expect(sdk.context.entry).toEqual({ id: "k17", modelApiId: "Post", data: {} });
+      expect(sdk.entry?.data()).toBeUndefined();
+      host.emit("entry.data", { data: { title: "Edited" } });
+      await expect(sdk.entry?.getData()).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(getData).not.toHaveBeenCalled();
+      expect(JSON.stringify(received)).not.toContain("Edited");
+      expect(sdk.entry?.data()).toBeUndefined();
+
+      // The field it edits still works.
+      expect(sdk.field?.definition.displayName).toBe("Rating");
+      expect(sdk.field?.value()).toBe(2);
+      host.emit("field.value", { value: 3 });
+      await vi.waitFor(() => expect(sdk.field?.value()).toBe(3));
+      await sdk.field?.setValue(4);
+      expect(sdk.field?.value()).toBe(4);
+      sdk.destroy();
+    }
+  });
+
+  it("sends every client a context it accepts: an entry always has a data object", async () => {
+    for (const scopes of [["content:update"], ["content:read"]] as const) {
+      const { appSide } = setup({}, { scopes: [...scopes] });
+      const init = await new Promise<unknown>((resolve) => {
+        appSide.listen(resolve);
+        appSide.post(appEnvelope({ type: "ready", nonce: "n1" }));
+      });
+      const message = parseHostMessage(init);
+      if (message?.type !== "init") throw new Error("no init");
+      expect(message.context.entry?.data).toEqual(
+        scopes[0] === "content:read" ? { title: "Hello", rating: 2 } : {},
+      );
+      // The same context without that object isn't one a client takes.
+      const envelope = init as { context: { entry: object } };
+      const { data: _data, ...entry } = message.context.entry ?? { data: {} };
+      expect(parseHostMessage({ ...envelope, context: { ...envelope.context, entry } })).toBeNull();
+    }
+  });
+
   it("passes refusals through and hides other failures' details behind FAILED", async () => {
     const { appSide } = setup({
       "picker.entry": () => {
@@ -175,9 +225,22 @@ describe("app ↔ host", () => {
       const [url, init] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
       expect(url.toString()).toBe("https://api.example.com/graphql");
       expect(new Headers(init.headers).get("Authorization")).toBe("Bearer zlt_secret");
-      await expect(sdk.api.fetch("https://evil.example/steal")).rejects.toMatchObject({
-        code: "INVALID_REQUEST",
-      });
+      await sdk.api.fetch("/rest/v1/posts?where=%2F%2Fa&next=//b");
+      expect(fetch).toHaveBeenCalledTimes(3);
+      for (const elsewhere of [
+        "https://other.example/x",
+        "//other.example/x",
+        "/\\other.example/x",
+        "/\t/other.example/x",
+        "/\n/other.example/x",
+        "/\r\\other.example/x",
+        "\\\\other.example/x",
+        "//[",
+        "graphql",
+      ]) {
+        await expect(sdk.api.fetch(elsewhere)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      }
+      expect(fetch).toHaveBeenCalledTimes(3);
     } finally {
       vi.unstubAllGlobals();
     }

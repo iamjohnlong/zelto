@@ -7,15 +7,22 @@ import {
   parseStudioMessage,
   previewEnvelope,
 } from "./protocol";
-import { clean, decodeSources, hasStega, type SourceRef, sourceHref } from "./stega";
+import { clean, hasStega, type SourceRef, sourceHref } from "./stega";
+import { originOf, sourceIn, studioOriginSet } from "./studioOrigins";
 
 export interface VisualEditingOptions {
   /**
-   * Studio origins allowed to drive the overlay from the parent window. Defaults to the origins
-   * the page's stega names (the Studio URL in each value's source map).
+   * Your Studio's address, or several: `["https://studio.example.com"]`. Only they may drive the
+   * overlay from the parent window, content naming any other Studio is ignored, and edit links
+   * open nowhere else. Without it the overlay works in the Studio's preview frame only, with the
+   * parent window when its origin is one the page's stega names, and shows no edit links: a page
+   * can't tell on its own which Studio is yours.
    */
   studioOrigins?: string[];
-  /** Outside the Studio, the hover label links to the field in the Studio. Default true. */
+  /**
+   * Outside the Studio, the hover label links to the field in the Studio. Default true; needs
+   * `studioOrigins`.
+   */
   editLinks?: boolean;
   /** Strip stega from copied text. Default true. */
   cleanCopy?: boolean;
@@ -84,11 +91,14 @@ const closestAttr = (el: Element, name: string) =>
  * - In the Studio's preview frame, a click focuses the field in the editor (hold Alt/Option to
  *   click through to the page), the editor's focused field is highlighted here, and blocks get
  *   controls to add, move and remove them.
- * - Anywhere else, the label links to the field in the Studio ("Edit in Zelto").
+ * - Anywhere else, the label links to the field in the Studio ("Edit in Zelto"), when
+ *   `studioOrigins` says where that is.
  * Copied text loses its stega. Call it in the browser only, in preview mode only.
  */
 export function enableVisualEditing(options: VisualEditingOptions = {}): VisualEditing {
-  const editLinks = options.editLinks ?? true;
+  /** The only Studios this page works with, when it says which. */
+  const allowed = options.studioOrigins ? studioOriginSet(options.studioOrigins) : null;
+  const editLinks = allowed !== null && (options.editLinks ?? true);
   const framed = window.parent !== window;
   const targets = new WeakMap<Element, Target>();
   const blocks = new WeakMap<Element, Block>();
@@ -96,7 +106,8 @@ export function enableVisualEditing(options: VisualEditingOptions = {}): VisualE
   let targetList: Target[] = [];
   /** A source found on the page, for attribute targets' Studio, project and environment. */
   let pageRef: SourceRef | null = null;
-  const trusted = new Set(options.studioOrigins ?? []);
+  /** Origins the parent window may have to drive the overlay. */
+  const trusted = new Set(allowed);
   const greeted = new Set<string>();
   let session: string | null = null;
   let studioOrigin: string | null = null;
@@ -154,10 +165,10 @@ export function enableVisualEditing(options: VisualEditingOptions = {}): VisualE
       const text = node.nodeValue ?? "";
       const el = node.parentElement;
       if (!el || !hasStega(text)) continue;
-      const [ref] = decodeSources(text);
+      const ref = sourceIn(text, allowed);
       if (!ref) continue;
       pageRef ??= ref;
-      if (!options.studioOrigins) trusted.add(new URL(ref.studio).origin);
+      trusted.add(originOf(ref.studio));
       const target = { el, ref };
       targets.set(el, target);
       nextTargets.push(target);

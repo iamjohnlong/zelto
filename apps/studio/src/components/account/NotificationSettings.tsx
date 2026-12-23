@@ -88,6 +88,14 @@ const KINDS: Record<string, { label: string; description: string }> = {
       return t("notificationSettings.aPublishYouScheduledOrA");
     },
   },
+  scheduleChanged: {
+    get label() {
+      return t("notificationSettings.changedSchedules");
+    },
+    get description() {
+      return t("notificationSettings.someoneChangesWhatYouScheduled");
+    },
+  },
   aiBudget: {
     get label() {
       return t("notificationSettings.aiBudgetWarnings");

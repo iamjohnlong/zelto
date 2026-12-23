@@ -6,7 +6,6 @@ import {
   defaultBackend,
   maxAssetBytes,
   multipartThreshold,
-  r2,
   r2Configured,
 } from "./lib/assetStorage";
 import { storageBackendV } from "./lib/assetStorageSchema";
@@ -54,7 +53,7 @@ export const get = query({
     return {
       storage,
       r2Missing: process.env.ZELTO_ASSET_STORAGE === "r2" && !r2Configured(),
-      bucket: r2Configured() ? r2().config.bucket : null,
+      bucket: r2Configured() ? (process.env.R2_BUCKET ?? null) : null,
       publicUrl: process.env.R2_PUBLIC_URL || null,
       maxBytes: maxAssetBytes(storage),
       multipartThresholdBytes: storage === "r2" ? multipartThreshold() : null,

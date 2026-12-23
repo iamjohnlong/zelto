@@ -20,12 +20,13 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { requirePermission } from "./lib/access";
+import { requireAll, requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
-import { loadView, type QueryScope } from "./lib/contentQuery";
-import { localeChain } from "./lib/entryView";
+import { actorGuard, assertReadsEverything, readsEverything } from "./lib/contentRules";
+import { describeEntry, localeChain } from "./lib/entryView";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
+import { errorMessage } from "./lib/log";
 import {
   callKey,
   type RemoteCall,
@@ -33,7 +34,7 @@ import {
   remoteCallV,
   renderCall,
 } from "./lib/remoteCalls";
-import { allowPrivateTargets, checkRemoteUrl } from "./lib/remoteFetch";
+import { allowPrivateTargets, checkRemoteUrl, RESERVED_HEADERS } from "./lib/remoteFetch";
 import { takenTypeNames } from "./lib/remoteGraphql";
 import { REMOTE_PRESETS } from "./lib/remotePresets";
 import { resolveCalls, secretPurpose } from "./lib/remoteResolve";
@@ -49,19 +50,21 @@ import {
   parseSdl,
   TYPE_PREFIX_PATTERN,
 } from "./lib/remoteSdl";
-import { canSealSecrets, sealSecret } from "./lib/secrets";
+import { canSealSecrets, checkKeptSecret, sealSecret } from "./lib/secrets";
 import { loadSnapshot } from "./lib/snapshot";
 
 /**
  * Remote sources (FED-01..03, FT-18, FT-21; docs/REMOTE-CONTENT.md): REST or GraphQL APIs an
  * environment reads remote fields, external references and top-level remote fields from. Their
- * settings need `settings:write`; their secrets are sealed and never leave the deployment.
+ * settings need `settings:write`, and someone who may read all of the project's content: requests
+ * carry the entry values they name. Their secrets are sealed and never leave the deployment.
  * Content readers see a summary (types, external types) for the schema builder and editor.
  */
 
 const settingsV = v.object(remoteSourceSettingsV);
 type Settings = Infer<typeof settingsV>;
 
+const SET_UP = "set up a remote source";
 const MAX_DEBUG_LOGS = 50;
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 const SECRET_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
@@ -70,7 +73,12 @@ const GRAPHQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_STALE_SECONDS = 7 * 86_400;
 const MAX_RESULT_CHARS = 20_000;
 
-const hintOf = (value: string) => (value.length >= 12 ? `••••${value.slice(-4)}` : "••••");
+/** A secret as a source stores it: sealed, with a hint that tells it from others. */
+const storedSecret = async (sourceId: string, name: string, value: string) => ({
+  name,
+  sealed: await sealSecret(value, secretPurpose(sourceId)),
+  hint: value.length >= 12 ? `••••${value.slice(-4)}` : "••••",
+});
 
 async function sourceRow(ctx: QueryCtx | MutationCtx, id: Id<"remoteSources">) {
   const source = await ctx.db.get(id);
@@ -103,6 +111,9 @@ function settingsProblems(
   }
   for (const header of settings.headers) {
     if (!HEADER_NAME.test(header.name)) problems.push(`"${header.name}" isn't a header name`);
+    else if (RESERVED_HEADERS.includes(header.name.toLowerCase())) {
+      problems.push(`Zelto sets ${header.name} itself: remove that header`);
+    }
   }
   if (settings.auth && !secretNames.includes(settings.auth.clientSecret)) {
     problems.push(`Set the secret "${settings.auth.clientSecret}" that holds the client secret`);
@@ -189,6 +200,7 @@ const summaryV = v.object({
   name: v.string(),
   kind: v.union(v.literal("rest"), v.literal("graphql")),
   preset: v.union(v.string(), v.null()),
+  /** Only the origin for callers without settings:write: the rest may hold a key. */
   url: v.string(),
   typePrefix: v.string(),
   /** Object types of the SDL (what remote fields return and references point at). */
@@ -207,7 +219,8 @@ export const list = query({
   returns: v.array(summaryV),
   handler: async (ctx, { environmentId }) => {
     const environment = await environmentOf(ctx, environmentId);
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { permissions } = await requirePermission(ctx, environment.projectId, "content:read");
+    const canWrite = permissions.includes("settings:write");
     const rows = await ctx.db
       .query("remoteSources")
       .withIndex("by_env", (q) => q.eq("environmentId", environmentId))
@@ -220,7 +233,7 @@ export const list = query({
         name: row.name,
         kind: row.kind,
         preset: row.preset ?? null,
-        url: row.url,
+        url: canWrite ? row.url : new URL(row.url).origin,
         typePrefix: row.typePrefix,
         types: "types" in parsed ? objectTypeNames(parsed.types) : [],
         externalTypes: row.externalTypes.map((type) => type.type),
@@ -364,6 +377,7 @@ export const create = mutation({
   handler: async (ctx, args) => {
     const environment = await environmentOf(ctx, args.environmentId);
     const { userId } = await requirePermission(ctx, environment.projectId, "settings:write");
+    await assertReadsEverything(ctx, environment.projectId, userId, SET_UP);
     const preset = args.preset ? REMOTE_PRESETS.find((p) => p.id === args.preset) : undefined;
     if (args.preset && !preset) fail("NOT_FOUND", `No preset "${args.preset}"`);
     const inputs = args.inputs ?? {};
@@ -372,13 +386,7 @@ export const create = mutation({
     for (const input of preset?.inputs ?? []) {
       const value = inputs[input.name]?.trim() ?? "";
       if (!value) fail("VALIDATION_FAILED", `Fill in ${input.label}`);
-      if (input.secret) {
-        secrets.push({
-          name: input.name,
-          sealed: await sealSecret(value, secretPurpose(sourceId)),
-          hint: hintOf(value),
-        });
-      }
+      if (input.secret) secrets.push(await storedSecret(sourceId, input.name, value));
     }
     const plain = Object.fromEntries(
       (preset?.inputs ?? []).filter((i) => !i.secret).map((i) => [i.name, inputs[i.name] ?? ""]),
@@ -432,13 +440,23 @@ export const create = mutation({
   },
 });
 
-/** Saves a source's settings (everything but its secrets). */
+/**
+ * Saves a source's settings. Its secrets stay as they are, but go only to the origins they were
+ * saved for: when the URL or the token URL moves to another one, `secrets` gives every secret's
+ * value again.
+ */
 export const update = mutation({
-  args: { id: v.id("remoteSources"), settings: settingsV },
+  args: {
+    id: v.id("remoteSources"),
+    settings: settingsV,
+    /** New values of stored secrets, by name. */
+    secrets: v.optional(v.record(v.string(), v.string())),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, settings }) => {
+  handler: async (ctx, { id, settings, secrets: values = {} }) => {
     const source = await sourceRow(ctx, id);
     const { userId } = await requirePermission(ctx, source.projectId, "settings:write");
+    await assertReadsEverything(ctx, source.projectId, userId, SET_UP);
     const others = (
       await ctx.db
         .query("remoteSources")
@@ -472,12 +490,37 @@ export const update = mutation({
     if (problems.length > 0) {
       fail("VALIDATION_FAILED", problems[0] ?? "Invalid source", { issues: problems });
     }
-    const authChanged = JSON.stringify(settings.auth) !== JSON.stringify(source.auth);
+    for (const [name, value] of Object.entries(values)) {
+      if (!source.secrets.some((secret) => secret.name === name)) {
+        fail("VALIDATION_FAILED", `This source has no secret "${name}"`, { field: "secrets" });
+      }
+      if (!value) fail("VALIDATION_FAILED", `Enter the value of ${name}`, { field: "secrets" });
+    }
+    const secrets = await Promise.all(
+      source.secrets.map((secret) => {
+        const value = Object.hasOwn(values, secret.name) ? values[secret.name] : undefined;
+        checkKeptSecret({
+          kept: value === undefined,
+          from: [source.url, source.auth?.tokenUrl],
+          to: [settings.url, settings.auth?.tokenUrl],
+          field: "secrets",
+          label: `The secret "${secret.name}"`,
+        });
+        return value === undefined ? secret : storedSecret(source.sourceId, secret.name, value);
+      }),
+    );
+    const replaced = Object.keys(values);
+    // The access token belongs to these settings: any change of them needs a new one.
+    const tokenChanged =
+      settings.url !== source.url ||
+      JSON.stringify(settings.auth) !== JSON.stringify(source.auth) ||
+      replaced.length > 0;
     await ctx.db.patch(id, {
       ...settings,
-      // `auth` absent from the new settings removes it; a changed one needs a new token.
+      secrets,
+      // `auth` absent from the new settings removes it.
       auth: settings.auth,
-      ...(authChanged ? { accessToken: undefined } : {}),
+      ...(tokenChanged ? { accessToken: undefined } : {}),
       updatedAt: Date.now(),
       updatedBy: userId,
     });
@@ -488,7 +531,10 @@ export const update = mutation({
       action: "remoteSource.update",
       targetType: "remoteSource",
       targetId: id,
-      details: { name: settings.name },
+      details: {
+        name: settings.name,
+        ...(replaced.length > 0 ? { replacedSecrets: replaced } : {}),
+      },
     });
     return null;
   },
@@ -501,12 +547,12 @@ export const setSecret = mutation({
   handler: async (ctx, { id, name, value }) => {
     const source = await sourceRow(ctx, id);
     const { userId } = await requirePermission(ctx, source.projectId, "settings:write");
+    await assertReadsEverything(ctx, source.projectId, userId, SET_UP);
     if (!SECRET_NAME.test(name)) fail("VALIDATION_FAILED", "A secret's name must be like apiKey");
     if (!value) fail("VALIDATION_FAILED", "Enter the secret's value");
-    const sealed = await sealSecret(value, secretPurpose(source.sourceId));
     const secrets = [
       ...source.secrets.filter((secret) => secret.name !== name),
-      { name, sealed, hint: hintOf(value) },
+      await storedSecret(source.sourceId, name, value),
     ];
     await ctx.db.patch(id, {
       secrets,
@@ -533,6 +579,7 @@ export const removeSecret = mutation({
   handler: async (ctx, { id, name }) => {
     const source = await sourceRow(ctx, id);
     const { userId } = await requirePermission(ctx, source.projectId, "settings:write");
+    await assertReadsEverything(ctx, source.projectId, userId, SET_UP);
     if (source.auth?.clientSecret === name) {
       fail("CONFLICT", `The OAuth settings use "${name}"; change them first`);
     }
@@ -625,8 +672,9 @@ const debugLogV = v.object({
   _creationTime: v.number(),
   origin: v.string(),
   method: v.string(),
-  url: v.string(),
-  requestHeaders: v.array(v.object({ name: v.string(), value: v.string() })),
+  /** What was asked and answered: only for callers who may read all of the project's content. */
+  url: v.optional(v.string()),
+  requestHeaders: v.optional(v.array(v.object({ name: v.string(), value: v.string() }))),
   requestBody: v.optional(v.string()),
   outcome: v.string(),
   status: v.optional(v.number()),
@@ -635,19 +683,37 @@ const debugLogV = v.object({
   durationMs: v.number(),
 });
 
-/** The debug log of a source in debug mode, newest first (secrets redacted). */
+/**
+ * The debug log of a source in debug mode, newest first (secrets redacted). Requests carry entry
+ * values and answers can repeat them, so only the outcome goes to callers who can't read all of
+ * the project's content.
+ */
 export const debugLogs = query({
   args: { id: v.id("remoteSources") },
   returns: v.array(debugLogV),
   handler: async (ctx, { id }) => {
     const source = await sourceRow(ctx, id);
-    await requirePermission(ctx, source.projectId, "settings:write");
+    const { userId } = await requirePermission(ctx, source.projectId, "settings:write");
+    const showContent = await readsEverything(ctx, source.projectId, userId);
     const logs = await ctx.db
       .query("remoteDebugLogs")
       .withIndex("by_source", (q) => q.eq("sourceRowId", id))
       .order("desc")
       .take(MAX_DEBUG_LOGS);
-    return logs.map(({ sourceRowId: _sourceRowId, ...log }) => log);
+    return logs.map(
+      ({
+        sourceRowId: _sourceRowId,
+        url,
+        requestHeaders,
+        requestBody,
+        responseBody,
+        error,
+        ...log
+      }) => ({
+        ...log,
+        ...(showContent ? { url, requestHeaders, requestBody, responseBody, error } : {}),
+      }),
+    );
   },
 });
 
@@ -794,8 +860,8 @@ export const testRequest = action({
     let call: RemoteCall;
     try {
       call = renderCall(source, request, variables);
-    } catch {
-      fail("VALIDATION_FAILED", "A JSON template isn't JSON once its placeholders are filled in");
+    } catch (error) {
+      fail("VALIDATION_FAILED", errorMessage(error));
     }
     const started = Date.now();
     const outcome = await callOnce(ctx, environmentId, call, "test", true);
@@ -893,8 +959,8 @@ export const search = action({
         query: args.text,
         locale: args.locale ?? defaultLocale,
       });
-    } catch {
-      return { results: [], error: "The search request template isn't valid JSON" };
+    } catch (error) {
+      return { results: [], error: errorMessage(error) };
     }
     const outcome = await callOnce(ctx, environmentId, call, "search", false);
     if (!outcome?.ok) return { results: [], error: outcome?.message ?? "No answer" };
@@ -937,21 +1003,25 @@ export const previewCall = internalQuery({
     const entryId = ctx.db.normalizeId("entries", args.entryId);
     const entry = entryId ? await ctx.db.get(entryId) : null;
     if (!entry) fail("NOT_FOUND", "Entry not found");
-    await requirePermission(ctx, entry.projectId, args.draft ? "schema:write" : "content:read");
+    const access = await requirePermission(ctx, entry.projectId, "content:read");
+    if (args.draft) requireAll(access, ["schema:write"], "preview a request that isn't saved");
     const environment = await environmentOf(ctx, entry.environmentId);
     const snapshot = await loadSnapshot(ctx, environment._id);
     const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
     const field = model?.fields.find((candidate) => candidate.apiId === args.fieldApiId);
-    if (!args.draft && field?.type !== "remote") fail("NOT_FOUND", "Remote field not found");
-    const scope: QueryScope = {
-      ctx,
+    // Content permissions: the entry as the caller may read it, and no hidden field's data.
+    const guard = await actorGuard(ctx, environment, access.userId, snapshot);
+    const hidden = field && guard.fields(entry.modelId)[field.apiId] === "hidden";
+    if (hidden || (!args.draft && field?.type !== "remote")) {
+      fail("NOT_FOUND", "Remote field not found");
+    }
+    const view = await describeEntry(ctx, {
+      entry,
       snapshot,
-      environment,
       stage: args.stage,
       chain: localeChain(environment, args.locale),
-      views: new Map(),
-    };
-    const view = await loadView(scope, entry._id);
+      guard,
+    });
     if (!view) return { error: `The entry isn't in ${args.stage} yet: save it first` };
     const source = await ctx.db
       .query("remoteSources")
@@ -973,8 +1043,8 @@ export const previewCall = internalQuery({
         sourceName: source.name,
         list: args.draft?.list ?? field?.list ?? false,
       };
-    } catch {
-      return { error: "The field's request template isn't valid JSON once filled in" };
+    } catch (error) {
+      return { error: errorMessage(error) };
     }
   },
 });
@@ -1050,8 +1120,8 @@ export const lookup = action({
         id: reference.id,
         locale: args.locale ?? defaultLocale,
       });
-    } catch {
-      return { record: null, error: "The lookup request template isn't valid JSON" };
+    } catch (error) {
+      return { record: null, error: errorMessage(error) };
     }
     const outcome = await callOnce(ctx, environmentId, call, "preview", false);
     if (!outcome?.ok) return { record: null, error: outcome?.message ?? "No answer" };
@@ -1149,11 +1219,17 @@ export const record = internalMutation({
   },
 });
 
+/** Keeps a fetched access token, unless the source was edited since it was read. */
 export const storeAccessToken = internalMutation({
-  args: { sourceRowId: v.id("remoteSources"), sealed: v.string(), expiresAt: v.number() },
+  args: {
+    sourceRowId: v.id("remoteSources"),
+    sourceUpdatedAt: v.number(),
+    sealed: v.string(),
+    expiresAt: v.number(),
+  },
   returns: v.null(),
-  handler: async (ctx, { sourceRowId, sealed, expiresAt }) => {
-    if (await ctx.db.get(sourceRowId)) {
+  handler: async (ctx, { sourceRowId, sourceUpdatedAt, sealed, expiresAt }) => {
+    if ((await ctx.db.get(sourceRowId))?.updatedAt === sourceUpdatedAt) {
       await ctx.db.patch(sourceRowId, { accessToken: { sealed, expiresAt } });
     }
     return null;

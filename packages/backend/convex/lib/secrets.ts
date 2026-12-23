@@ -1,3 +1,4 @@
+import { movesOrigin } from "@zelto/core";
 import { fail } from "./errors";
 
 /**
@@ -12,6 +13,27 @@ const encoder = new TextEncoder();
 /** Whether secrets can be sealed: the key variable is set and long enough. */
 export function canSealSecrets(): boolean {
   return (process.env[KEY_VARIABLE] ?? "").length >= 32;
+}
+
+/**
+ * A stored secret goes only to the origins it was saved for: fails on `field` when an update
+ * keeps one (`label`) while an address it's sent to moves to another origin.
+ */
+export function checkKeptSecret(args: {
+  /** The secret stays as stored: the update doesn't replace or remove it. */
+  kept: boolean;
+  from: readonly (string | undefined)[];
+  to: readonly (string | undefined)[];
+  field: string;
+  label: string;
+}): void {
+  if (args.kept && movesOrigin(args.from, args.to)) {
+    fail(
+      "VALIDATION_FAILED",
+      `${args.label} was saved for another address: enter it again to send it to the new one`,
+      { field: args.field },
+    );
+  }
 }
 
 async function sealingKey(purpose: string): Promise<CryptoKey> {

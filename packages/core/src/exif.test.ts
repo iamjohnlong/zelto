@@ -1,6 +1,40 @@
 import { describe, expect, it } from "vitest";
 import { imageSize } from "./assets";
-import { locateExif, readExif, stripGps } from "./exif";
+import { photoFile, readExif, removeGps } from "./exif";
+
+const fileOf = (bytes: Uint8Array) =>
+  photoFile(bytes.length, async (start, end) => bytes.slice(start, end));
+
+const readBytes = (bytes: Uint8Array) => readExif(fileOf(bytes));
+
+/** The file with its location removed, or null when it has none; the input isn't changed. */
+async function stripped(bytes: Uint8Array): Promise<Uint8Array | null> {
+  const edits = await removeGps(fileOf(bytes));
+  if (!edits) throw new Error("couldn't be checked");
+  if (edits.length === 0) return null;
+  const out = bytes.slice();
+  for (const edit of edits) out.set(edit.bytes, edit.at);
+  return out;
+}
+
+const latin1 = (bytes: Uint8Array) => new TextDecoder("latin1").decode(bytes);
+const utf8 = (text: string) => new TextEncoder().encode(text);
+
+function joined(parts: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+const u32be = (value: number) => {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value);
+  return out;
+};
 
 type Value =
   | { type: "ascii"; text: string }
@@ -155,13 +189,7 @@ function jpeg(tiff: Uint8Array, xmp?: string): Uint8Array {
     segment(0xda, new Uint8Array([1, 1, 0, 0, 0x3f, 0])),
     new Uint8Array([0x12, 0x34, 0x56, 0xff, 0xd9]),
   ];
-  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
-  }
-  return out;
+  return joined(parts);
 }
 
 function crc32(bytes: Uint8Array): number {
@@ -173,31 +201,106 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function png(tiff: Uint8Array): Uint8Array {
-  const chunk = (type: string, data: Uint8Array) => {
-    const out = new Uint8Array(12 + data.length);
-    const view = new DataView(out.buffer);
-    view.setUint32(0, data.length);
-    out.set(new TextEncoder().encode(type), 4);
-    out.set(data, 8);
-    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
-    return out;
+const pngChunk = (type: string, data: Uint8Array) => {
+  const typed = joined([utf8(type), data]);
+  return joined([u32be(data.length), typed, u32be(crc32(typed))]);
+};
+
+const PNG_START = joined([
+  new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  pngChunk("IHDR", joined([u32be(10), u32be(20), new Uint8Array(5)])),
+]);
+const png = (...chunks: Uint8Array[]) =>
+  joined([PNG_START, ...chunks, pngChunk("IEND", new Uint8Array())]);
+const pngXmp = (text: Uint8Array, compressed = false) =>
+  pngChunk(
+    "iTXt",
+    joined([utf8(`XML:com.adobe.xmp\0${compressed ? "\x01" : "\0"}\0en\0XMP\0`), text]),
+  );
+/** The image data in many chunks, 3 MB together: more than is fetched at once. */
+const IMAGE_DATA = Array.from({ length: 48 }, (_, i) =>
+  pngChunk("IDAT", new Uint8Array(64 * 1024).fill(i + 1)),
+);
+
+/** A PNG's chunks, each with whether its CRC is right. */
+function chunksOf(file: Uint8Array) {
+  const view = new DataView(file.buffer, file.byteOffset);
+  const chunks: { type: string; crcOk: boolean }[] = [];
+  for (let at = 8; at < file.length; ) {
+    const end = at + 8 + view.getUint32(at);
+    chunks.push({
+      type: latin1(file.subarray(at + 4, at + 8)),
+      crcOk: view.getUint32(end) === crc32(file.subarray(at + 4, end)),
+    });
+    at = end + 4;
+  }
+  return chunks;
+}
+
+/** A WebP: image data first, metadata chunks after it, as the format orders them. */
+function webp(chunks: [string, Uint8Array][]): Uint8Array {
+  const body = joined([
+    utf8("WEBP"),
+    ...chunks.flatMap(([type, data]) => {
+      const size = new Uint8Array(4);
+      new DataView(size.buffer).setUint32(0, data.length, true);
+      return [utf8(type), size, data, new Uint8Array(data.length % 2)];
+    }),
+  ]);
+  const size = new Uint8Array(4);
+  new DataView(size.buffer).setUint32(0, body.length, true);
+  return joined([utf8("RIFF"), size, body]);
+}
+
+/** A HEIC with an Exif item and an XMP item, stored after the `meta` box or in its `idat`. */
+function heic(tiff: Uint8Array, xmp: Uint8Array, method: 0 | 1 | 2 = 0): Uint8Array {
+  const box = (type: string, ...parts: Uint8Array[]) => {
+    const body = joined(parts);
+    return joined([u32be(body.length + 8), utf8(type), body]);
   };
-  const ihdr = new Uint8Array(13);
-  new DataView(ihdr.buffer).setUint32(0, 10);
-  new DataView(ihdr.buffer).setUint32(4, 20);
-  const parts = [
-    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", ihdr),
-    chunk("eXIf", tiff),
-    chunk("IEND", new Uint8Array()),
-  ];
-  return new Uint8Array(parts.flatMap((part) => [...part]));
+  const u16 = (value: number) => new Uint8Array([value >> 8, value & 0xff]);
+  const infe = (id: number, type: string, rest: string) =>
+    box("infe", new Uint8Array([2, 0, 0, 0]), u16(id), u16(0), utf8(`${type}\0${rest}`));
+  const iinf = box(
+    "iinf",
+    new Uint8Array(4),
+    u16(2),
+    infe(1, "Exif", ""),
+    infe(2, "mime", "application/rdf+xml\0"),
+  );
+  const exif = joined([new Uint8Array(4), tiff]);
+  const build = (at: number) => {
+    const item = (id: number, start: number, length: number) =>
+      joined([u16(id), u16(method), u16(0), u16(1), u32be(start), u32be(length)]);
+    const iloc = box(
+      "iloc",
+      new Uint8Array([1, 0, 0, 0]),
+      u16(0x4400),
+      u16(2),
+      item(1, at, exif.length),
+      item(2, at + exif.length, xmp.length),
+    );
+    return joined([
+      box("ftyp", utf8("heic"), new Uint8Array(4)),
+      box("meta", new Uint8Array(4), iinf, iloc, ...(method === 1 ? [box("idat", exif, xmp)] : [])),
+    ]);
+  };
+  if (method === 1) return build(0);
+  return joined([build(build(0).length + 8), box("mdat", exif, xmp)]);
+}
+
+/** Bytes that differ, as [first, last] offsets. */
+function changedRange(before: Uint8Array, after: Uint8Array): [number, number] {
+  let first = 0;
+  while (before[first] === after[first]) first++;
+  let last = before.length - 1;
+  while (before[last] === after[last]) last--;
+  return [first, last];
 }
 
 describe("readExif", () => {
-  it("reads camera, lens, exposure, time and location from a JPEG", () => {
-    expect(readExif(jpeg(tiffBlock(camera)))).toEqual({
+  it("reads camera, lens, exposure, time and location from a JPEG", async () => {
+    expect(await readBytes(jpeg(tiffBlock(camera)))).toEqual({
       make: "FUJIFILM",
       model: "X-T5",
       lens: "XF35mmF1.4 R",
@@ -211,7 +314,7 @@ describe("readExif", () => {
     });
   });
 
-  it("reads big-endian blocks, southern and western coordinates, and a PNG eXIf chunk", () => {
+  it("reads big-endian blocks, southern and western coordinates, and a PNG eXIf chunk", async () => {
     const south = {
       ...camera,
       gps: camera.gps.map(([tag, value]): [number, Value] =>
@@ -222,19 +325,19 @@ describe("readExif", () => {
             : [tag, value],
       ),
     };
-    const exif = readExif(png(tiffBlock(south, false)));
+    const exif = await readBytes(png(pngChunk("eXIf", tiffBlock(south, false))));
     expect(exif?.gps).toEqual({ lat: -52.5200944, lng: -13.41, altitude: 34.5 });
     expect(exif?.make).toBe("FUJIFILM");
   });
 
-  it("returns null for files without EXIF and survives a truncated block", () => {
-    expect(readExif(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]))).toBeNull();
+  it("returns null for files without EXIF and survives a truncated block", async () => {
+    expect(await readBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]))).toBeNull();
     const file = jpeg(tiffBlock(camera));
-    expect(() => readExif(file.subarray(0, 40))).not.toThrow();
+    expect(await readBytes(file.subarray(0, 40))).toBeNull();
   });
 
-  it("leaves out the location when there is none and a local time without offset", () => {
-    const exif = readExif(
+  it("leaves out the location when there is none and a local time without offset", async () => {
+    const exif = await readBytes(
       jpeg(
         tiffBlock({
           image: camera.image,
@@ -248,52 +351,295 @@ describe("readExif", () => {
   });
 });
 
-describe("stripGps", () => {
-  it("removes the GPS directory and XMP location of a JPEG, keeping its length and the rest", () => {
+describe("removeGps", () => {
+  it("removes the GPS directory and XMP location of a JPEG, keeping its length and the rest", async () => {
     const file = jpeg(tiffBlock(camera), XMP);
-    const result = stripGps(file);
-    expect(result.status).toBe("removed");
-    if (result.status !== "removed") return;
-    expect(result.bytes.length).toBe(file.length);
-    const after = readExif(result.bytes);
+    const result = await stripped(file);
+    if (!result) throw new Error("expected removal");
+    const after = await readBytes(result);
     expect(after?.gps).toBeUndefined();
     expect(after?.gpsRemoved).toBe(true);
     expect(after?.make).toBe("FUJIFILM");
     expect(after?.takenAt).toBe("2026-05-01T13:45:10+02:00");
-    const text = new TextDecoder("latin1").decode(result.bytes);
+    const text = latin1(result);
     expect(text).not.toContain("52,31.2N");
     expect(text).not.toContain("345/10");
     expect(text).toContain('exif:GPSLatitude="');
     // The image itself (frame header and data) is untouched, so it still decodes the same.
-    expect(imageSize(result.bytes)).toEqual({ width: 640, height: 480 });
-    expect([...result.bytes.subarray(-5)]).toEqual([0x12, 0x34, 0x56, 0xff, 0xd9]);
-    // The input wasn't changed.
-    expect(readExif(file)?.gps).toBeDefined();
+    expect(imageSize(result)).toEqual({ width: 640, height: 480 });
+    expect([...result.subarray(-5)]).toEqual([0x12, 0x34, 0x56, 0xff, 0xd9]);
+    expect(await stripped(result)).toBeNull();
   });
 
-  it("rewrites a PNG chunk's CRC after removing its location", () => {
-    const file = png(tiffBlock(camera));
-    const result = stripGps(file);
-    if (result.status !== "removed") throw new Error("expected removal");
-    const location = locateExif(result.bytes);
-    expect(location?.chunk).toBeDefined();
-    const view = new DataView(result.bytes.buffer);
-    const at = location?.chunk ?? 0;
-    const length = view.getUint32(at);
-    expect(view.getUint32(at + 8 + length)).toBe(
-      crc32(result.bytes.subarray(at + 4, at + 8 + length)),
-    );
-    expect(readExif(result.bytes)?.gps).toBeUndefined();
+  it("finds a PNG's EXIF before and after its image data, and rewrites the chunk's CRC", async () => {
+    const exif = pngChunk("eXIf", tiffBlock(camera));
+    for (const file of [png(exif, ...IMAGE_DATA), png(...IMAGE_DATA, exif)]) {
+      expect((await readBytes(file))?.gps).toBeDefined();
+      const result = await stripped(file);
+      if (!result) throw new Error("expected removal");
+      expect((await readBytes(result))?.gps).toBeUndefined();
+      expect((await readBytes(result))?.make).toBe("FUJIFILM");
+      expect(chunksOf(result).every((chunk) => chunk.crcOk)).toBe(true);
+      // Nothing outside the EXIF chunk changed.
+      const at = latin1(file).indexOf("eXIf");
+      const [first, last] = changedRange(file, result);
+      expect(first).toBeGreaterThan(at);
+      expect(last).toBeLessThan(at + exif.length);
+    }
   });
 
-  it("says when there is nothing to remove, and when more bytes are needed", () => {
-    const plain = jpeg(tiffBlock({ image: camera.image, photo: camera.photo, gps: [] }));
-    expect(stripGps(plain).status).toBe("none");
-    const file = jpeg(tiffBlock(camera));
-    const head = file.subarray(0, 100);
-    expect(stripGps(head)).toEqual({
-      status: "incomplete",
-      needBytes: locateExif(file)?.end,
+  it("blanks the XMP location of a PNG, and a compressed XMP text whole", async () => {
+    const plain = await stripped(png(...IMAGE_DATA, pngXmp(utf8(XMP))));
+    if (!plain) throw new Error("expected removal");
+    expect(latin1(plain)).not.toContain("52,31.2N");
+    expect(latin1(plain)).toContain('exif:GPSLatitude="');
+    expect(chunksOf(plain).every((chunk) => chunk.crcOk)).toBe(true);
+
+    const packed = new Uint8Array([0x78, 0x9c, 1, 2, 3, 4, 5]);
+    const result = await stripped(png(pngXmp(packed, true)));
+    if (!result) throw new Error("expected removal");
+    expect(latin1(result)).toContain("XML:com.adobe.xmp\0\0\0en\0XMP\0       ");
+    expect(chunksOf(result).every((chunk) => chunk.crcOk)).toBe(true);
+    expect(await stripped(result)).toBeNull();
+  });
+
+  it("blanks the EXIF a PNG holds as a raw profile text, plain or compressed", async () => {
+    const hex = "\nexif\n      12\n45786966000049492a00\n";
+    const comment = pngChunk("tEXt", utf8("Comment\0a harbour"));
+    for (const [type, text] of [
+      ["tEXt", `Raw profile type exif\0${hex}`],
+      ["zTXt", "Raw profile type APP1\0\0x\x9cpacked"],
+    ] as const) {
+      const file = png(comment, pngChunk(type, utf8(text)), ...IMAGE_DATA);
+      const result = await stripped(file);
+      if (!result) throw new Error("expected removal");
+      const keyword = text.slice(0, text.indexOf("\0") + 1);
+      const blank = " ".repeat(utf8(text).length - keyword.length);
+      expect(latin1(result)).toContain(`tEXt${keyword}${blank}`);
+      expect(latin1(result)).toContain("Comment\0a harbour");
+      expect(chunksOf(result).map((chunk) => chunk.type)).toEqual([
+        "IHDR",
+        "tEXt",
+        "tEXt",
+        ...IMAGE_DATA.map(() => "IDAT"),
+        "IEND",
+      ]);
+      expect(chunksOf(result).every((chunk) => chunk.crcOk)).toBe(true);
+      expect(await stripped(result)).toBeNull();
+    }
+  });
+
+  it("removes the EXIF and XMP location of a WebP after its image data", async () => {
+    const image = new Uint8Array(3 * 1024 * 1024 + 1).fill(7);
+    const file = webp([
+      ["VP8 ", image],
+      ["EXIF", tiffBlock(camera)],
+      ["XMP ", utf8(XMP.replaceAll('"', "'"))],
+    ]);
+    const result = await stripped(file);
+    if (!result) throw new Error("expected removal");
+    expect((await readBytes(result))?.gps).toBeUndefined();
+    expect((await readBytes(result))?.model).toBe("X-T5");
+    expect(latin1(result.subarray(image.length))).not.toMatch(/52,31\.2N|13,24\.6E|345\/10/);
+    expect(changedRange(file, result)[0]).toBeGreaterThan(image.length);
+  });
+
+  it("removes the EXIF and XMP location of a HEIC, wherever its items are stored", async () => {
+    for (const method of [0, 1] as const) {
+      const file = heic(tiffBlock(camera), utf8(XMP), method);
+      expect((await readBytes(file))?.gps).toBeDefined();
+      const result = await stripped(file);
+      if (!result) throw new Error("expected removal");
+      expect((await readBytes(result))?.gps).toBeUndefined();
+      expect((await readBytes(result))?.make).toBe("FUJIFILM");
+      expect(latin1(result)).not.toMatch(/52,31\.2N|13,24\.6E|345\/10/);
+    }
+    // Stored in a way that isn't read: not checked, rather than clean.
+    expect(await removeGps(fileOf(heic(tiffBlock(camera), utf8(XMP), 2)))).toBeNull();
+  });
+
+  it("removes the EXIF and XMP location of a TIFF", async () => {
+    const file = tiffBlock({
+      ...camera,
+      image: [...camera.image, [0x02bc, { type: "byte", values: [...utf8(XMP)] }]],
     });
+    const result = await stripped(file);
+    if (!result) throw new Error("expected removal");
+    expect((await readBytes(result))?.gps).toBeUndefined();
+    expect((await readBytes(result))?.make).toBe("FUJIFILM");
+    expect(latin1(result)).not.toMatch(/52,31\.2N|13,24\.6E|345\/10/);
+  });
+
+  it("changes nothing in a photo without a location, or in a file that isn't an image", async () => {
+    const plain = tiffBlock({ image: camera.image, photo: camera.photo, gps: [] });
+    const xmp = '<x:xmpmeta xmp:Rating="5"/>';
+    expect(await stripped(jpeg(plain, xmp))).toBeNull();
+    expect(await stripped(png(pngChunk("eXIf", plain), pngXmp(utf8(xmp))))).toBeNull();
+    expect(await stripped(utf8(`%PDF-1.7 ${XMP}`))).toBeNull();
+    expect(await stripped(new Uint8Array())).toBeNull();
+  });
+
+  it("blanks positions in XMP whatever their namespace, and nothing else", async () => {
+    const packet = [
+      '<?xpacket begin="" id="x"?><!-- GPS < here --><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF>',
+      "<rdf:Description drone-dji:GpsLatitude=\"+22.5431\" drone-dji:GpsLongtitude='114.0579'",
+      ' drone-dji:GimbalYawDegree="+12.30" geo:lat="48.85" tiff:Model="M3 GPS=1">',
+      "<Camera:gpsAltitude><rdf:Seq><rdf:li>81.2</rdf:li></rdf:Seq></Camera:gpsAltitude>",
+      '<exif:GPSMapDatum rdf:value="WGS-84"/>',
+      "<photoshop:City>Berlin</photoshop:City><photoshop:Headline>52.5200, 13.4050</photoshop:Headline>",
+      "<Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li Iptc4xmpExt:Sublocation='40.7128,-74.0060'>",
+      "<Iptc4xmpExt:CountryName>Germany</Iptc4xmpExt:CountryName>",
+      "<rdf:li>N 51\u00b0 28.6</rdf:li></rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>",
+      "<dc:description>Version 52.5200, 13.4050</dc:description>",
+      '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>',
+    ].join("");
+    const file = jpeg(tiffBlock({ ...camera, gps: [] }), packet);
+    const result = await stripped(file);
+    if (!result) throw new Error("expected removal");
+    const text = new TextDecoder().decode(result);
+    for (const gone of [
+      ...["22.5431", "114.0579", "48.85", "81.2", "WGS-84", "<Camera:gpsAltitude><", "40.7128"],
+      "<photoshop:Headline>52.5200",
+      "51\u00b0",
+    ]) {
+      expect(text).not.toContain(gone);
+    }
+    for (const kept of [
+      'drone-dji:GimbalYawDegree="+12.30"',
+      'tiff:Model="M3 GPS=1"',
+      "<photoshop:City>Berlin</photoshop:City>",
+      "<Iptc4xmpExt:CountryName>Germany</Iptc4xmpExt:CountryName>",
+      "<dc:description>Version 52.5200, 13.4050</dc:description>",
+      '<?xpacket end="w"?>',
+    ]) {
+      expect(text).toContain(kept);
+    }
+    expect(await stripped(result)).toBeNull();
+  });
+
+  it("looks through XMP in time that grows with its size, broken or not", async () => {
+    const filled = (piece: string) => piece.repeat(Math.ceil((4 * 1024 * 1024) / piece.length));
+    const packets = [
+      filled("<exif:GPSa>"),
+      filled("<exif:GPSa"),
+      filled(' exif:GPSa="'),
+      filled("<photoshop:a>"),
+      filled("<a b='"),
+      filled("gps "),
+      `<exif:GPSa>${filled("</exif:GPSab>")}`,
+      filled('<exif:GPSa b="1">52</exif:GPSa>'),
+    ];
+    const start = performance.now();
+    for (const packet of packets) await removeGps(fileOf(png(pngXmp(utf8(packet)))));
+    expect(performance.now() - start).toBeLessThan(2000 * packets.length);
+    // An element that never closes isn't taken for a clean one.
+    expect(await removeGps(fileOf(png(pngXmp(utf8("<exif:GPSa>52.5")))))).toBeNull();
+    expect(await stripped(png(pngXmp(utf8("<dc:title>Harbour"))))).toBeNull();
+  });
+
+  it("follows a GPS pointer typed as a directory", async () => {
+    const block = tiffBlock(camera);
+    const at = [...block.keys()].find((i) => block[i] === 0x25 && block[i + 1] === 0x88) ?? 0;
+    block[at + 2] = 13;
+    expect((await readBytes(jpeg(block)))?.gps).toBeDefined();
+    const result = await stripped(jpeg(block));
+    expect(result && (await readBytes(result))?.gps).toBeUndefined();
+  });
+
+  it("removes single GPS texts of a PNG", async () => {
+    const file = png(
+      pngChunk("tEXt", utf8("exif:GPSLatitude\x0052/1, 31/1, 1234/100")),
+      pngChunk("tEXt", utf8("exif:Make\0FUJIFILM")),
+    );
+    const result = await stripped(file);
+    if (!result) throw new Error("expected removal");
+    expect(latin1(result)).not.toContain("1234/100");
+    expect(latin1(result)).toContain("exif:Make\0FUJIFILM");
+    expect(chunksOf(result).every((chunk) => chunk.crcOk)).toBe(true);
+    expect(await stripped(result)).toBeNull();
+  });
+
+  it("finds a JPEG's EXIF after fill bytes, in later images and in an appended video", async () => {
+    const photo = jpeg(tiffBlock(camera), XMP);
+    const filled = joined([
+      photo.subarray(0, 2),
+      new Uint8Array(5000).fill(0xff),
+      photo.subarray(2),
+    ]);
+    const clean = jpeg(tiffBlock({ ...camera, gps: [] }));
+    const video = joined([
+      utf8("....ftypmp42"),
+      new Uint8Array([0, 0, 0, 30, 0xa9]),
+      utf8("xyz"),
+      new Uint8Array([0, 18, 0x15, 0xc7]),
+      utf8("+52.5200+013.4100/"),
+      utf8("rest"),
+    ]);
+    const padding = new Uint8Array(3 * 1024 * 1024);
+    for (const file of [filled, joined([clean, photo]), joined([clean, padding, photo, video])]) {
+      const result = await stripped(file);
+      if (!result) throw new Error("expected removal");
+      const last = result.subarray(latin1(file).lastIndexOf("Exif") - 6);
+      expect((await readBytes(joined([new Uint8Array([0xff, 0xd8]), last])))?.gpsRemoved).toBe(
+        true,
+      );
+      expect(latin1(result)).not.toMatch(/52,31\.2N|\+52\.5200/);
+      expect(await stripped(result)).toBeNull();
+    }
+    expect(await stripped(joined([clean, padding, clean]))).toBeNull();
+  });
+
+  it("touches nothing a GPS pointer leads to unless it's a GPS directory of its own", async () => {
+    const stale = tiffBlock(camera);
+    // GPS tags start at 0 and end at 31: a directory with others isn't one.
+    stale[1024 + 2] = 0x40;
+    expect(await removeGps(fileOf(stale))).toBeNull();
+    // The strip with the picture reaches over the GPS directory.
+    const picture = tiffBlock({
+      ...camera,
+      image: [
+        ...camera.image,
+        [0x0111, { type: "long", values: [900] }],
+        [0x0117, { type: "long", values: [400] }],
+      ],
+    });
+    expect(await removeGps(fileOf(picture))).toBeNull();
+    // A pointer past the end leads nowhere.
+    const beyond = tiffBlock(camera);
+    const at = [...beyond.keys()].find((i) => beyond[i] === 0x25 && beyond[i + 1] === 0x88) ?? 0;
+    new DataView(beyond.buffer).setUint32(at + 8, 1 << 24, true);
+    expect(await stripped(beyond)).toBeNull();
+  });
+
+  it("counts a file as checked only when it could be read", async () => {
+    const short = photoFile(1000, async () => new Uint8Array(10));
+    await expect(removeGps(short)).rejects.toThrow("couldn't be read");
+    const bytes = png(...IMAGE_DATA, pngChunk("eXIf", tiffBlock(camera)));
+    const outOfMemory = photoFile(bytes.length, async (start, end) => {
+      if (start > 1024 * 1024) throw new RangeError("Array buffer allocation failed");
+      return bytes.slice(start, end);
+    });
+    expect(await removeGps(outOfMemory)).toBeNull();
+  });
+
+  it("asks for the bytes of a file in order, once", async () => {
+    const bytes = png(...IMAGE_DATA, pngChunk("eXIf", tiffBlock(camera)));
+    const asked: [number, number][] = [];
+    const file = photoFile(bytes.length, async (start, end) => {
+      asked.push([start, end]);
+      return bytes.slice(start, end);
+    });
+    expect(await removeGps(file)).not.toHaveLength(0);
+    expect(asked.length).toBeGreaterThan(1);
+    for (const [i, [start]] of asked.entries()) {
+      expect(start).toBeGreaterThanOrEqual(asked[i - 1]?.[1] ?? 0);
+    }
+  });
+
+  it("passes on failures to read the file", async () => {
+    const file = photoFile(100, async () => {
+      throw new Error("offline");
+    });
+    await expect(removeGps(file)).rejects.toThrow("offline");
   });
 });

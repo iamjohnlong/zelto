@@ -93,7 +93,12 @@ export function BulkActions(props: {
       const [first] = failed;
       const succeeded = done.length;
       // Deleted entries are in the trash: the toast offers Undo (components/trash).
-      if (action.type === "delete" && failed.length === 0) toastMovedToTrash(done, restoreTrashed);
+      if (action.type === "delete" && failed.length === 0)
+        toastMovedToTrash(
+          done,
+          restoreTrashed,
+          workspace().permissions.includes("content:publish"),
+        );
       else
         toast(
           t("bulkActions.entries", {

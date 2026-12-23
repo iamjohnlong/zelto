@@ -118,26 +118,32 @@ export function queryDepth(document: DocumentNode, operation: OperationDefinitio
         : [],
     ),
   );
-  const depthOf = (selectionSet: SelectionSetNode | undefined, seen: Set<string>): number => {
+  /** Each fragment's depth, worked out once however often it's spread. */
+  const known = new Map<string, number>();
+  const fragmentDepth = (name: string): number => {
+    const found = known.get(name);
+    if (found !== undefined) return found;
+    // A fragment spread inside itself is invalid; validation reports it.
+    known.set(name, 0);
+    const depth = depthOf(fragments.get(name)?.selectionSet);
+    known.set(name, depth);
+    return depth;
+  };
+  const depthOf = (selectionSet: SelectionSetNode | undefined): number => {
     let depth = 0;
     for (const selection of selectionSet?.selections ?? []) {
       if (selection.kind === Kind.FIELD) {
         if (selection.name.value.startsWith("__")) continue;
-        depth = Math.max(depth, 1 + depthOf(selection.selectionSet, seen));
+        depth = Math.max(depth, 1 + depthOf(selection.selectionSet));
       } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-        depth = Math.max(depth, depthOf(selection.selectionSet, seen));
+        depth = Math.max(depth, depthOf(selection.selectionSet));
       } else {
-        const name = selection.name.value;
-        const fragment = fragments.get(name);
-        // A fragment spread inside itself is invalid; validation reports it.
-        if (fragment && !seen.has(name)) {
-          depth = Math.max(depth, depthOf(fragment.selectionSet, new Set([...seen, name])));
-        }
+        depth = Math.max(depth, fragmentDepth(selection.name.value));
       }
     }
     return depth;
   };
-  return depthOf(operation.selectionSet, new Set());
+  return depthOf(operation.selectionSet);
 }
 
 /**
@@ -157,8 +163,8 @@ export interface GraphQLContext {
   /** The stage read when a query doesn't name one (preview tokens: DRAFT). */
   defaultStage?: string;
   views: QueryScope["views"];
-  /** The caller's content permissions (lib/contentRules.ts); absent for public reads. */
-  guard?: ContentGuard;
+  /** The caller's content permissions (lib/contentRules.ts); null for reads without a token. */
+  guard: ContentGuard | null;
   /** Remote data of the request (lib/remoteContent.ts); absent where it can't be fetched. */
   remote?: RemoteContext;
   /** What the read touched, for its cache headers and surrogate keys (lib/delivery.ts). */
@@ -929,9 +935,14 @@ export function buildContentSchema(
             };
             fields.documentInStages = {
               type: nonNull(new GraphQLList(nonNull(stageEnum))),
-              // A deleted stage's documents linger until its purge finishes; they're not in the enum.
+              // Of the stages the reader may read. A deleted stage's documents linger until its
+              // purge finishes; they're not in the enum.
               resolve: (s) =>
-                viewOf(s).documentInStages.filter((stage) => stageEnum.getValue(stage)),
+                viewOf(s).documentInStages.filter(
+                  (stage) =>
+                    stageEnum.getValue(stage) &&
+                    (s.scope.readable?.(viewOf(s).modelApiId, stage) ?? true),
+                ),
             };
             if (!publicModels) {
               fields.workflowStep = {
@@ -1044,7 +1055,7 @@ export function buildContentSchema(
             // Remote and external reference fields resolve through their source (lib/remoteGraphql.ts).
             fields[field.apiId] =
               field.type === "remote" || field.type === "externalReference"
-                ? remoteFieldConfig(remoteParts, field, JsonScalar)
+                ? remoteFieldConfig(remoteParts, model, field, JsonScalar)
                 : userField(model, field);
           }
           return fields;

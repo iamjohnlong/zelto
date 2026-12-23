@@ -35,7 +35,7 @@ pnpm --filter @zelto/example-starter-sveltekit start:dev
 pnpm --filter @zelto/example-starter-nuxt start:dev
 ```
 
-Each needs the deployment's **HTTP actions URL** (`ZELTO_URL`, `https://<deployment>.convex.site`; `http://127.0.0.1:3211` locally) and an API token that reads published content (`ZELTO_TOKEN`). For live updates they also take the **Convex deployment URL** and a published-only token under the framework's public prefix (`NEXT_PUBLIC_`, `PUBLIC_`, `NUXT_PUBLIC_`): that token ships to the browser. Each README lists its variables, its preview URL template and its deploy notes.
+Each needs the deployment's **HTTP actions URL** (`ZELTO_URL`, `https://<deployment>.convex.site`; `http://127.0.0.1:3211` locally) and an API token that reads published content (`ZELTO_TOKEN`). For live updates they also take the **Convex deployment URL** and a published-only token under the framework's public prefix (`NEXT_PUBLIC_`, `PUBLIC_`, `NUXT_PUBLIC_`): that token ships to the browser. The Studio's address (`…ZELTO_STUDIO_URL`, same prefix; `VITE_ZELTO_STUDIO_URL` in the TanStack Start starter) is optional: with it, text hovered in preview mode links to its field in that Studio, and to no other. Each README lists its variables, its preview URL template and its deploy notes.
 
 `pnpm typecheck` and `pnpm build` (Turborepo) cover all five. None of their builds needs to reach Zelto.
 
@@ -83,11 +83,12 @@ Import the repository as a new Vercel project and set **Root Directory** to `exa
 
 Set these for Production and Preview. `VITE_` variables are written into the build, so changing one takes a redeploy.
 
-| Variable           | Value                                                                                                                                                                                                         |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VITE_ZELTO_URL`   | The Convex deployment URL, `https://<deployment>.convex.cloud`.                                                                                                                                               |
-| `VITE_ZELTO_TOKEN` | An API token that reads **published** content only (Studio → **Settings → API tokens**). It ships to the browser for live updates.                                                                            |
-| `ZELTO_URL`        | The HTTP actions URL, `https://<deployment>.convex.site`, where asset URLs point. Optional on Convex Cloud, where it's derived from `VITE_ZELTO_URL`; set it for a custom domain or a self-hosted deployment. |
+| Variable                | Value                                                                                                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_ZELTO_URL`        | The Convex deployment URL, `https://<deployment>.convex.cloud`.                                                                                                                                               |
+| `VITE_ZELTO_TOKEN`      | An API token that reads **published** content only (Studio → **Settings → API tokens**). It ships to the browser for live updates.                                                                            |
+| `ZELTO_URL`             | The HTTP actions URL, `https://<deployment>.convex.site`, where asset URLs point. Optional on Convex Cloud, where it's derived from `VITE_ZELTO_URL`; set it for a custom domain or a self-hosted deployment. |
+| `VITE_ZELTO_STUDIO_URL` | Optional: the Studio's address, which edit links in preview mode open.                                                                                                                                        |
 
 Preview mode needs nothing more. The Studio adds a short-lived preview token to the preview URL (`?preview={token}`), the site uses it instead of `VITE_ZELTO_TOKEN` for that visit, and its reads return drafts. Preview tokens expire on their own (two hours for the editor's preview sheet, up to a week for shared links), so nothing secret is stored on Vercel.
 
@@ -153,7 +154,7 @@ A domain that another domain redirects to can't move until that redirect does: m
 
 - **`@zelto/client`.** The four framework starters read over HTTP with [`createHttpClient`](./CONTENT-API.md#http-client), so the API token stays on the server, and use the live client only in the browser, through `onContentChange`, as a signal to fetch again. The TanStack Start starter uses the live client for everything.
 - **The same queries.** `queries.ts` and the generated `zelto.gen.ts` are identical in all five. Typegen reads `.ts` and `.tsx` files, so the Astro, Svelte and Vue starters keep queries in a `.ts` module.
-- **Preview.** A preview token replaces the site's token for the visit: reads return drafts with stega, `data-zelto-*` attributes mark images and blocks, and `enableVisualEditing()` runs in preview mode only. The published pages have none of it.
+- **Preview.** A preview token replaces the site's token for the visit: reads return drafts with stega, `data-zelto-*` attributes mark images and blocks, and `enableVisualEditing()` runs in preview mode only, with the Studio's address as `studioOrigins`. The preview routes' `to` parameter only ever leads to a path on the site itself. The published pages have none of it.
 - **Rich text.** One walk over the document (`packages/client/src/richTextRender.ts`) backs the React, Solid and Vue components, the neutral tree, and the same output as `richTextToHtml` ([RICH-TEXT.md](./RICH-TEXT.md#rendering-on-a-site)).
 
 ## Toolchain notes

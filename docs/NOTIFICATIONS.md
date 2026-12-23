@@ -13,7 +13,12 @@ Zelto notifies people in the Studio's bell (live) and, when the deployment can s
 | Tasks due soon, overdue     | The assignees (the creator when nobody is assigned)                                              |
 | Completed tasks             | The task's creator                                                                               |
 | Failed scheduled publishing | Whoever scheduled the publish or unpublish, or ran the [release](./PUBLISHING.md), when it fails |
+| Changed schedules           | Whoever [scheduled](./PUBLISHING.md#scheduling) it, when someone else changes, moves or stops it |
 | AI budget warnings          | Project owners, when AI usage reaches 80% of the monthly [budget](./USAGE.md)                    |
+
+A notification goes only to someone who may read what it's about at that moment: an active member of the project with `content:read`, whose [content rules](./PERMISSIONS.md) let them read the entry and whose role doesn't hide the field a comment or task is on. Others aren't notified, and nobody is told. A workflow notification names the entry only to people who can read its title. AI budget warnings aren't about content, so they only take being a member.
+
+The bell counts what it shows: the unread ones among your latest 30 notifications, without those you can no longer read. **Mark all read** marks every notification you have, shown or not.
 
 ## Preferences
 
@@ -23,13 +28,15 @@ Zelto notifies people in the Studio's bell (live) and, when the deployment can s
 - **Email**: the bell, and an email.
 - **Off**: nowhere.
 
-By default every kind is emailed except completed tasks. Turning on the **daily digest** collects the emails into one a day, sent at 08:00 UTC; the bell is unchanged.
+By default every kind is emailed except completed tasks. Turning on the **daily digest** collects the emails into one a day, sent at 08:00 UTC; the bell is unchanged. One digest holds at most 200 notifications; more come in further emails.
 
-Emails go to the verified email address of one of your sign-in methods (OAuth, magic link, SSO). To use another address, add it on the Account page: Zelto emails it a confirmation link, and nothing else goes there until the link's button is pressed (the link works for 3 days).
+Emails go to the verified email address of one of your sign-in methods (OAuth, magic link, SSO). To use another address, add it on the Account page: Zelto emails it a confirmation link, and nothing else goes there until the link's button is pressed (the link works for 3 days). A person can ask for 5 confirmation emails an hour, whatever the addresses.
 
 ## Batching
 
 Nobody gets more than one email per kind and entry (or task, or project for project-wide kinds) every 10 minutes. The first notification is emailed at once; the ones that follow within 10 minutes wait and go out together, as one email ("… and 2 more"), when the window ends.
+
+Whether the recipient may still read each item is checked again when an email or digest goes out. Items about a comment or task deleted in the meantime are left out too, and an email with nothing left to say isn't sent.
 
 ## Unsubscribing
 
@@ -44,7 +51,7 @@ The links are signed with a secret of the install (`ZELTO_EMAIL_SECRET`, or one 
 
 In **Settings → Members → Invite people**, entering an email address offers **Send invitation email** (on by default when email is set up). The invitee gets an email with the project, the role, who invited them and the link; the inviter still sees the link once, to copy. Pending invitations that were emailed show an **Emailed** badge. Without email set up the form says so and the invitation is a link to share, as before. The management API and SCIM/SSO provisioning are unchanged.
 
-Opening the link signed out leads to the sign-in page, which offers **Create account** even when sign-ups are invite-only: the new account is created from the invitation (one account per link, while it is unexpired and not revoked), then joins the project when the invite page accepts it. See [AUTH.md](./AUTH.md#sign-up-policy).
+Opening the link signed out leads to the sign-in page, which offers **Create account** even when sign-ups are invite-only: the new account is created from the invitation (one account per link, while it is unexpired and not revoked, and its sender may still invite people with that role), then joins the project when the invite page accepts it. See [AUTH.md](./AUTH.md#sign-up-policy).
 
 ## Setting up email
 

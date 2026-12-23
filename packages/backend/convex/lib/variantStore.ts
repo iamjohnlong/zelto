@@ -2,7 +2,8 @@ import { type ModelDef, type StoredData, variantFields } from "@zelto/core";
 import { getConvexSize, type Value } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { MAX_DOCUMENT_DATA_BYTES, NEUTRAL_LOCALE } from "./entryStore";
+import { clearAssetUsage, insertAssetUsage } from "./assetUsage";
+import { fieldLivesIn, MAX_DOCUMENT_DATA_BYTES, NEUTRAL_LOCALE } from "./entryStore";
 import { fail } from "./errors";
 
 /**
@@ -78,11 +79,24 @@ export function mergeVariantDocs(
   return merged;
 }
 
+/** Rebuilds the usage rows (lib/assetUsage.ts) of the assets a variant's document embeds. */
+export async function trackVariantAssets(
+  ctx: MutationCtx,
+  doc: Omit<Doc<"variantDocuments">, "_id" | "_creationTime">,
+  model: ModelDef,
+): Promise<void> {
+  await clearAssetUsage(ctx, doc);
+  await insertAssetUsage(ctx, doc, { ...model, fields: variantFields(model) }, (field) =>
+    fieldLivesIn(field, doc.locale),
+  );
+}
+
 /** Creates or replaces the document of (variant, stage, locale). */
 export async function writeVariantDocument(
   ctx: MutationCtx,
   args: {
     variant: Doc<"entryVariants">;
+    model: ModelDef;
     stage: string;
     locale: string;
     data: StoredData;
@@ -91,7 +105,7 @@ export async function writeVariantDocument(
     publishedAt?: number;
   },
 ): Promise<void> {
-  const { variant, stage, locale, data, userId, now, publishedAt } = args;
+  const { variant, model, stage, locale, data, userId, now, publishedAt } = args;
   const size = getConvexSize(data as Value);
   if (size > MAX_DOCUMENT_DATA_BYTES) {
     fail(
@@ -100,7 +114,14 @@ export async function writeVariantDocument(
       { locale, size },
     );
   }
-  const fields = {
+  const doc = {
+    projectId: variant.projectId,
+    environmentId: variant.environmentId,
+    modelId: variant.modelId,
+    entryId: variant.entryId,
+    variantId: variant._id,
+    stage,
+    locale,
     data,
     updatedAt: now,
     updatedBy: userId,
@@ -112,20 +133,18 @@ export async function writeVariantDocument(
       q.eq("variantId", variant._id).eq("stage", stage).eq("locale", locale),
     )
     .unique();
-  if (existing) {
-    await ctx.db.patch(existing._id, fields);
-    return;
-  }
-  await ctx.db.insert("variantDocuments", {
-    projectId: variant.projectId,
-    environmentId: variant.environmentId,
-    modelId: variant.modelId,
-    entryId: variant.entryId,
-    variantId: variant._id,
-    stage,
-    locale,
-    ...fields,
-  });
+  if (existing) await ctx.db.patch(existing._id, doc);
+  else await ctx.db.insert("variantDocuments", doc);
+  await trackVariantAssets(ctx, doc, model);
+}
+
+/** Deletes a variant's document of one stage and locale. */
+export async function deleteVariantDocument(
+  ctx: MutationCtx,
+  doc: Doc<"variantDocuments">,
+): Promise<void> {
+  await clearAssetUsage(ctx, doc);
+  await ctx.db.delete(doc._id);
 }
 
 /** Deletes a variant with its documents in every stage and its versions. */
@@ -140,7 +159,8 @@ export async function deleteVariantEverywhere(
       .withIndex("by_variant_revision", (q) => q.eq("variantId", variantId))
       .collect(),
   ]);
-  for (const row of [...docs, ...versions]) await ctx.db.delete(row._id);
+  for (const doc of docs) await deleteVariantDocument(ctx, doc);
+  for (const version of versions) await ctx.db.delete(version._id);
   await ctx.db.delete(variantId);
 }
 
@@ -176,19 +196,22 @@ export async function segmentIdMap(
 
 /**
  * Copies an entry's variants, with their documents in every stage and optionally their versions,
- * onto `target` (environment clones). Variant fields hold no links, so data copies as it is.
- * Skipped when `target` has variants already, which keeps a retried batch idempotent.
+ * onto `target` (environment clones); `mapData` points what their rich text embeds at the
+ * clone's entries and assets. Skipped when `target` has variants already, which keeps a retried
+ * batch idempotent.
  */
 export async function copyEntryVariants(
   ctx: MutationCtx,
   args: {
     sourceEntryId: Id<"entries">;
     target: Doc<"entries">;
+    model: ModelDef;
     segments: Map<string, Id<"segments">>;
+    mapData: (data: StoredData) => Promise<StoredData>;
     includeVersions: boolean;
   },
 ): Promise<{ variants: number; documents: number; versions: number }> {
-  const { target, segments } = args;
+  const { target, model, segments, mapData } = args;
   const counts = { variants: 0, documents: 0, versions: 0 };
   if ((await entryVariants(ctx, target._id)).length > 0) return counts;
   for (const { _id, _creationTime, ...variant } of await entryVariants(ctx, args.sourceEntryId)) {
@@ -201,13 +224,16 @@ export async function copyEntryVariants(
     });
     counts.variants += 1;
     for (const { _id: _doc, _creationTime: _t, ...doc } of await allVariantDocs(ctx, _id)) {
-      await ctx.db.insert("variantDocuments", {
+      const copy = {
         ...doc,
         projectId: target.projectId,
         environmentId: target.environmentId,
         entryId: target._id,
         variantId,
-      });
+        data: await mapData(doc.data),
+      };
+      await ctx.db.insert("variantDocuments", copy);
+      await trackVariantAssets(ctx, copy, model);
       counts.documents += 1;
     }
     if (!args.includeVersions) continue;
@@ -222,6 +248,7 @@ export async function copyEntryVariants(
         environmentId: target.environmentId,
         entryId: target._id,
         variantId,
+        data: await mapData(version.data),
       });
       counts.versions += 1;
     }

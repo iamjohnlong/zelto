@@ -9,11 +9,12 @@ import {
   internalQuery,
   type QueryCtx,
 } from "./_generated/server";
-import { insertAsset, replaceAssetFile } from "./assets";
+import { insertAsset, replaceAssetFile, requireReplace } from "./assets";
 import { requirePermission } from "./lib/access";
 import {
   abortMultipart,
   defaultBackend,
+  deleteFileIfUnused,
   hashObject,
   listParts,
   maxAssetBytes,
@@ -26,9 +27,12 @@ import {
   presignPut,
   r2,
   storedFileV,
+  UPLOAD_URL_SECONDS,
 } from "./lib/assetStorage";
 import { keepsLocation } from "./lib/assetStorageSettings";
+import { type AssetVisibility, assetVisibilityV } from "./lib/assetsSchema";
 import { fail } from "./lib/errors";
+import { objectHeaders } from "./lib/fileHeaders";
 import { mutation } from "./lib/functions";
 import { completeMultipartUpload, createMultipartUpload } from "./lib/s3Multipart";
 
@@ -50,6 +54,8 @@ import { completeMultipartUpload, createMultipartUpload } from "./lib/s3Multipar
 const UPLOAD_LIFETIME_MS = 24 * 60 * 60 * 1000;
 /** Part URLs signed per request. */
 const MAX_PART_URLS = 100;
+/** When a finished upload's key is emptied again: its URL has expired, and a late PUT is through. */
+const SWEEP_AFTER_MS = 2 * UPLOAD_URL_SECONDS * 1000;
 
 const startResultV = v.union(
   v.object({
@@ -62,6 +68,8 @@ const startResultV = v.union(
     method: v.literal("put"),
     uploadId: v.id("assetUploads"),
     url: v.string(),
+    /** The headers to send with the file: they're part of the URL's signature. */
+    headers: v.record(v.string(), v.string()),
     keepLocation: v.boolean(),
   }),
   v.object({
@@ -76,20 +84,44 @@ const startResultV = v.union(
 /** Checks the caller may upload into the environment (or replace the asset's file). */
 export const uploadAccess = internalQuery({
   args: { environmentId: v.id("environments"), replaceAssetId: v.optional(v.id("assets")) },
-  returns: v.object({ keepLocation: v.boolean() }),
+  returns: v.object({ keepLocation: v.boolean(), visibility: v.optional(assetVisibilityV) }),
   handler: async (ctx, args) => {
     const environment = await ctx.db.get(args.environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
+    let visibility: AssetVisibility | undefined;
     if (args.replaceAssetId) {
       const asset = await ctx.db.get(args.replaceAssetId);
       if (!asset || asset.environmentId !== environment._id) fail("NOT_FOUND", "Asset not found");
-      await requirePermission(ctx, environment.projectId, "content:update");
+      visibility = asset.visibility;
+      await requireReplace(ctx, asset);
     } else {
       await requirePermission(ctx, environment.projectId, "content:create");
     }
-    return { keepLocation: await keepsLocation(ctx, environment.projectId) };
+    return {
+      keepLocation: await keepsLocation(ctx, environment.projectId),
+      ...(visibility ? { visibility } : {}),
+    };
   },
 });
+
+/**
+ * Fails unless the caller may add assets to the project or, with `replaceAssetId`, replace that
+ * asset's file. Checked again at every step: the asset may be published while a file uploads.
+ */
+async function requireUpload(
+  ctx: QueryCtx,
+  projectId: Id<"projects">,
+  replaceAssetId: Id<"assets"> | undefined,
+): Promise<{ userId: string; replaced: Doc<"assets"> | null }> {
+  if (!replaceAssetId) {
+    const { userId } = await requirePermission(ctx, projectId, "content:create");
+    return { userId, replaced: null };
+  }
+  const replaced = await ctx.db.get(replaceAssetId);
+  if (!replaced) fail("NOT_FOUND", "Asset not found");
+  const { userId } = await requireReplace(ctx, replaced);
+  return { userId, replaced };
+}
 
 export const record = internalMutation({
   args: {
@@ -106,11 +138,7 @@ export const record = internalMutation({
   handler: async (ctx, args) => {
     const environment = await ctx.db.get(args.environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
-    const { userId } = await requirePermission(
-      ctx,
-      environment.projectId,
-      args.replaceAssetId ? "content:update" : "content:create",
-    );
+    const { userId } = await requireUpload(ctx, environment.projectId, args.replaceAssetId);
     const expiresAt = Date.now() + UPLOAD_LIFETIME_MS;
     const uploadId = await ctx.db.insert("assetUploads", {
       ...args,
@@ -135,7 +163,7 @@ export const start = action({
   },
   returns: startResultV,
   handler: async (ctx, args): Promise<Infer<typeof startResultV>> => {
-    const { keepLocation } = await ctx.runQuery(internal.assetUploads.uploadAccess, {
+    const { keepLocation, visibility } = await ctx.runQuery(internal.assetUploads.uploadAccess, {
       environmentId: args.environmentId,
       ...(args.replaceAssetId ? { replaceAssetId: args.replaceAssetId } : {}),
     });
@@ -152,7 +180,7 @@ export const start = action({
     }
     const fileName = args.fileName.trim().slice(0, 255) || "file";
     const contentType = args.contentType.trim() || "application/octet-stream";
-    const objectKey = newObjectKey(fileName);
+    const objectKey = newObjectKey(fileName, visibility);
     const recorded = {
       environmentId: args.environmentId,
       objectKey,
@@ -164,7 +192,8 @@ export const start = action({
     if (args.size <= multipartThreshold()) {
       const uploadId = await ctx.runMutation(internal.assetUploads.record, recorded);
       const url = await presignPut(objectKey, { size: args.size, contentType });
-      return { method: "put" as const, uploadId, url, keepLocation };
+      const headers = objectHeaders(contentType);
+      return { method: "put" as const, uploadId, url, headers, keepLocation };
     }
     const partSize = partSizeFor(args.size);
     const multipartId = await createMultipartUpload(objectKey, contentType);
@@ -187,14 +216,10 @@ export const start = action({
 async function ownUpload(ctx: QueryCtx, uploadId: Id<"assetUploads">) {
   const upload = await ctx.db.get(uploadId);
   if (!upload) fail("NOT_FOUND", "The upload has expired; upload the file again");
-  const { userId } = await requirePermission(
-    ctx,
-    upload.projectId,
-    upload.replaceAssetId ? "content:update" : "content:create",
-  );
+  const { userId, replaced } = await requireUpload(ctx, upload.projectId, upload.replaceAssetId);
   if (upload.createdBy !== userId)
     fail("NOT_FOUND", "The upload has expired; upload the file again");
-  return { upload, userId };
+  return { upload, userId, replaced };
 }
 
 const partCountOf = (upload: Doc<"assetUploads">) =>
@@ -237,10 +262,13 @@ export const uploadOf = internalQuery({
     multipartId: v.optional(v.string()),
     partSize: v.optional(v.number()),
     keepLocation: v.boolean(),
+    /** Who may fetch the asset whose file this replaces, which decides the bucket. */
+    visibility: v.optional(assetVisibilityV),
   }),
   handler: async (ctx, { uploadId }) => {
-    const { upload } = await ownUpload(ctx, uploadId);
+    const { upload, replaced } = await ownUpload(ctx, uploadId);
     return {
+      ...(replaced?.visibility ? { visibility: replaced.visibility } : {}),
       objectKey: upload.objectKey,
       size: upload.size,
       keepLocation: await keepsLocation(ctx, upload.projectId),
@@ -334,8 +362,14 @@ export const finish = action({
     }
     const info = await objectInfo(ctx, upload.objectKey);
     if (!info) fail("NOT_FOUND", "The upload wasn't found; upload the file again");
+    // The URL of a single PUT outlives this: what's sent to it again belongs to no asset.
+    if (!upload.multipartId) {
+      await ctx.scheduler.runAfter(SWEEP_AFTER_MS, internal.assetUploads.sweep, {
+        objectKey: upload.objectKey,
+      });
+    }
     if (info.size !== upload.size) {
-      await r2().deleteObject(ctx, upload.objectKey);
+      await r2(upload.objectKey).deleteObject(ctx, upload.objectKey);
       await ctx.runMutation(internal.assetUploads.drop, { uploadId });
       fail("VALIDATION_FAILED", "The uploaded file isn't the size it was announced with");
     }
@@ -345,26 +379,27 @@ export const finish = action({
     // copy: the hash and size are the committed object's own.
     let objectKey = upload.objectKey;
     if (!upload.multipartId) {
-      objectKey = newObjectKey(upload.objectKey.split("/").at(-1) ?? "file");
-      await moveObject(ctx, upload.objectKey, objectKey);
-      await r2().syncMetadata(ctx, objectKey);
+      objectKey = newObjectKey(upload.objectKey.split("/").at(-1) ?? "file", upload.visibility);
+      await moveObject(ctx, upload.objectKey, objectKey, upload.contentType);
     }
-    const { sha256, size } = await hashObject(objectKey);
-    if (size !== upload.size) {
-      await r2().deleteObject(ctx, objectKey);
+    const ref = { objectKey };
+    try {
+      if (!upload.multipartId) await r2(objectKey).syncMetadata(ctx, objectKey);
+      const { sha256, size } = await hashObject(objectKey);
+      if (size !== upload.size) {
+        fail("VALIDATION_FAILED", "The uploaded file isn't the size it was announced with");
+      }
+      return await ctx.runMutation(internal.assetUploads.commit, {
+        uploadId,
+        file: { ref, size, sha256, contentType: upload.contentType },
+        ...rest,
+      });
+    } catch (error) {
+      // The upload is used up, so an object that didn't become an asset's file goes.
+      await deleteFileIfUnused(ctx, ref);
       await ctx.runMutation(internal.assetUploads.drop, { uploadId });
-      fail("VALIDATION_FAILED", "The uploaded file isn't the size it was announced with");
+      throw error;
     }
-    return await ctx.runMutation(internal.assetUploads.commit, {
-      uploadId,
-      file: {
-        ref: { objectKey },
-        size,
-        sha256,
-        contentType: upload.contentType,
-      },
-      ...rest,
-    });
   },
 });
 
@@ -379,13 +414,15 @@ export const commit = internalMutation({
   },
   returns: v.object({ assetId: v.id("assets"), duplicate: v.boolean() }),
   handler: async (ctx, { uploadId, file, folderId, ...preview }) => {
-    const { upload, userId } = await ownUpload(ctx, uploadId);
+    const { upload, userId, replaced } = await ownUpload(ctx, uploadId);
     await ctx.db.delete(upload._id);
-    if (upload.replaceAssetId) {
-      const asset = await ctx.db.get(upload.replaceAssetId);
-      if (!asset) fail("NOT_FOUND", "Asset not found");
-      await replaceAssetFile(ctx, asset, userId, { ...preview, file, fileName: upload.fileName });
-      return { assetId: asset._id, duplicate: false };
+    if (replaced) {
+      await replaceAssetFile(ctx, replaced, userId, {
+        ...preview,
+        file,
+        fileName: upload.fileName,
+      });
+      return { assetId: replaced._id, duplicate: false };
     }
     const environment = await ctx.db.get(upload.environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
@@ -423,6 +460,16 @@ export const expiring = internalQuery({
   },
 });
 
+/** Deletes whatever is at the key of a finished upload; the asset's file is at another one. */
+export const sweep = internalAction({
+  args: { objectKey: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { objectKey }): Promise<null> => {
+    await r2(objectKey).deleteObject(ctx, objectKey);
+    return null;
+  },
+});
+
 /** Removes an upload that wasn't finished within a day: its parts, or its object. */
 export const expire = internalAction({
   args: { uploadId: v.id("assetUploads") },
@@ -431,7 +478,7 @@ export const expire = internalAction({
     const upload = await ctx.runQuery(internal.assetUploads.expiring, { uploadId });
     if (!upload) return null;
     if (upload.multipartId) await abortMultipart(upload.objectKey, upload.multipartId);
-    else await r2().deleteObject(ctx, upload.objectKey);
+    else await r2(upload.objectKey).deleteObject(ctx, upload.objectKey);
     await ctx.runMutation(internal.assetUploads.drop, { uploadId });
     return null;
   },

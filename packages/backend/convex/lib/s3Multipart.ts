@@ -1,3 +1,4 @@
+import { objectHeaders } from "./fileHeaders";
 import { objectUrl, type S3Target, signRequest } from "./sigv4";
 
 /**
@@ -7,14 +8,36 @@ import { objectUrl, type S3Target, signRequest } from "./sigv4";
  * complete, copy) are made here; the R2 component and presigned URLs cover the rest.
  */
 
-/** The bucket of the R2 component's settings: path-style for IP endpoints, as the SDK does. */
-export function r2Target(): S3Target {
+/** Object keys that live in the private bucket start with this; all others are in the main one. */
+export const PRIVATE_KEY_PREFIX = "private/";
+
+export const isPrivateKey = (key: string) => key.startsWith(PRIVATE_KEY_PREFIX);
+
+/**
+ * The bucket for files of assets that aren't public (`R2_PRIVATE_BUCKET`), or null without one.
+ * The main bucket's own name doesn't count: it may have a public address.
+ */
+export function privateBucket(): string | null {
+  const name = process.env.R2_PRIVATE_BUCKET;
+  return name && name !== process.env.R2_BUCKET ? name : null;
+}
+
+/** The bucket an object key lives in. Every operation on an object asks here. */
+export function bucketOf(key: string): string {
+  if (!isPrivateKey(key)) return process.env.R2_BUCKET ?? "";
+  const name = privateBucket();
+  if (!name) throw new Error("R2_PRIVATE_BUCKET isn't set, but private files are kept in it");
+  return name;
+}
+
+/** Where requests for `key` go: path-style for IP endpoints, as the SDK does. */
+function r2Target(key: string): S3Target {
   const endpoint = process.env.R2_ENDPOINT ?? "";
   const host = URL.canParse(endpoint) ? new URL(endpoint).hostname : "";
   return {
     endpoint,
     region: "auto",
-    bucket: process.env.R2_BUCKET ?? "",
+    bucket: bucketOf(key),
     pathStyle:
       process.env.R2_FORCE_PATH_STYLE === "true" ||
       /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
@@ -55,7 +78,7 @@ async function send(
   query: Record<string, string>,
   options: { body?: Uint8Array<ArrayBuffer>; headers?: Record<string, string> } = {},
 ): Promise<{ text: string; headers: Headers }> {
-  const target = r2Target();
+  const target = r2Target(key);
   const url = new URL(objectUrl(target, key));
   for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
   const headers = await signRequest({
@@ -87,7 +110,7 @@ export async function createMultipartUpload(key: string, contentType: string): P
     "POST",
     key,
     { uploads: "" },
-    { headers: { "content-type": contentType } },
+    { headers: objectHeaders(contentType) },
   );
   const uploadId = tag(text, "UploadId");
   if (!uploadId) throw new Error("The bucket didn't start the upload");
@@ -165,36 +188,71 @@ export async function uploadPart(
   return headers.get("etag") ?? "";
 }
 
-/** Copies a whole object of the bucket (up to 5 GB, S3's CopyObject limit) to `key`. */
-export async function copyObject(sourceKey: string, key: string): Promise<void> {
-  const target = r2Target();
+/** An object as a copy's source: its bucket (maybe another than the copy's) and encoded key. */
+const copySource = (key: string) =>
+  `/${bucketOf(key)}/${key.split("/").map(encodeURIComponent).join("/")}`;
+
+/**
+ * Copies a whole object (up to 5 GB, S3's CopyObject limit) to `key`, stored as `contentType`:
+ * the copy gets the headers that type has now, not the original's.
+ */
+export async function copyObject(
+  sourceKey: string,
+  key: string,
+  contentType: string,
+): Promise<void> {
   await send(
     "PUT",
     key,
     {},
     {
       headers: {
-        "x-amz-copy-source": `/${target.bucket}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`,
+        ...objectHeaders(contentType),
+        "x-amz-copy-source": copySource(sourceKey),
+        "x-amz-metadata-directive": "REPLACE",
       },
     },
   );
 }
 
-/** Copies a byte range of another object of the bucket into a part; returns its ETag. */
+/**
+ * Stores an object as a download where it is, by copying it onto itself with that header; its
+ * type and cache control stay. Does nothing when it's one already. Up to 5 GB, as `copyObject`.
+ */
+export async function storeAsDownload(key: string): Promise<void> {
+  const { headers } = await send("HEAD", key, {});
+  if (headers.get("content-disposition")?.startsWith("attachment")) return;
+  const cacheControl = headers.get("cache-control");
+  await send(
+    "PUT",
+    key,
+    {},
+    {
+      headers: {
+        "content-type": headers.get("content-type") ?? "application/octet-stream",
+        "content-disposition": "attachment",
+        ...(cacheControl ? { "cache-control": cacheControl } : {}),
+        "x-amz-copy-source": copySource(key),
+        "x-amz-metadata-directive": "REPLACE",
+      },
+    },
+  );
+}
+
+/** Copies a byte range of another object into a part; returns its ETag. */
 export async function uploadPartCopy(
   key: string,
   uploadId: string,
   partNumber: number,
   source: { key: string; start: number; end: number },
 ): Promise<string> {
-  const target = r2Target();
   const { text } = await send(
     "PUT",
     key,
     { partNumber: String(partNumber), uploadId },
     {
       headers: {
-        "x-amz-copy-source": `/${target.bucket}/${source.key.split("/").map(encodeURIComponent).join("/")}`,
+        "x-amz-copy-source": copySource(source.key),
         "x-amz-copy-source-range": `bytes=${source.start}-${source.end}`,
       },
     },

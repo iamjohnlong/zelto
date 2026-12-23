@@ -121,6 +121,12 @@ export const sha256Hex = (value: string) => createHash("sha256").update(value).d
 
 const quote = (value: unknown) => JSON.stringify(value);
 
+/**
+ * Whether the server shortened a webhook's URL to its origin, as it does for tokens that may not
+ * change settings. Stored URLs always have a path, if only `/`.
+ */
+export const hasShortUrl = (webhook: RemoteWebhook) => webhook.url === new URL(webhook.url).origin;
+
 /** The keys whose values differ between two objects of the same shape. */
 function changedKeys(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
@@ -387,6 +393,12 @@ export function planSettings(options: PlanSettingsOptions): SettingsPlan {
       }
       matched.add(current.id);
       const { id: _id, secretSha256: _secret, ...before } = current;
+      if (hasShortUrl(current)) {
+        notes.push(
+          `webhook ${quote(input.name)}: the token sees only its URL's origin; give it settings:write to compare the rest`,
+        );
+        if (new URL(desired.url).origin === current.url) before.url = desired.url;
+      }
       const keys = changedKeys(before, desired);
       if (secret !== undefined) keys.push(`secret (from $${input.secretEnv})`);
       if (keys.length > 0) {
@@ -685,7 +697,8 @@ function desiredWorkflow(
 
 /**
  * `pull`: the config sections that describe the live settings, named by apiId. Defaults are left
- * out; webhook secrets can't be (write `secretEnv` by hand).
+ * out; webhook secrets can't be (write `secretEnv` by hand). Webhooks are left out as a section
+ * when the token can't see their full URLs.
  */
 export function settingsToConfig(remote: RemoteSettings, snapshot: SchemaSnapshot): SettingsConfig {
   const validators = remote.settings.validators.map(
@@ -760,20 +773,24 @@ export function settingsToConfig(remote: RemoteSettings, snapshot: SchemaSnapsho
           : {}),
       }),
     ),
-    webhooks: live.webhooks.map(
-      (webhook): WebhookInput => ({
-        id: webhook.id,
-        name: webhook.name,
-        url: webhook.url,
-        ...(webhook.enabled ? {} : { enabled: false }),
-        events: webhook.events.filter((event): event is WebhookEvent =>
-          WEBHOOK_EVENTS.some((known) => known === event),
-        ),
-        ...(webhook.modelIds.length > 0 ? { models: webhook.modelIds.map(modelApiId) } : {}),
-        ...(webhook.stages.length > 0 ? { stages: webhook.stages } : {}),
-        ...(webhook.includePayload ? { includePayload: true } : {}),
-      }),
-    ),
+    ...(live.webhooks.some(hasShortUrl)
+      ? {}
+      : {
+          webhooks: live.webhooks.map(
+            (webhook): WebhookInput => ({
+              id: webhook.id,
+              name: webhook.name,
+              url: webhook.url,
+              ...(webhook.enabled ? {} : { enabled: false }),
+              events: webhook.events.filter((event): event is WebhookEvent =>
+                WEBHOOK_EVENTS.some((known) => known === event),
+              ),
+              ...(webhook.modelIds.length > 0 ? { models: webhook.modelIds.map(modelApiId) } : {}),
+              ...(webhook.stages.length > 0 ? { stages: webhook.stages } : {}),
+              ...(webhook.includePayload ? { includePayload: true } : {}),
+            }),
+          ),
+        }),
     workflows: live.workflows.map(
       (workflow): WorkflowInput => ({
         id: workflow.id,

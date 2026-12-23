@@ -274,6 +274,9 @@ function CommandBody(props: { onDone: () => void }) {
       <div class="flex items-center gap-3 border-b border-line px-4">
         <Icon name="search" class="size-[18px] text-muted" />
         <CommandInput
+          data-agent-confirm={
+            semantic() ? t("commandMenu.theTextIsSentToTheEmbeddingProvider") : undefined
+          }
           aria-label={t("commandMenu.searchTheProject")}
           placeholder={t("commandMenu.searchEntriesOrJumpToA")}
           class="h-14 flex-1 bg-transparent text-[0.9375rem] outline-none placeholder:text-muted"
@@ -285,6 +288,9 @@ function CommandBody(props: { onDone: () => void }) {
             size="sm"
             class="gap-1.5 text-[0.8125rem] aria-pressed:bg-brand-soft aria-pressed:text-brand"
             aria-pressed={semantic() ? "true" : "false"}
+            data-agent-confirm={
+              semantic() ? undefined : t("commandMenu.theTextIsSentToTheEmbeddingProvider")
+            }
             title={t("commandMenu.searchByMeaningInsteadOfWords")}
             onClick={() => setSemantic(!semantic())}
           >

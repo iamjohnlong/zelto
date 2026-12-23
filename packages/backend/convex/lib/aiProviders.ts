@@ -2,6 +2,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { fail } from "./errors";
+import { errorMessage } from "./log";
 
 /**
  * The language-model providers AI features can use, set up by the deployment's env vars, and
@@ -160,10 +161,31 @@ export const compatibleModel = (raw: { id: string }): ModelInfo => ({
   version: "",
 });
 
+/**
+ * A provider didn't give its model list. Every member's model picker can show the message: the
+ * provider's address and answer are the operator's, in `detail` for the logs.
+ */
+export class ModelListError extends Error {
+  constructor(
+    message: string,
+    readonly detail: string,
+  ) {
+    super(message);
+  }
+}
+
 async function listing(url: string, headers: Record<string, string>): Promise<unknown[]> {
-  const response = await fetch(url, { headers });
+  let response: Response;
+  try {
+    response = await fetch(url, { headers });
+  } catch (error) {
+    throw new ModelListError("The provider didn't answer", `${url}: ${errorMessage(error)}`);
+  }
   if (!response.ok) {
-    throw new Error(`${response.status} ${response.statusText}`.trim());
+    throw new ModelListError(
+      `The provider answered ${response.status}`,
+      `${url} answered ${response.status} ${response.statusText}`.trim(),
+    );
   }
   const body: unknown = await response.json();
   const data =

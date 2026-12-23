@@ -2,11 +2,13 @@ import { newId } from "@zelto/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addMember,
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
   newBackend,
   postModel,
+  type SessionClient,
   setupProject,
 } from "../test/setup";
 import { api } from "./_generated/api";
@@ -14,7 +16,21 @@ import type { Id } from "./_generated/dataModel";
 import type { WorkflowStep } from "./lib/workflowsSchema";
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** The notifications of the moves so far, once they've gone out. */
+async function notifiedOf(t: Backend) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("ok")),
+  );
+  vi.advanceTimersByTime(1);
+  await t.finishInProgressScheduledFunctions();
+  return await t.run((ctx) => ctx.db.query("notifications").collect());
+}
 
 /** Draft (anyone) → Review (editors) → Approved (owners, publishes), with send-backs. */
 function steps(): WorkflowStep[] {
@@ -207,16 +223,18 @@ describe("review workflows", () => {
   it("records each move, tells the webhooks and notifies who acts next", async () => {
     const t = newBackend();
     const { owner, editor, environmentId, createPost, state } = await setup(t);
-    await owner.mutation(api.webhooks.create, {
-      environmentId,
-      name: "Workflow hook",
-      url: "https://hooks.example.com/zelto",
-      enabled: true,
-      events: ["entry.transition"],
-      modelIds: [],
-      stages: ["PUBLISHED"],
-      includePayload: false,
-    });
+    for (const includePayload of [true, false]) {
+      await owner.mutation(api.webhooks.create, {
+        environmentId,
+        name: "Workflow hook",
+        url: "https://hooks.example.com/zelto",
+        enabled: true,
+        events: ["entry.transition"],
+        modelIds: [],
+        stages: ["PUBLISHED"],
+        includePayload,
+      });
+    }
     const entryId = await createPost({ title: "Hello" });
     await editor.mutation(api.workflows.move, {
       entryId,
@@ -225,9 +243,16 @@ describe("review workflows", () => {
     });
 
     const deliveries = await t.run((ctx) => ctx.db.query("webhookDeliveries").collect());
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]?.event).toBe("entry.transition");
-    expect(JSON.parse(deliveries[0]?.body ?? "{}")).toMatchObject({
+    expect(deliveries.map((row) => [row.event, row.entryData]).sort()).toEqual([
+      ["entry.transition", false],
+      ["entry.transition", true],
+    ]);
+    const bodyOf = (entryData: boolean) =>
+      JSON.parse(deliveries.find((row) => row.entryData === entryData)?.body ?? "{}");
+    // The comment is text people write: only webhooks with entry data get it.
+    expect(bodyOf(false).transition).toMatchObject({ to: { apiId: "REVIEW", name: "Review" } });
+    expect(bodyOf(false).transition).not.toHaveProperty("comment");
+    expect(bodyOf(true)).toMatchObject({
       type: "entry.transition",
       actor: { type: "member", id: editor.userId },
       entry: { id: entryId, model: "Post", stage: null },
@@ -244,13 +269,113 @@ describe("review workflows", () => {
       { from: "Draft", to: "Review", actor: "editor", comment: "Ready for a look" },
     ]);
     // Approving (Approved) is for owners: the owner hears about it, the mover doesn't.
-    const notified = await t.run((ctx) => ctx.db.query("notifications").collect());
+    const notified = await notifiedOf(t);
     expect(notified.map((row) => [row.userId, row.kind])).toEqual([[owner.userId, "workflow"]]);
     expect(notified[0]?.message).toBe("Moved “Hello” to Review: Ready for a look");
     expect(await owner.query(api.workflows.waiting, { environmentId })).toMatchObject([
       { entry: { id: entryId, title: "Hello" }, step: { name: "Review" }, next: "Approved" },
     ]);
     expect(await editor.query(api.workflows.waiting, { environmentId })).toEqual([]);
+  });
+
+  it("lists what waits for someone behind entries they can't read", async () => {
+    const t = newBackend();
+    const { owner, editor, projectId, environmentId, workflowId, createPost } = await setup(t);
+    const approver = await addRoleMember(t, owner, projectId, "approver", {
+      permissions: ["content:read", "content:update", "content:publish"],
+      contentRules: [
+        {
+          actions: ["read"],
+          modelIds: [postModel.id],
+          where: [{ fieldId: "fld_rating", op: "eq", value: 5 }],
+        },
+      ],
+    });
+    await t.run(async (ctx) => {
+      const workflow = await ctx.db.get(workflowId);
+      const member = await ctx.db
+        .query("projectMembers")
+        .withIndex("by_project_user", (q) =>
+          q.eq("projectId", projectId).eq("userId", approver.userId),
+        )
+        .unique();
+      const role = member && (await ctx.db.get(member.roleId));
+      if (!workflow || !role) throw new Error("no workflow or role");
+      await ctx.db.patch(workflowId, {
+        steps: workflow.steps.map((step) =>
+          step.apiId === "APPROVED" ? { ...step, roleKeys: ["owner", role.key] } : step,
+        ),
+      });
+    });
+    const review = async (title: string, rating: number) => {
+      const entryId = await createPost({ title, rating });
+      await editor.mutation(api.workflows.move, { entryId, step: "REVIEW" });
+    };
+    for (let index = 0; index < 25; index += 1) await review(`Memo ${index}`, 1);
+    await review("Election", 5);
+    const titles = async (client: SessionClient) =>
+      (await client.query(api.workflows.waiting, { environmentId })).map((row) => row.entry.title);
+    expect(await titles(approver)).toEqual(["Election"]);
+    expect(await titles(owner)).toHaveLength(20);
+  });
+
+  it("names the entry only to those who can read its title", async () => {
+    const t = newBackend();
+    const { owner, projectId, workflowId, editor, contributor, createPost } = await setup(t);
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Untitled",
+      permissions: ["content:read", "content:update"],
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_title", access: "hidden" }],
+    });
+    const key = await t.run(async (ctx) => (await ctx.db.get(roleId))?.key ?? "");
+    await owner.mutation(api.members.changeRole, { projectId, userId: contributor.userId, roleId });
+    const [draft, review, approved] = steps();
+    if (!draft || !review || !approved) throw new Error("no steps");
+    await owner.mutation(api.workflows.update, {
+      workflowId,
+      name: "Editorial",
+      modelIds: [postModel.id],
+      overrideRoleKeys: ["owner"],
+      steps: [draft, review, { ...approved, roleKeys: ["owner", key], publishStages: [] }],
+    });
+    const entryId = await createPost({ title: "Hello" });
+    await editor.mutation(api.workflows.move, { entryId, step: "REVIEW" });
+    const notified = await notifiedOf(t);
+    const messages = new Map(notified.map((row) => [row.userId, row.message]));
+    expect(messages.get(owner.userId)).toBe("Moved “Hello” to Review");
+    expect(messages.get(contributor.userId)).toBe("Moved an entry to Review");
+  });
+
+  it("moves a long entry with many reviewers whose roles limit what they read", async () => {
+    const t = newBackend({ limits: true });
+    const { owner, projectId, workflowId, editor, createPost, state } = await setup(t);
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Reviewers",
+      permissions: ["content:read", "content:update", "content:publish"],
+      contentRules: [{ actions: ["read"], modelIds: [postModel.id] }],
+    });
+    await t.run(async (ctx) => {
+      const [workflow, role] = await Promise.all([ctx.db.get(workflowId), ctx.db.get(roleId)]);
+      if (!workflow || !role) throw new Error("no workflow or role");
+      await ctx.db.patch(workflowId, {
+        steps: workflow.steps.map((step) =>
+          step.apiId === "APPROVED" ? { ...step, roleKeys: [role.key] } : step,
+        ),
+      });
+      for (let index = 0; index < 50; index += 1) {
+        await ctx.db.insert("projectMembers", { projectId, userId: `reviewer-${index}`, roleId });
+      }
+    });
+    const entryId = await createPost({ title: "Report", body: "x".repeat(350_000) });
+    await editor.mutation(api.workflows.move, { entryId, step: "REVIEW" });
+    expect((await state(entryId)).step).toBe("REVIEW");
+    const notified = await notifiedOf(t);
+    expect(notified).toHaveLength(50);
+    expect(new Set(notified.map((row) => row.message))).toEqual(
+      new Set(["Moved “Report” to Review"]),
+    );
   });
 
   it("forgets an entry's moves when it's deleted for good", async () => {

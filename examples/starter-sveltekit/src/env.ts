@@ -22,4 +22,9 @@ export const variables = defineEnvVars({
     schema: optional,
     description: "For live updates: a published-only token; it ships to the browser",
   },
+  PUBLIC_ZELTO_STUDIO_URL: {
+    public: true,
+    schema: optional,
+    description: "The Studio's address, which edit links in preview mode open",
+  },
 });

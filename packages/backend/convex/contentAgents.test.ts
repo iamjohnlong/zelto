@@ -1,7 +1,9 @@
 import { mockModel } from "@convex-dev/agent";
 import type { ModelDef } from "@zelto/core";
+import type { FunctionReturnType } from "convex/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addRoleMember,
   changeSchema,
   errorCode,
   field,
@@ -182,6 +184,196 @@ describe("content agents", () => {
     expect((await pending(runId)).items).toHaveLength(0);
     const decided = await owner.query(api.agentSuggestions.forRun, { runId, status: "decided" });
     expect(decided.items[0]).toMatchObject({ status: "rejected", decidedByName: "owner" });
+  });
+
+  it("reads as the person who started the run, and stops when they can't edit any more", async () => {
+    const { t, owner, projectId, environmentId, create, enable, run, pending } = await setup();
+    const open = await create("Launch");
+    const secret = await create("Merger");
+    await enable("summarizer");
+    answer([{ id: "excerpt", value: "A summary." }]);
+    const member = await addRoleMember(t, owner, projectId, "helper", {
+      permissions: ["content:read", "content:update"],
+      contentRules: [
+        {
+          actions: ["read", "update"],
+          modelIds: [postModel.id],
+          where: [{ fieldId: "fld_title", op: "in", value: ["Launch"] }],
+        },
+      ],
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_body", access: "hidden" }],
+    });
+    const runId = await run(member, "summarizer", [open, secret]);
+    expect((await pending(runId)).items.map((item) => item.entryId)).toEqual([open]);
+    const asked = JSON.stringify("doGenerateCalls" in model ? model.doGenerateCalls : []);
+    expect(asked).toContain("Launch");
+    expect(asked).not.toContain("headless content");
+    expect(asked).not.toContain("Merger");
+
+    // Access is asked for again before each batch, not only when the run is started.
+    const later = await member.mutation(api.agentRuns.start, {
+      environmentId,
+      preset: "summarizer",
+      target: { kind: "entries", entryIds: [open] },
+    });
+    await t.run(async (ctx) => {
+      const viewer = await ctx.db
+        .query("roles")
+        .withIndex("by_project_key", (q) => q.eq("projectId", projectId).eq("key", "viewer"))
+        .unique();
+      for (const row of await ctx.db.query("projectMembers").collect()) {
+        if (viewer && row.userId === member.userId) {
+          await ctx.db.patch(row._id, { roleId: viewer._id });
+        }
+      }
+    });
+    const before = calls();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(calls()).toBe(before);
+    expect(await t.run((ctx) => ctx.db.get(later))).toMatchObject({ status: "failed" });
+  });
+
+  it("counts and approves only what the caller may read and write, to the end of the run", async () => {
+    const { t, owner, projectId, environmentId, create, enable, run, draft } = await setup();
+    await enable("summarizer");
+    answer([{ id: "excerpt", value: "A summary." }]);
+    const secret = [];
+    for (let index = 0; index < 3; index++) secret.push(await create(`Merger ${index}`));
+    const open = await create("Launch");
+    const readOnly = await create("Archive");
+    const runId = await run(owner, "summarizer", [...secret, readOnly, open]);
+    // More than one page of suggestions the member can't read come before theirs.
+    await t.run(async (ctx) => {
+      const [first, ...rest] = await ctx.db.query("agentSuggestions").collect();
+      if (!first) return;
+      const { _id, _creationTime, ...copy } = first;
+      for (let index = 0; index < 60; index++) await ctx.db.insert("agentSuggestions", copy);
+      for (const row of rest) {
+        if (row.entryId !== open && row.entryId !== readOnly) continue;
+        const { _id: id, _creationTime: _at, ...again } = row;
+        await ctx.db.delete(id);
+        await ctx.db.insert("agentSuggestions", again);
+      }
+    });
+    const titled = (...value: string[]) => [{ fieldId: "fld_title", op: "in" as const, value }];
+    const member = await addRoleMember(t, owner, projectId, "helper", {
+      permissions: ["content:read", "content:update"],
+      contentRules: [
+        { actions: ["read"], modelIds: [postModel.id], where: titled("Launch", "Archive") },
+        { actions: ["update"], modelIds: [postModel.id], where: titled("Launch") },
+      ],
+    });
+    const approveAll = async (client: SessionClient) => {
+      const total = { approved: 0, failed: 0, calls: 0 };
+      let cursor: string | null = null;
+      do {
+        const result: FunctionReturnType<typeof api.agentSuggestions.approveRun> =
+          await client.mutation(api.agentSuggestions.approveRun, {
+            runId,
+            ...(cursor === null ? {} : { cursor }),
+          });
+        total.approved += result.approved;
+        total.failed += result.failed.length;
+        total.calls += 1;
+        cursor = result.cursor;
+      } while (cursor !== null && total.calls < 10);
+      return total;
+    };
+    const before = await owner.query(api.agentRuns.get, { runId });
+    expect(before).toMatchObject({ pending: 65, approvable: 65 });
+    expect(await member.query(api.agentRuns.get, { runId })).toMatchObject({
+      pending: 2,
+      approvable: 1,
+    });
+    expect((await member.query(api.agentRuns.list, { environmentId }))[0]).toMatchObject({
+      pending: 2,
+      approvable: 1,
+    });
+
+    expect(await approveAll(member)).toEqual({ approved: 1, failed: 0, calls: 2 });
+    expect((await draft(open))?.data.excerpt).toBe("A summary.");
+    expect((await draft(readOnly))?.data.excerpt).toBeUndefined();
+
+    // Asked for by id, they're refused; nothing is held back for people who may approve them.
+    const rows = await t.run((ctx) => ctx.db.query("agentSuggestions").collect());
+    const others = rows.filter((row) => row.status === "pending").map((row) => row._id);
+    const last = others.slice(-1);
+    const refused = await member.mutation(api.agentSuggestions.approve, {
+      suggestionIds: [...others.slice(0, 1), ...last],
+    });
+    expect(refused).toMatchObject({ approved: 0, failed: [{}, {}] });
+    expect(
+      await member.mutation(api.agentSuggestions.reject, { suggestionIds: others.slice(0, 1) }),
+    ).toBe(0);
+    expect(await owner.query(api.agentRuns.get, { runId })).toMatchObject({
+      pending: 64,
+      approvable: 64,
+    });
+    expect(
+      await owner.mutation(api.agentSuggestions.approve, { suggestionIds: last }),
+    ).toMatchObject({ approved: 1 });
+  });
+
+  it("shows errors about entries the caller can read, and how many others there were", async () => {
+    const { t, owner, projectId, environmentId, create, enable, run } = await setup();
+    await enable("summarizer");
+    answer([{ id: "excerpt", value: "A summary." }]);
+    const open = await create("Launch");
+    const secret = await create("Merger");
+    const runId = await run(owner, "summarizer", [open, secret]);
+    const errors = [
+      { entryId: open, message: "Launch failed" },
+      { entryId: secret, message: "Merger failed" },
+      { message: "The run paused" },
+    ];
+    await t.run((ctx) => ctx.db.patch(runId, { errors }));
+    const member = await addRoleMember(t, owner, projectId, "helper", {
+      permissions: ["content:read"],
+      contentRules: [
+        {
+          actions: ["read"],
+          modelIds: [postModel.id],
+          where: [{ fieldId: "fld_title", op: "in", value: ["Launch"] }],
+        },
+      ],
+    });
+    const seen = async (client: SessionClient) => [
+      await client.query(api.agentRuns.get, { runId }),
+      (await client.query(api.agentRuns.list, { environmentId }))[0],
+    ];
+    for (const view of await seen(member)) {
+      expect(view).toMatchObject({ errors: [errors[0], errors[2]], hiddenErrors: 1 });
+      expect(JSON.stringify(view)).not.toContain(secret);
+      expect(JSON.stringify(view)).not.toContain("Merger");
+    }
+    for (const view of await seen(owner)) expect(view).toMatchObject({ errors, hiddenErrors: 0 });
+  });
+
+  it("keeps a suggestion on a field hidden from the caller as it is", async () => {
+    const { t, owner, projectId, create, enable, run } = await setup();
+    await enable("summarizer");
+    answer([{ id: "excerpt", value: "A summary." }]);
+    const runId = await run(owner, "summarizer", [await create("Launch")]);
+    const [row] = await t.run((ctx) => ctx.db.query("agentSuggestions").collect());
+    const suggestionIds = [row?._id as Id<"agentSuggestions">];
+    for (const access of ["hidden", "readOnly"] as const) {
+      const member = await addRoleMember(t, owner, projectId, access, {
+        permissions: ["content:read", "content:update"],
+        fieldAccess: [{ modelId: postModel.id, fieldId: "fld_excerpt", access }],
+      });
+      expect(await member.query(api.agentRuns.get, { runId })).toMatchObject({
+        pending: access === "hidden" ? 0 : 1,
+        approvable: 0,
+      });
+      expect(await member.mutation(api.agentSuggestions.approve, { suggestionIds })).toMatchObject({
+        approved: 0,
+        failed: [{}],
+      });
+    }
+    expect(await owner.query(api.agentRuns.get, { runId })).toMatchObject({ approvable: 1 });
+    expect(await owner.mutation(api.agentSuggestions.approve, { suggestionIds })).toMatchObject({
+      approved: 1,
+    });
   });
 
   it("takes at most 500 entries and works in batches", async () => {

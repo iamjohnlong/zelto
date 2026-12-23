@@ -20,6 +20,8 @@ export default defineNuxtConfig({
       // NUXT_PUBLIC_ZELTO_LIVE_URL and NUXT_PUBLIC_ZELTO_TOKEN: live updates in the browser.
       zeltoLiveUrl: "",
       zeltoToken: "",
+      // NUXT_PUBLIC_ZELTO_STUDIO_URL: the Studio that edit links in preview mode open.
+      zeltoStudioUrl: "",
     },
   },
 });

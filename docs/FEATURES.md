@@ -143,9 +143,9 @@ Zelto is an open-source (MIT) headless, GraphQL-native, federated CMS built on C
 - **SEC-06 (P1):** public (unauthenticated) API permissions per model and stage. Origin: H.
 - **SEC-07 (P1):** granular management permissions, e.g. "can see project settings". Origin: H.
 - **SEC-08 (P0→P1):** audit log of every schema, content, permission and token action. Unlimited retention, filterable, CSV/JSONL export (Hygraph: Enterprise only, 90 days). Origin: H, ST, N.
-- **SEC-09 (P1):** sign-in with Convex Auth: password, magic link, OAuth (GitHub, Google, Apple, Discord), passkeys. Origin: N.
-- **SEC-10 (P2):** enterprise SSO. OIDC (authorization code + PKCE, id_token checked against the issuer's JWKS) with just-in-time provisioning and optional per-domain enforcement; sessions come from Convex Auth's core. SAML uses a self-hosted SAML-to-OIDC bridge (e.g. Ory Polis / SAML Jackson). SCIM 2.0 user and group provisioning, with groups mapped to project roles. See [SSO.md](./SSO.md). Origin: H, C.
-- **SEC-11 (P1):** member invitations by email, with role and project assignment. Origin: H.
+- **SEC-09 (P1):** sign-in with Convex Auth: password, magic link, OAuth (GitHub, Google, Apple, Discord), passkeys. A deployment can require a setup code for its first account, and instance owners can hand out one-time password reset links. Origin: N.
+- **SEC-10 (P2):** enterprise SSO. OIDC (authorization code + PKCE, id_token checked against the issuer's JWKS) with just-in-time provisioning and optional per-domain enforcement; sessions come from Convex Auth's core. SAML uses a self-hosted SAML-to-OIDC bridge (e.g. Ory Polis / SAML Jackson). SCIM 2.0 user and group provisioning, with groups mapped to project roles; it takes over existing accounts by verified email, or when an instance owner links them. See [SSO.md](./SSO.md). Origin: H, C.
+- **SEC-11 (P1):** member invitations by email, with role and project assignment; a link works only while its sender may still give the role. Origin: H.
 - **SEC-12 (P1):** rate limiting per token and IP via the Convex Rate Limiter component. Query complexity budget. Origin: H, D.
 - **SEC-13 (P2):** row-level security wrappers on every Convex function (convex-helpers RLS) as defense in depth: per-table rules limit every public query and mutation to the projects the caller reaches. See [SECURITY.md](./SECURITY.md). Origin: N.
 
@@ -214,7 +214,7 @@ Zelto is an open-source (MIT) headless, GraphQL-native, federated CMS built on C
 - **AST-02 (P1):** metadata: dimensions, mime, size, sha256 (duplicate detection), a low-quality image placeholder (LQIP, used instead of blurhash so frontends need no decoder), dominant colors, EXIF with locations removed on upload by default. Localized alt text and title. Origin: S, DA.
 - **AST-03 (P1):** image transforms via a URL API: resize, crop, focal point, format (AVIF/WebP), quality, DPR, blur. Uses an imgproxy or Cloudflare Images adapter, signed, with a source-size cap. Origin: H, S.
 - **AST-04 (P2):** folders, tags, saved searches, usage ("where used"), and replacing the file while keeping its URL. Origin: PL, ST, H.
-- **AST-05 (P2):** private and draft assets served through expiring signed URLs. Origin: C (embargoed assets).
+- **AST-05 (P2):** private and draft assets served through expiring signed URLs, kept in a bucket of their own when the main one has a public address. Origin: C (embargoed assets).
 - **AST-06 (P2):** AI alt text, auto-tagging and smart crop. Origin: ST, CS.
 - **AST-07 (P3):** asset versioning (keep the original and previous files). Origin: PL (4.0).
 - **AST-08 (P3):** video streaming adapter (Mux, Cloudflare Stream). Origin: DA.
@@ -241,7 +241,7 @@ All AI features use the user's own provider keys (Anthropic, OpenAI, any OpenAI-
   - `getSchema`, `proposeChangeset`, `explainChangeset`;
   - `generateSampleEntries`;
   - `readEntries`, `updateEntry` and `createEntry` (drafts, undoable), and `publishEntry` (publishes only when the person confirms);
-  - `inferSchemaFromSample` (JSON, CSV, URL: `inferSchemaFromUrl`);
+  - `inferSchemaFromSample` (JSON, CSV, URL: `inferSchemaFromUrl`, only for an address the person wrote in the chat);
   - `importFromExport` (Contentful, Sanity, Hygraph, Strapi, Payload, WordPress);
   - `readDocs` (Zelto's own documentation, to answer how-to questions).
     Its schema changes are always a draft changeset. It shows in one of five layouts each person picks (docked sidebar, floating panel, inline ask bar, command bar, writing mode with a live preview), and marks the fields it changes in the open editor with Undo and Keep. Each conversation picks its model when it starts, and can later move only to another model of the same provider. Quality tests run its scenarios against real models every night. Origin: ST (AI modeling), N (changeset-native, multi-source import).
@@ -261,7 +261,7 @@ All AI features use the user's own provider keys (Anthropic, OpenAI, any OpenAI-
 - **AI-08 (P2):** AI usage budgets and rate limits per project, user and agent; usage dashboard. Origin: H, SB.
 - **AI-09 (P3):** Agent Skills package (`zelto skills`) for coding agents (Claude Code, Cursor, Codex) to scaffold frontends against a project. Origin: PR, PL, E.
 - **AI-10 (P1):** Studio agent bridge. Every Studio control is a ui-sdk component, so an agent can work with the open screen through `@ui-sdk/solid/agent` (`snapshot`, `act`, `query`). The Copilot can read and fill entry forms and schema dialogs, and browser agents can do the same via WebMCP.
-  - Changes arrive with `source: "agent"` and go through ui-sdk permission prompts.
+  - Changes arrive with `source: "agent"` and go through ui-sdk permission prompts: a press, an answer to a confirmation, a marked control, and every change on the Settings, Organization and Account pages except typing wait for the person.
   - They can be undone from the change history.
   - The model runs server-side in the Convex Agent component, and the tool calls execute in the browser.
   - Origin: N.

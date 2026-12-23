@@ -46,7 +46,7 @@ Approval counts (N reviewers before a step can be left) aren't supported yet.
   - Each move asks for an optional comment.
   - In a locked step, a banner explains why the fields are read-only.
 - **Content list:** a **Step** column and a Step filter (Columns / Filters) for models with a workflow.
-- **Dashboard:** **Waiting for you** lists entries in a step past the first whose next step you may move them into.
+- **Dashboard:** **Waiting for you** lists up to 20 entries in a step past the first that you can read and whose next step you may move them into.
 - **Notifications:** when an entry is moved, the members who may move it on from its new step get a notification (not the person who moved it).
 
 ## Locales
@@ -63,7 +63,7 @@ A workflow can be limited to some locales, and can move each locale on its own (
 - **Studio:** the step pill shows the editor locale's step (`In review · DE`); its popover lists every locale's step and the moves by locale. "Waiting for you" lists locales.
 - **APIs:** every move operation names the locales to move (see [APIs](#apis)). For a per-locale workflow, leaving them out fails with `VALIDATION_FAILED`, naming the workflow's locales (also in `details.locales`). Workflows that move entries as a whole refuse a locale. The Convex `workflows.move` mutation takes `locale`, and `workflows.entryState` takes `locale` and returns `localeSteps`. Publishing (any path) checks each published locale's step.
 - **Several locales in one request:** all or nothing. The locales move in order inside one transaction. If any of them can't move, publishing included, nothing moves: no steps change, nothing is published, audited or sent to webhooks. The error's message starts with the failing locale (`fr: …`), and `details.locale` names it.
-- `entry.transition` webhooks carry `transition.locale` for per-locale moves.
+- `entry.transition` webhooks carry `transition.locale` for per-locale moves. The move's comment is in `transition.comment`, for webhooks with **Include entry data** on.
 
 ## APIs
 

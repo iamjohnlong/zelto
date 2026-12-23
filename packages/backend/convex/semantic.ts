@@ -12,9 +12,9 @@ import {
 import { permissionsOf, requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
 import { loadView, type QueryScope } from "./lib/contentQuery";
-import { actorGuard } from "./lib/contentRules";
+import { actorGuard, hidesSearchText } from "./lib/contentRules";
 import { embeddingConfig } from "./lib/embeddings";
-import { localeChain } from "./lib/entryView";
+import { describeEntry, localeChain } from "./lib/entryView";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { logEvent } from "./lib/log";
@@ -104,14 +104,27 @@ async function statusOf(ctx: QueryCtx, environmentId: Id<"environments">) {
   return { settings, snapshot, status };
 }
 
-/** Whether semantic search is on here, for the Studio to show its controls. */
+/**
+ * The indexed models `userId` can search by meaning: those whose searchable text isn't partly
+ * hidden from them, since similarity is worked out on all of it (lib/contentRules.ts).
+ */
+async function modelsFor(ctx: QueryCtx, environment: Doc<"environments">, userId: string) {
+  const { snapshot, status } = await statusOf(ctx, environment._id);
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
+  const indexed = snapshot.models.filter((model) => status.modelIds.includes(model.id));
+  const searched = indexed.filter((model) => !hidesSearchText(guard, model, snapshot));
+  return { status, modelIds: searched.map((model) => model.id) };
+}
+
+/** Whether the caller can search by meaning here, for the Studio to show its controls. */
 export const status = query({
   args: { environmentId: v.id("environments") },
   returns: statusV,
   handler: async (ctx, { environmentId }) => {
     const environment = await loadEnvironment(ctx, environmentId);
-    await requirePermission(ctx, environment.projectId, "content:read");
-    return (await statusOf(ctx, environmentId)).status;
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
+    const { status, modelIds } = await modelsFor(ctx, environment, userId);
+    return { ...status, enabled: status.enabled && modelIds.length > 0, modelIds };
   },
 });
 
@@ -752,7 +765,7 @@ export const reader = internalQuery({
   },
 });
 
-/** The hits `userId` may read, in order, as summaries. */
+/** The first `limit` hits `userId` may read, in order, as summaries. */
 export const summarize = internalQuery({
   args: {
     environmentId: v.id("environments"),
@@ -760,6 +773,7 @@ export const summarize = internalQuery({
     stage: v.string(),
     locale: v.string(),
     hits: v.array(hitV),
+    limit: v.number(),
   },
   returns: v.array(hitSummaryV),
   handler: async (ctx, args) => {
@@ -778,6 +792,7 @@ export const summarize = internalQuery({
     };
     const summaries: HitSummary[] = [];
     for (const hit of args.hits) {
+      if (summaries.length === args.limit) break;
       const view = await loadView(scope, hit.id);
       if (!view) continue;
       const model = snapshot.models.find((candidate) => candidate.apiId === view.modelApiId);
@@ -801,20 +816,47 @@ export const summarize = internalQuery({
   },
 });
 
-/** The locale chain of `locale`: it, then its fallbacks. */
-export const chainOf = internalQuery({
-  args: { environmentId: v.id("environments"), locale: v.string() },
-  returns: v.array(v.string()),
-  handler: async (ctx, { environmentId, locale }) =>
-    localeChain(await loadEnvironment(ctx, environmentId), locale),
+/**
+ * How `userId` reads in `locale`: it and its fallbacks, and whether rules keep some entries from
+ * them. Null when they can't read the entry to compare with (`likeId`), or part of its text is
+ * hidden from them.
+ */
+export const reading = internalQuery({
+  args: {
+    environmentId: v.id("environments"),
+    userId: v.string(),
+    locale: v.string(),
+    likeId: v.optional(v.string()),
+  },
+  returns: v.union(v.object({ locales: v.array(v.string()), limited: v.boolean() }), v.null()),
+  handler: async (ctx, { environmentId, userId, locale, likeId }) => {
+    const environment = await loadEnvironment(ctx, environmentId);
+    const snapshot = await loadSnapshot(ctx, environmentId);
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const locales = localeChain(environment, locale);
+    if (likeId !== undefined) {
+      const entryId = ctx.db.normalizeId("entries", likeId);
+      const entry = entryId ? await ctx.db.get(entryId) : null;
+      const model = snapshot.models.find((candidate) => candidate.id === entry?.modelId);
+      if (!entry || !model || hidesSearchText(guard, model, snapshot)) return null;
+      const like = { entry, snapshot, stage: "DRAFT", chain: locales, guard };
+      if (!(await describeEntry(ctx, like))) return null;
+    }
+    return { locales, limited: guard.limitsRead };
+  },
 });
 
-/** The models a Studio search covers: the asked-for ones that are indexed, else all indexed. */
+/** The models a search by `userId` covers: the asked-for ones they can search, else all of those. */
 export const searchModels = internalQuery({
-  args: { environmentId: v.id("environments"), modelIds: v.optional(v.array(v.string())) },
+  args: {
+    environmentId: v.id("environments"),
+    userId: v.string(),
+    modelIds: v.optional(v.array(v.string())),
+  },
   returns: v.array(v.string()),
-  handler: async (ctx, { environmentId, modelIds }) => {
-    const { status } = await statusOf(ctx, environmentId);
+  handler: async (ctx, { environmentId, userId, modelIds: asked }) => {
+    const environment = await loadEnvironment(ctx, environmentId);
+    const { status, modelIds } = await modelsFor(ctx, environment, userId);
     if (!status.enabled) {
       fail(
         "CONFLICT",
@@ -822,7 +864,7 @@ export const searchModels = internalQuery({
           "Semantic search is off in this environment: turn it on in Settings → Search",
       );
     }
-    return modelIds ? status.modelIds.filter((id) => modelIds.includes(id)) : status.modelIds;
+    return asked ? modelIds.filter((id) => asked.includes(id)) : modelIds;
   },
 });
 
@@ -841,6 +883,7 @@ export const search = action({
     if (!text) return [];
     const modelIds = await ctx.runQuery(internal.semantic.searchModels, {
       environmentId: args.environmentId,
+      userId: who.userId,
       ...(args.modelIds ? { modelIds: args.modelIds } : {}),
     });
     return await searchAs(ctx, {
@@ -873,9 +916,9 @@ export const suggestRelated = action({
     const who = await ctx.runQuery(internal.semantic.reader, { environmentId: args.environmentId });
     const modelIds = await ctx.runQuery(internal.semantic.searchModels, {
       environmentId: args.environmentId,
+      userId: who.userId,
       modelIds: args.modelIds,
     });
-    if (modelIds.length === 0) return [];
     const excluded = args.excludeIds ?? [];
     const results = await searchAs(ctx, {
       ...who,
@@ -908,16 +951,15 @@ export const copilotReader = internalQuery({
     const permissions = await permissionsOf(ctx, environment.projectId, userId);
     if (!permissions?.includes("content:read"))
       return { error: "No access to this project's content" };
-    const { status } = await statusOf(ctx, environmentId);
-    if (!status.enabled) {
+    const { status, modelIds } = await modelsFor(ctx, environment, userId);
+    if (!status.enabled || modelIds.length === 0) {
+      const why = status.enabled
+        ? "the role of the person you work for hides some of the text it compares"
+        : (status.reason ?? "it's off in this environment (Settings → Search)");
       return {
-        error: `Semantic search isn't available: ${status.reason ?? "it's off in this environment (Settings → Search)"}. Read the likely models with readEntries instead; don't guess at the content.`,
+        error: `Semantic search isn't available: ${why}. Read the likely models with readEntries instead; don't guess at the content.`,
       };
     }
-    return {
-      projectId: environment.projectId,
-      defaultLocale: environment.defaultLocale,
-      modelIds: status.modelIds,
-    };
+    return { projectId: environment.projectId, defaultLocale: environment.defaultLocale, modelIds };
   },
 });

@@ -1,9 +1,10 @@
-import { describeOp, diffSchemas, isDestructiveOp, type SchemaOp } from "@zelto/core";
+import { describeOp, diffSchemas, isDeepEqual, isDestructiveOp, type SchemaOp } from "@zelto/core";
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { audit } from "./audit";
 import { proposeChangeset } from "./changesets";
+import { assertUnrestricted } from "./contentRules";
 import { fail } from "./errors";
 import { loadSnapshot } from "./snapshot";
 import { emitWebhookEvent } from "./webhooks";
@@ -99,7 +100,8 @@ export async function assertNameFree(
 /**
  * Sets an environment's locales and default locale, as `actorId`. Codes must be valid and
  * unique, fallbacks must name other listed locales without cycles, and a locale that still has
- * content can't be removed.
+ * content can't be removed. Reading a locale reads its fallbacks too, so a role limited to some
+ * content can't change any.
  */
 export async function setLocales(
   ctx: MutationCtx,
@@ -121,6 +123,13 @@ export async function setLocales(
     fail("VALIDATION_FAILED", `The default locale "${defaultLocale}" must be in the list`);
   }
   const fallbacksOf = new Map(locales.map((locale) => [locale.code, locale.fallbacks]));
+  const before = new Map(environment.locales.map((locale) => [locale.code, locale.fallbacks]));
+  const changed = [...new Set([...before.keys(), ...codes])].some(
+    (code) => !isDeepEqual(before.get(code) ?? [], fallbacksOf.get(code) ?? []),
+  );
+  if (changed) {
+    await assertUnrestricted(ctx, environment.projectId, actorId, "change locales' fallbacks");
+  }
   for (const locale of locales) {
     for (const fallback of locale.fallbacks) {
       if (fallback === locale.code || !codes.has(fallback)) {

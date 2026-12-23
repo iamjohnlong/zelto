@@ -1,6 +1,13 @@
 import { type ModelDef, parseCsv } from "@zelto/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { changeSchema, field, newBackend, setupProject, signUp } from "../test/setup";
+import {
+  addRoleMember,
+  changeSchema,
+  field,
+  newBackend,
+  setupProject,
+  signUp,
+} from "../test/setup";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
@@ -87,7 +94,7 @@ afterEach(() => {
 
 async function setup() {
   const t = newBackend();
-  const { owner, environmentId } = await setupProject(t);
+  const { owner, projectId, environmentId } = await setupProject(t);
   await changeSchema(owner, environmentId, [
     { op: "createModel", model: hero },
     { op: "createModel", model: page },
@@ -125,7 +132,7 @@ async function setup() {
       if (!view) throw new Error("no draft");
       return view.data;
     });
-  return { t, owner, environmentId, entryId, exportFile, german };
+  return { t, owner, projectId, environmentId, entryId, exportFile, german };
 }
 
 /** A vendor's work on an XLIFF file: a target after each source, its text translated. */
@@ -392,6 +399,60 @@ describe("translation memory", () => {
     expect(stats.pairs).toEqual([
       { sourceLocale: "en", targetLocale: "de", count: visible.length },
     ]);
+  });
+
+  it("fills a limited role's files and translations only from content it may read", {
+    timeout: 30_000,
+  }, async () => {
+    const { t, owner, projectId, environmentId, entryId, exportFile } = await setup();
+    const exported = await exportFile("xliff2");
+    await owner.mutation(api.translations.applyImport, {
+      environmentId,
+      content: translateXliff(exported.content),
+    });
+    vi.stubEnv("DEEPL_API_KEY", "key:fx");
+    const limits = { permissions: ["content:read", "content:update"], fieldAccess: [] };
+    const translated = async (name: string, locales: string[]) => {
+      const client = await addRoleMember(t, owner, projectId, name, {
+        ...limits,
+        contentRules: [{ actions: ["read"], locales }],
+      });
+      const file = await client.mutation(api.translations.exportFile, {
+        environmentId,
+        selection: { kind: "model", modelApiId: "Page" },
+        sourceLocale: "en",
+        targetLocale: "de",
+        format: "xliff2",
+      });
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const { text } = JSON.parse(String(init.body)) as { text: string[] };
+          asked.push(...text);
+          return Response.json({ translations: text.map(() => ({ text: "maschinell" })) });
+        }),
+      );
+      const [title] = await client.action(api.translate.fields, {
+        entryId,
+        sourceLocale: "en",
+        targetLocale: "de",
+        fieldApiIds: ["title"],
+        provider: { kind: "deepl" },
+      });
+      return { prefilled: file.prefilled > 0, title: title?.suggestion, asked: asked.length };
+    };
+    // German was remembered from entries an English reader can't read in German.
+    expect(await translated("english", ["en"])).toEqual({
+      prefilled: false,
+      title: "maschinell",
+      asked: 1,
+    });
+    expect(await translated("bilingual", ["en", "de"])).toEqual({
+      prefilled: true,
+      title: "Willkommen",
+      asked: 0,
+    });
   });
 });
 

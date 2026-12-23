@@ -3,6 +3,7 @@ import { createConfirm } from "@ui-sdk/solid/alert-dialog";
 import { MenuItem, MenuItemIcon } from "@ui-sdk/solid/menu";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexMutation } from "@zelto/convex-solid";
+import { movesOrigin } from "@zelto/core";
 import {
   Badge,
   Button,
@@ -366,6 +367,8 @@ function DeliveryForm(props: { saved: Saved; canWrite: boolean }) {
               label={t("deliverySection.purgeSecret")}
               description={t("deliverySection.theWorkersPurgeSecret")}
               stored={props.saved.hasEdgePurgeSecret}
+              again={movesOrigin([props.saved.edgePurgeUrl], [draft().edgePurgeUrl])}
+              error={fieldErrors().edgePurgeSecret}
               value={draft().edgePurgeSecret}
               cleared={draft().clearEdgePurgeSecret}
               disabled={!props.canWrite}
@@ -424,21 +427,29 @@ function SecretField(props: {
   label: string;
   description: string;
   stored: boolean;
+  /** Its address moved to another origin: a stored secret doesn't go there, so ask for it. */
+  again?: boolean;
+  error?: string | undefined;
   value: string;
   cleared: boolean;
   disabled: boolean;
   onValueChange: (value: string) => void;
   onClear: (cleared: boolean) => void;
 }) {
+  const again = () => props.stored && !props.cleared && (props.again ?? false);
   return (
     <div class="flex flex-col gap-2">
       <PasswordField
         label={props.label}
         description={
-          props.stored && !props.cleared
-            ? t("deliverySection.storedTypeANewOneTo", { description: props.description })
-            : props.description
+          again()
+            ? t("common.enterItAgainForTheNew")
+            : props.stored && !props.cleared
+              ? t("deliverySection.storedTypeANewOneTo", { description: props.description })
+              : props.description
         }
+        required={again()}
+        error={props.error}
         autocomplete="new-password"
         disabled={props.disabled}
         value={props.value}
@@ -450,10 +461,12 @@ function SecretField(props: {
             when={props.cleared}
             fallback={
               <>
-                <Badge tone="success">
-                  <Icon name="check" class="size-3" />
-                  {t("deliverySection.stored")}
-                </Badge>
+                <Show when={!again()}>
+                  <Badge tone="success">
+                    <Icon name="check" class="size-3" />
+                    {t("deliverySection.stored")}
+                  </Badge>
+                </Show>
                 <Button size="sm" variant="ghost" onClick={() => props.onClear(true)}>
                   {t("deliverySection.remove", { label: props.label.toLowerCase() })}
                 </Button>

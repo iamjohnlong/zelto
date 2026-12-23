@@ -16,11 +16,13 @@ ARG APP_DIR=apps/studio
 RUN --mount=type=cache,id=zelto-pnpm,target=/pnpm-store \
     pnpm install --frozen-lockfile --store-dir /pnpm-store --filter "${APP}..."
 # Vite inlines these into the client bundle, so they are build arguments, not runtime env.
-# The Studio reads VITE_CONVEX_URL / VITE_CONVEX_SITE_URL; the starter VITE_ZELTO_URL / _TOKEN.
+# The Studio reads VITE_CONVEX_URL / VITE_CONVEX_SITE_URL; the starter VITE_ZELTO_URL / _TOKEN
+# / _STUDIO_URL.
 ARG VITE_CONVEX_URL
 ARG VITE_CONVEX_SITE_URL
 ARG VITE_ZELTO_URL
 ARG VITE_ZELTO_TOKEN
+ARG VITE_ZELTO_STUDIO_URL
 RUN pnpm --filter "${APP}" build
 RUN --mount=type=cache,id=zelto-pnpm,target=/pnpm-store \
     pnpm --filter "${APP}" deploy --prod --legacy --store-dir /pnpm-store /out \

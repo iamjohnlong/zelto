@@ -17,6 +17,7 @@ query in the browser: publish in the Studio and the open page updates without a 
    http://localhost:3001.
 
 The token reaches the browser for live updates, so give it published-only access.
+`VITE_ZELTO_STUDIO_URL` is optional: the Studio's address, which edit links in preview mode open.
 
 ## Preview mode
 

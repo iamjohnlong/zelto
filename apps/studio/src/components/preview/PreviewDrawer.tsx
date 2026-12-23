@@ -198,7 +198,7 @@ function PreviewPanel(props: PreviewProps) {
     convexQuery(api.previews.listUrls, { environmentId: workspace().environment._id }),
   );
   const shareLink = useConvexMutation(api.previews.shareLink);
-  const token = createPreviewToken(() => workspace().environment._id);
+  const token = createPreviewToken();
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [device, setDevice] = createSignal<Device>("desktop");
   const [frameKey, setFrameKey] = createSignal(0);

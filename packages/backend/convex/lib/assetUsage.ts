@@ -5,17 +5,25 @@ import {
   parseRichText,
   richTextAssetIds,
   richTextComponents,
+  type StoredData,
 } from "@zelto/core";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { NEUTRAL_LOCALE } from "./entryStore";
 import { modelFromRow } from "./snapshot";
 
 /**
  * Where assets are used (docs/ASSETS.md): one `assetUsages` row per (entry document, asset,
  * field path). `reindexDocument` in lib/entryStore.ts rebuilds a document's rows with its other
  * index rows, so every content write keeps them current; asset fields inside components (at
- * any depth) count too.
+ * any depth) count too. lib/variantStore.ts does the same for the documents of variants.
  */
+
+/** A document with usage rows: an entry's, or one of its variants' (`variantId`). */
+type UsingDocument = Pick<
+  Doc<"assetUsages">,
+  "environmentId" | "entryId" | "variantId" | "modelId" | "stage" | "locale"
+>;
 
 const MAX_COMPONENT_DEPTH = 8;
 
@@ -108,10 +116,13 @@ async function collectItemAssets(
   }
 }
 
-/** Writes the usage rows of one document; its old rows must be gone (`clearAssetUsage`). */
+/**
+ * Writes the usage rows of one document; its old rows must be gone (`clearAssetUsage`). Only
+ * assets of the document's own environment have uses: others don't show in it.
+ */
 export async function insertAssetUsage(
   ctx: MutationCtx,
-  doc: Doc<"entryDocuments">,
+  doc: UsingDocument & { data: StoredData },
   model: ModelDef,
   fieldIsHere: (field: FieldDef) => boolean,
 ): Promise<void> {
@@ -123,10 +134,13 @@ export async function insertAssetUsage(
     const found: { assetId: Id<"assets">; path: string[] }[] = [];
     await collectAssets(ctx, field, doc.data[field.id], [field.id], load, 0, found);
     for (const hit of found) {
+      const asset = await ctx.db.get(hit.assetId);
+      if (asset?.environmentId !== doc.environmentId) continue;
       await ctx.db.insert("assetUsages", {
         environmentId: doc.environmentId,
         assetId: hit.assetId,
         entryId: doc.entryId,
+        ...(doc.variantId ? { variantId: doc.variantId } : {}),
         modelId: doc.modelId,
         stage: doc.stage,
         locale: doc.locale,
@@ -137,10 +151,61 @@ export async function insertAssetUsage(
   }
 }
 
+/**
+ * Whether a use shows: an entry's own always does, a variant's only while the entry is in the
+ * same stage (docs/VARIANTS.md).
+ */
+export async function isShown(
+  ctx: QueryCtx,
+  use: Pick<UsingDocument, "entryId" | "variantId" | "stage">,
+): Promise<boolean> {
+  if (!use.variantId) return true;
+  const entryDocument = await ctx.db
+    .query("entryDocuments")
+    .withIndex("by_entry_stage_locale", (q) =>
+      q.eq("entryId", use.entryId).eq("stage", use.stage).eq("locale", NEUTRAL_LOCALE),
+    )
+    .unique();
+  return entryDocument !== null;
+}
+
+/** The stages other than DRAFT in which entries show the asset, in their variants too. */
+async function* stagesShowing(ctx: QueryCtx, assetId: Id<"assets">): AsyncGenerator<string> {
+  const uses = () => ctx.db.query("assetUsages");
+  let stage = "";
+  for (;;) {
+    const next = await uses()
+      .withIndex("by_asset", (q) => q.eq("assetId", assetId).gt("stage", stage))
+      .first();
+    if (!next) return;
+    stage = next.stage;
+    if (stage === "DRAFT") continue;
+    for await (const use of uses().withIndex("by_asset", (q) =>
+      q.eq("assetId", assetId).eq("stage", stage),
+    )) {
+      if (!(await isShown(ctx, use))) continue;
+      yield stage;
+      break;
+    }
+  }
+}
+
+/** Whether an entry shows the asset in a stage other than DRAFT. */
+export async function usedOutsideDraft(ctx: QueryCtx, assetId: Id<"assets">): Promise<boolean> {
+  return !(await stagesShowing(ctx, assetId).next()).done;
+}
+
+/** Every stage other than DRAFT in which entries show the asset. */
+export async function liveStages(ctx: QueryCtx, assetId: Id<"assets">): Promise<string[]> {
+  const stages: string[] = [];
+  for await (const stage of stagesShowing(ctx, assetId)) stages.push(stage);
+  return stages;
+}
+
 /** Deletes a document's usage rows, or only those of `fieldId`. */
 export async function clearAssetUsage(
   ctx: MutationCtx,
-  doc: Pick<Doc<"entryDocuments">, "entryId" | "stage" | "locale">,
+  doc: Pick<UsingDocument, "entryId" | "variantId" | "stage" | "locale">,
   fieldId?: string,
 ): Promise<void> {
   const rows = await ctx.db
@@ -150,6 +215,7 @@ export async function clearAssetUsage(
     )
     .collect();
   for (const row of rows) {
+    if (row.variantId !== doc.variantId) continue;
     if (fieldId === undefined || row.fieldId === fieldId) await ctx.db.delete(row._id);
   }
 }

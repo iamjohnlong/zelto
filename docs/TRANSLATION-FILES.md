@@ -71,7 +71,7 @@ The project keeps approved segment pairs per source and target locale. They come
 
 A segment matches when its text and formatting are the same (codes are compared by order, so the same sentence matches in any field). Exact matches pre-fill exports, and translate-from-locale takes texts whose every segment matches from the memory without asking any provider ("From translation memory").
 
-Each pair records the model, field and entry it came from. Someone whose custom role limits content sees only pairs from models, fields and locales they can read. Pairs saved before this was recorded don't say where they came from, so only roles without content rules see them.
+Each pair records the model, field and entry it came from. Someone whose custom role limits content sees only pairs from models, fields and locales they can read, and only those pre-fill their exports and translations. Pairs saved before this was recorded don't say where they came from, so only roles without content rules see and use them.
 
 **Settings → Translations → Translation memory** shows the count per pair of locales and the recent pairs. You can forget a pair, clear a pair of locales, or clear it all (settings:write).
 
@@ -121,10 +121,10 @@ zelto translations import post-de.xlf --dry-run
 zelto translations import post-de.xlf --apply-outdated --yes
 ```
 
-Selection: `--model <apiId>` (with `--view <id>`), `--entries <id,…>` or `--release <id>`. `--no-memory` skips pre-filling. Export needs a token with `content:read`, import `content:update`. The management API endpoints are `POST /management/v1/translations/export`, `/preview` and `/import`.
+Selection: `--model <apiId>` (with `--view <id>`), `--entries <id,…>` or `--release <id>`. `--no-memory` skips pre-filling. Export needs a token with `content:read`; preview and import need `content:read` and `content:update`, since both answer the texts of drafts. All of them need a token that reads the `DRAFT` stage. The management API endpoints are `POST /management/v1/translations/export`, `/preview` and `/import`.
 
 ## Permissions and audit
 
 - Exporting needs `content:read`; importing and accepting translations need `content:update`.
-- Connectors and clearing the memory need `settings:write`.
+- Connectors and clearing the memory need `settings:write`. Adding a connector also takes `content:read` and a role without [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up), since it receives the texts others translate. Without `settings:write`, a connector shows only its URL's origin.
 - Every export and import is in the audit log (`translations.export`, `translations.import`), as are connector changes and memory clears.

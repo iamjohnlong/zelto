@@ -22,7 +22,8 @@ export type AppScope = (typeof APP_SCOPES)[number];
 /**
  * Each scope in the words the consent screen shows, and the project permission it needs: an app
  * only gets a scope when the person holds that permission (installing, or using the app).
- * Reading assets and the schema come with reading content.
+ * Reading assets and the schema come with reading content. The Studio shows these in the reader's
+ * language.
  */
 export const APP_SCOPE_INFO: Record<
   AppScope,
@@ -54,8 +55,9 @@ export const APP_SCOPE_INFO: Record<
     permission: "content:publish",
   },
   "assets:read": {
-    label: "Read assets",
-    description: "Choose assets in the asset picker and read them through the API.",
+    label: "Choose assets",
+    description:
+      "Pick assets in the Studio's asset picker. Reading them through the API takes content:read.",
     permission: "content:read",
   },
   "schema:read": {

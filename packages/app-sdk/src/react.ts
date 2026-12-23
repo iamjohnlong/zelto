@@ -69,7 +69,10 @@ export function useFieldState(sdk: AppSdk | null): { errors: string[]; disabled:
 const EMPTY: string[] = [];
 const NO_DATA: JsonObject = {};
 
-/** The open entry's data (API values by apiId), live as it's edited; empty elsewhere. */
+/**
+ * The open entry's data (API values by apiId), live as it's edited. Empty without an open entry
+ * or the `content:read` scope.
+ */
 export function useEntryData(sdk: AppSdk | null): JsonObject {
   return useSyncExternalStore(
     sdk?.entry ? (onChange) => sdk.on("entry.data", onChange) : noop,

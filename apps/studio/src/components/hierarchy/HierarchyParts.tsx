@@ -82,7 +82,11 @@ export function HierarchyCard(props: { entry: EntryView; model: ModelDef }) {
   const descendants = useQuery(() =>
     convexQuery(api.hierarchy.descendants, { entryId: props.entry.id }),
   );
-  const parent = () => (crumbs.isSuccess ? crumbs.data?.ancestors.at(-1) : undefined);
+  /** The parent, when the member can read it. */
+  const parent = () => {
+    const found = crumbs.isSuccess ? crumbs.data : null;
+    return found?.ancestors.find((node) => node.id === found.parentId);
+  };
   const path = () => props.entry.hierarchy?.path ?? null;
 
   const moveTo = async (parentId: Id<"entries"> | null) => {
@@ -108,7 +112,11 @@ export function HierarchyCard(props: { entry: EntryView; model: ModelDef }) {
         <dd class="m-0 flex min-w-0 items-center gap-1.5">
           <Show
             when={parent()}
-            fallback={<span class="min-w-0 flex-1 text-muted">{t("hierarchyParts.topLevel")}</span>}
+            fallback={
+              <span class="min-w-0 flex-1 text-muted">
+                {props.entry.hierarchy?.parentId ? "—" : t("hierarchyParts.topLevel")}
+              </span>
+            }
           >
             {(current) => (
               <Link

@@ -1,4 +1,10 @@
-import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/solid/dialog";
 import type { DialogSize } from "@zelto/app-sdk/protocol";
 import { IconButton } from "@zelto/ui";
 import { For, Show } from "solid-js";
@@ -7,6 +13,7 @@ import { EntryPicker } from "~/components/entries/EntryPicker";
 import { t } from "~/i18n";
 import { useWorkspace } from "~/lib/workspace";
 import { AppFrame } from "./AppFrame";
+import { AppIcon } from "./AppIcon";
 import {
   assetPick,
   closeAppDialog,
@@ -42,8 +49,17 @@ export function AppOverlays() {
             <DialogContent
               class={`flex max-h-[90dvh] w-full flex-col gap-3 overflow-hidden ${DIALOG_WIDTH[dialog().size]}`}
             >
-              <div class="flex items-center justify-between gap-3">
-                <DialogTitle class="truncate text-base font-semibold">{dialog().title}</DialogTitle>
+              <div class="flex items-center gap-3">
+                <AppIcon manifest={dialog().app.manifest} />
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <DialogTitle class="truncate text-base font-semibold">
+                    {dialog().title}
+                  </DialogTitle>
+                  {/* Always the app's own name, since an app writes its dialogs' titles. */}
+                  <DialogDescription class="truncate text-xs text-muted">
+                    {t("appOverlays.fromTheApp", { name: dialog().app.manifest.name })}
+                  </DialogDescription>
+                </div>
                 <IconButton
                   icon="x"
                   variant="ghost"

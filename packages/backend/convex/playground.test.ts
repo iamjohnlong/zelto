@@ -247,7 +247,7 @@ describe("playground tokens", () => {
     expect((await developer.query(api.playground.context, { environmentId })).tokens).toEqual([]);
   });
 
-  it(`holds a member to ${MAX_LIVE_TOKENS} live tokens per project`, async () => {
+  it(`ends a member's oldest token past ${MAX_LIVE_TOKENS} live ones per project`, async () => {
     const t = newBackend();
     const { owner, environmentId } = await setup(t);
     const create = () =>
@@ -256,10 +256,13 @@ describe("playground tokens", () => {
         scope: "published",
         expiresInMinutes: 10,
       });
-    for (let index = 0; index < MAX_LIVE_TOKENS; index++) await create();
-    expect(await errorCode(create())).toBe("CONFLICT");
-    vi.setSystemTime(START + 11 * 60_000);
-    await create();
+    const made = [];
+    for (let index = 0; index < MAX_LIVE_TOKENS; index++) made.push((await create()).tokenId);
+    const live = async () =>
+      (await owner.query(api.playground.context, { environmentId })).tokens.map((it) => it.tokenId);
+    expect(await live()).toEqual(made);
+    made.push((await create()).tokenId);
+    expect(await live()).toEqual(made.slice(1));
   });
 
   it("follows an alias only when it points at the environment", async () => {

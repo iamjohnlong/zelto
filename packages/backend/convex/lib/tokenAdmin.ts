@@ -1,18 +1,27 @@
 import {
   allowlistWithin,
+  DRAFT_STAGE,
   MAX_IP_ALLOWLIST,
   normalizeIpAllowlist,
   PERMISSIONS,
   type Permission,
 } from "@zelto/core";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { generateSecret, hashToken, TOKEN_LOOKUP_LENGTH, TOKEN_PREFIX } from "./apiTokens";
 import { onAppTokenRevoked } from "./apps";
 import { audit } from "./audit";
 import { assertNotBroader, roleRestrictions } from "./contentRules";
 import { cacheTag, enqueuePurge } from "./delivery";
 import { fail } from "./errors";
+import {
+  narrowerStages,
+  publishableStages,
+  publishLimitOf,
+  rolePublishStages,
+  tokenPublishStages,
+} from "./stages";
+import { usernamesOf } from "./users";
 import { TOKEN_ACTOR } from "./webhooks";
 
 /**
@@ -20,7 +29,8 @@ import { TOKEN_ACTOR } from "./webhooks";
  * member) and the management API (convex/managementTokens.ts, as a token with settings:write).
  * Nobody hands out more than they hold: a member's role bounds the tokens they create; a token
  * bounds the tokens it creates by its own permissions, stages, expiry, IP allowlist and content
- * rules, and it manages only tokens of its environment that it could have created itself.
+ * rules, and it manages only tokens of its environment that it could have created itself. The
+ * stages the creator may publish to bound the token too (`publishStages`).
  */
 
 /**
@@ -79,6 +89,8 @@ export interface NewToken {
   expiresAt?: number | undefined;
   roleId?: Id<"roles"> | undefined;
   ipAllowlist?: string[] | undefined;
+  /** For a temporary token: whose, under which membership (lib/access.ts `actingFor`). */
+  actsFor?: Doc<"apiTokens">["actsFor"];
 }
 
 /** Creates a token on `environment` (following `alias` when set) and returns its secret once. */
@@ -150,7 +162,24 @@ export async function createApiToken(
     restrictions: role ? roleRestrictions(role) : null,
     what: role ? "create this token" : "create a token without a role",
   });
+  const publishStages = input.permissions.includes("content:publish")
+    ? await publishLimitOf(ctx, environment.projectId, actorId)
+    : undefined;
+  if (input.permissions.includes("content:publish")) {
+    const limit = narrowerStages(publishStages, role ? rolePublishStages(role) : undefined);
+    if (narrowerStages(tokenPublishStages(input.stages), limit)?.length === 0) {
+      fail(
+        "VALIDATION_FAILED",
+        input.stages.includes(DRAFT_STAGE)
+          ? `This token couldn't publish to any of its stages: ${limit ? `it may publish to ${limit.join(", ") || "none"}, so ` : ""}give it another stage, or leave out content:publish`
+          : "A token publishes what the draft holds: give it the DRAFT stage too, or leave out content:publish",
+        { field: "stages" },
+      );
+    }
+  }
 
+  // A token's tokens act for the same person it does.
+  const actsFor = input.actsFor ?? (admin.kind === "token" ? admin.token.actsFor : undefined);
   const token = generateSecret(TOKEN_PREFIX);
   const tokenId = await ctx.db.insert("apiTokens", {
     projectId: environment.projectId,
@@ -160,10 +189,12 @@ export async function createApiToken(
     hash: await hashToken(token),
     permissions: [...new Set(input.permissions)],
     stages: [...new Set(input.stages)],
+    ...(publishStages ? { publishStages } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     ...(role ? { roleId: role._id } : {}),
     ...(alias ? { alias } : {}),
     ...(ipAllowlist.length > 0 ? { ipAllowlist } : {}),
+    ...(actsFor ? { actsFor } : {}),
     createdBy: actorId,
   });
   await audit(ctx, {
@@ -177,12 +208,39 @@ export async function createApiToken(
       name,
       permissions: input.permissions,
       stages: input.stages,
+      ...(publishStages ? { publishStages } : {}),
       ...(role ? { role: role.name } : {}),
       ...(alias ? { alias } : {}),
       ...(ipAllowlist.length > 0 ? { ipAllowlist } : {}),
     },
   });
   return { tokenId, token };
+}
+
+/** What lists of tokens add to each: where it may publish now, and who made it. */
+export interface TokenOrigin {
+  /** The stages it may publish to; empty when it can't publish. */
+  publishStages: string[];
+  /** The member, or the token it was made with; `name` is null once they're gone. */
+  createdBy: { kind: "user" | "token"; id: string; name: string | null };
+}
+
+export async function tokenOrigin(ctx: QueryCtx, token: Doc<"apiTokens">): Promise<TokenOrigin> {
+  const environment = token.permissions.includes("content:publish")
+    ? await ctx.db.get(token.environmentId)
+    : null;
+  const publishStages = environment
+    ? await publishableStages(ctx, environment, `${TOKEN_ACTOR}${token._id}`)
+    : [];
+  if (!token.createdBy.startsWith(TOKEN_ACTOR)) {
+    const names = await usernamesOf(ctx, [token.createdBy]);
+    const name = names.get(token.createdBy) ?? null;
+    return { publishStages, createdBy: { kind: "user", id: token.createdBy, name } };
+  }
+  const id = token.createdBy.slice(TOKEN_ACTOR.length);
+  const parentId = ctx.db.normalizeId("apiTokens", id);
+  const parent = parentId ? await ctx.db.get(parentId) : null;
+  return { publishStages, createdBy: { kind: "token", id, name: parent?.name ?? null } };
 }
 
 /**
@@ -228,6 +286,44 @@ export async function revokeApiToken(
   await enqueuePurge(ctx, token.environmentId, [cacheTag.token(token._id)], "token.revoke");
   // Apps (lib/apps.ts): an app's token takes its users' session tokens with it.
   await onAppTokenRevoked(ctx, token);
+}
+
+/** Tokens of one kind a person may have at once in a project. */
+export const MAX_SESSION_TOKENS = 50;
+
+/**
+ * Makes room for one more of a person's session tokens of `kind` in a project: past
+ * `MAX_SESSION_TOKENS`, the oldest end. A link's end is audited, since it was shared.
+ */
+export async function endOldestSessions(
+  ctx: MutationCtx,
+  args: {
+    projectId: Id<"projects">;
+    userId: string;
+    kind: NonNullable<Doc<"apiTokens">["kind"]>;
+  },
+): Promise<void> {
+  const { projectId, userId, kind } = args;
+  const held = await ctx.db
+    .query("apiTokens")
+    .withIndex("by_project_creator", (q) =>
+      q.eq("projectId", projectId).eq("createdBy", userId).eq("kind", kind),
+    )
+    .take(MAX_SESSION_TOKENS * 2);
+  const excess = held.length - MAX_SESSION_TOKENS + 1;
+  if (excess <= 0) return;
+  // Expired ones go first; they only wait for the hourly purge.
+  const now = Date.now();
+  const expired = (token: Doc<"apiTokens">) => (token.expiresAt ?? now) <= now;
+  const oldest = [...held.filter(expired), ...held.filter((token) => !expired(token))];
+  for (const token of oldest.slice(0, excess)) {
+    if (kind === "previewLink" && !expired(token)) {
+      await revokeApiToken(ctx, { kind: "user", userId, permissions: [] }, token, "limit");
+      continue;
+    }
+    await ctx.db.delete(token._id);
+    await enqueuePurge(ctx, token.environmentId, [cacheTag.token(token._id)], "token.revoke");
+  }
 }
 
 /** Replaces a token's IP allowlist (empty: usable from anywhere); returns it normalized. */

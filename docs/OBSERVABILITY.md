@@ -13,6 +13,9 @@ Zelto writes one JSON object per line to the Convex console at the points that m
 | `cdn.purge`                                             | every CDN purge attempt                                    | `purge`, `environment`, `tags`, `attempt`, `outcome`, `error`                                                                                             |
 | `agent.run`                                             | an AI agent run finishes                                   | `run`, `preset`, `environment`, `outcome`, `processed`, `suggestions`, `entryErrors`, `error`                                                             |
 | `search.sync_failed`, `semantic.sync_failed`            | an external search or semantic index sync fails            | `environment`, `attempt`/`failures`, `error`                                                                                                              |
+| `semantic.failed`                                       | a semantic search or index step fails unexpectedly         | `error`                                                                                                                                                   |
+| `ai.provider_failed`                                    | the AI provider refuses a request or doesn't answer        | `url`, `status`, `error`                                                                                                                                  |
+| `ai.models_failed`                                      | a provider's model list couldn't be fetched                | `provider`, `error`                                                                                                                                       |
 | `export.done`, `export.failed`, `export.cursor_expired` | warehouse export runs ([DATA-EXPORT.md](./DATA-EXPORT.md)) | `kind`, `environment`, `rows`, `files`, `error`                                                                                                           |
 | `otel.export_failed`, `health.failed`                   | Zelto's own telemetry or health endpoint fails             | `error`                                                                                                                                                   |
 
@@ -35,7 +38,7 @@ Set these deployment variables to send request spans and metrics over OTLP/HTTP 
 
 - **Spans:** one SERVER span per Content API request (GraphQL, REST, MCP), with method, path, status, token prefix and cache outcome. A W3C `traceparent` header on the request makes it a child of the caller's trace. 5xx answers are error spans.
 - **Metrics:** `zelto.api.requests` (counter) and `zelto.api.duration` (histogram, ms), by API kind and status class, with delta temporality.
-- **How it's sent:** without an SDK, so the Convex bundle stays small. Each request buffers its span in a table; a scheduled job sends the buffer every ~10 seconds in batches of 400. If the collector fails, it retries every minute, and spans older than an hour are dropped and counted on the Health page.
+- **How it's sent:** without an SDK, so the Convex bundle stays small. Each request buffers its span in a table; a scheduled job sends the buffer every ~10 seconds in batches of 400. If the collector fails, it retries every minute, and spans older than an hour are dropped and counted on the Health page. That page shows only that sending failed and the status code; the collector's address and answer are in the logs (`otel.export_failed`).
 - Works the same on Convex Cloud and self-hosted, with any OTLP/HTTP collector (OpenTelemetry Collector, Grafana Alloy, Honeycomb, Datadog Agent, Axiom).
 
 ## Health
@@ -49,4 +52,5 @@ Set these deployment variables to send request spans and metrics over OTLP/HTTP 
   - scheduled publishes and releases overdue by more than 2 minutes;
   - AI agent runs failed in the last 24 hours, or running longer than an hour;
   - warehouse exports: the last run failed, or, when on a schedule, no success in three intervals;
+  - private files: files of assets that aren't public in a bucket with a public address, not moved yet by `maintenance:upgrade`, or still at their old address 15 minutes after the asset stopped being public ([Assets](./ASSETS.md#private-assets));
   - OpenTelemetry export failures and dropped spans.

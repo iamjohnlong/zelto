@@ -16,6 +16,7 @@ import {
   type RemoteOutcome,
   renderCall,
 } from "./remoteCalls";
+import { RemoteFetchError } from "./remoteFetch";
 import { objectTypeNames, parseSdl } from "./remoteSdl";
 
 /**
@@ -157,14 +158,15 @@ export async function remoteContextFor(
 export const LIVE_UNAVAILABLE =
   "Remote data isn't fetched in live queries or mutations: query the HTTP endpoint (/graphql or /rest/v1) for it";
 
-const renderOrFail = (source: RemoteSourceInfo, render: () => RemoteCall) => {
+/** Renders a call of `source`; what's wrong with its request is an error of that field. */
+export const renderOrFail = (source: RemoteSourceInfo, render: () => RemoteCall) => {
   try {
     return render();
-  } catch {
-    throw new RemoteDataError(
-      "REMOTE_TEMPLATE_INVALID",
-      `A request template of ${source.name} isn't JSON once filled in`,
-    );
+  } catch (error) {
+    if (error instanceof RemoteFetchError) {
+      throw new RemoteDataError(error.code, `${source.name}: ${error.message}`);
+    }
+    throw error;
   }
 };
 

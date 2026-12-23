@@ -27,7 +27,15 @@ import { recordAgentDraft } from "./agentChanges";
 import { audit } from "./audit";
 import { bannedTermIssues } from "./brandKit";
 import { recordEntryChange } from "./changes";
-import { assertCanActOnEntry, assertCanEdit } from "./contentRules";
+import {
+  actorGuard,
+  assertCanActOnEntry,
+  assertCanEdit,
+  type ContentGuard,
+  type ValidationIssue,
+  visibleIssues,
+  withoutHiddenBlanks,
+} from "./contentRules";
 import { cacheTag, enqueuePurge } from "./delivery";
 import {
   deleteDocument,
@@ -77,13 +85,27 @@ export function assertLocale(environment: Doc<"environments">, locale: string): 
   }
 }
 
-/** Fills empty slugs from their source field. */
-function fillSlugs(model: ModelDef, data: ApiData): void {
+/** Checks the locales an action names: at least one, each configured. Absent means every locale. */
+export function assertLocales(
+  environment: Doc<"environments">,
+  locales: readonly string[] | undefined,
+): void {
+  if (locales?.length === 0) fail("VALIDATION_FAILED", "Choose at least one locale");
+  for (const locale of locales ?? []) assertLocale(environment, locale);
+}
+
+/**
+ * Fills empty slugs from their source field; not from one hidden from the writer, whose value
+ * the slug would show them.
+ */
+function fillSlugs(model: ModelDef, data: ApiData, guard: ContentGuard): void {
+  const limited = guard.fields(model.id);
   for (const field of model.fields) {
     const sourceId = field.config?.slugSourceFieldId;
     if (field.type !== "slug" || !sourceId || !isMissingValue(data[field.apiId])) continue;
     const source = model.fields.find((candidate) => candidate.id === sourceId);
-    const sourceValue = source ? data[source.apiId] : undefined;
+    if (!source || limited[source.apiId] === "hidden") continue;
+    const sourceValue = data[source.apiId];
     if (typeof sourceValue !== "string") continue;
     const slug = slugify(sourceValue);
     if (slug) data[field.apiId] = slug;
@@ -282,6 +304,7 @@ async function emitEntryEvent(
                 snapshot,
                 stage,
                 chain: localeChain(environment, locale),
+                guard: null,
               })
             )?.data,
         }
@@ -336,10 +359,11 @@ export async function createEntry(
     if (field.initialValue !== undefined) apiData[field.apiId] = field.initialValue;
   }
   Object.assign(apiData, input);
-  fillSlugs(model, apiData);
+  fillSlugs(model, apiData, await actorGuard(ctx, environment, userId, snapshot));
   // Slug templates, through references too (lib/slugTemplates.ts).
   const slugOutputs = await fillTemplatedSlugs(ctx, {
     environment,
+    userId,
     snapshot,
     model,
     locale,
@@ -347,7 +371,8 @@ export async function createEntry(
     data: apiData,
   });
   const result = validateEntryData(model, snapshot, apiData, { mode: "draft" });
-  if (!result.ok) failValidation(result.errors);
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
+  if (!result.ok) failValidation(visibleIssues(guard, model, result.errors));
   // Custom validators that run on drafts, in their sandbox (lib/customValidators.ts).
   const customErrors = await customValidationIssues(ctx, {
     environmentId: environment._id,
@@ -357,7 +382,7 @@ export async function createEntry(
     locale,
     mode: "draft",
   });
-  if (customErrors.length > 0) failValidation(customErrors);
+  if (customErrors.length > 0) failValidation(visibleIssues(guard, model, customErrors));
   const referenceErrors = await checkReferences(ctx, model, environment._id, apiData);
   if (referenceErrors.length > 0) failValidation(referenceErrors);
   // Two-way references: an entry whose inverse field takes one entry can't get a second.
@@ -523,7 +548,14 @@ export async function updateDraft(
   const model = modelById(snapshot, entry.modelId);
   // Two-way references: inverse fields store nothing; their values save the owning entries
   // instead (lib/inverseWrites.ts). A save of inverse fields alone leaves this entry as it is.
-  const { own: input, edits: inverseEdits } = splitInverseInput(model, args.data);
+  const { own, edits: inverseEdits } = splitInverseInput(model, args.data);
+  const input = await withoutHiddenBlanks(ctx, {
+    environment,
+    userId,
+    snapshot,
+    model,
+    input: own,
+  });
   await editInverseFields(ctx, {
     entry,
     environment,
@@ -552,10 +584,11 @@ export async function updateDraft(
     ? mergeComponentEdits(model, snapshot, { data: input, bases: args.bases, current })
     : { data: input, conflicts: [] };
   const apiData: ApiData = { ...current, ...data };
-  fillSlugs(model, apiData);
+  fillSlugs(model, apiData, await actorGuard(ctx, environment, userId, snapshot));
   // Slug templates: kept in step while they hold the template's last output (lib/slugTemplates.ts).
   const slugOutputs = await fillTemplatedSlugs(ctx, {
     environment,
+    userId,
     snapshot,
     model,
     locale: args.locale,
@@ -566,7 +599,10 @@ export async function updateDraft(
     data: apiData,
   });
   const result = validateEntryData(model, snapshot, apiData, { mode: "draft" });
-  if (!result.ok) failValidation(result.errors);
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
+  const read = { modelId: model.id, locale: args.locale, stage: DRAFT, data: current };
+  const sees = { readable: guard.allows("read", read), given: data };
+  if (!result.ok) failValidation(visibleIssues(guard, model, result.errors, sees));
   // Custom validators that run on drafts, in their sandbox (lib/customValidators.ts).
   const customErrors = await customValidationIssues(ctx, {
     environmentId: environment._id,
@@ -576,7 +612,7 @@ export async function updateDraft(
     locale: args.locale,
     mode: "draft",
   });
-  if (customErrors.length > 0) failValidation(customErrors);
+  if (customErrors.length > 0) failValidation(visibleIssues(guard, model, customErrors, sees));
   // Only what this save changed, so old data that broke a rule since can't block other edits.
   const referenceErrors = await checkReferences(ctx, model, environment._id, data, "", current);
   if (referenceErrors.length > 0) failValidation(referenceErrors);
@@ -675,13 +711,21 @@ export async function updateDraft(
  * records a version. Every check runs before anything is written; returns the new revision.
  * When the stage already holds exactly the draft's shared and selected locales' content, nothing
  * is written (no version, audit row or event) and the entry's current revision is returned.
+ *
+ * `sharedOnly` copies just the values every locale shares, for a stage that holds nothing else
+ * (lib/migrations.ts). They show in every locale, so the checks on who may publish cover all.
  */
 export async function publishEntry(
   ctx: MutationCtx,
-  args: EntryAction & { locales?: string[] | undefined; toStage?: string | undefined },
+  args: EntryAction & {
+    locales?: string[] | undefined;
+    toStage?: string | undefined;
+    sharedOnly?: boolean | undefined;
+  },
 ): Promise<number> {
   const { entry, environment, userId } = args;
   assertNotTrashed(entry); // Trash (lib/trash.ts)
+  assertLocales(environment, args.locales);
   const toStage = args.toStage ?? PUBLISHED;
   if (toStage === DRAFT || !environment.stages.some((stage) => stage.apiId === toStage)) {
     fail("VALIDATION_FAILED", `Can't publish to stage "${toStage}"`);
@@ -708,14 +752,14 @@ export async function publishEntry(
   const neutral = draftDocs.find((doc) => doc.locale === NEUTRAL_LOCALE);
   if (!neutral) fail("NOT_FOUND", "The entry has no draft");
   const localeDocs = draftDocs.filter((doc) => doc.locale !== NEUTRAL_LOCALE);
-  const locales = args.locales ?? localeDocs.map((doc) => doc.locale);
+  const locales = args.sharedOnly ? [] : (args.locales ?? localeDocs.map((doc) => doc.locale));
   const selected = locales.map((locale) => {
     const doc = localeDocs.find((candidate) => candidate.locale === locale);
     if (!doc) fail("VALIDATION_FAILED", `The draft has no "${locale}" content`);
     return doc;
   });
   // Content permissions: the role's rules, per published locale (lib/contentRules.ts).
-  await assertCanActOnEntry(ctx, { ...args, action: "publish", stage: toStage, locales });
+  await assertCanActOnEntry(ctx, { ...args, action: "publish", stage: toStage });
 
   // Every problem at once (PUB-08, lib/publishIssues.ts): each locale's validation, reference
   // rules, banned terms and unique values taken in the target stage, then the shared ones'.
@@ -723,26 +767,35 @@ export async function publishEntry(
   const unique = { model, environmentId: environment._id, stage: toStage, entryId: entry._id };
   const uniqueIssues = (conflicts: UniqueConflict[]) =>
     conflicts.map(({ field, message }) => ({ path: field.apiId, code: "unique", message }));
+  // Content permissions: problems with what the publisher can't see are told without the value.
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
+  let readsShared = selected.length === 0;
   for (const doc of selected) {
     const merged = mergeLocalized(model, snapshot, neutral.data, [
       { locale: doc.locale, data: doc.data },
     ]);
     const apiData = toApi(model, snapshot, merged);
     const at = { locale: doc.locale, model, snapshot, data: apiData };
+    const read = { modelId: model.id, locale: doc.locale, stage: DRAFT, data: apiData };
+    const readable = guard.allows("read", read);
+    readsShared ||= readable;
+    const visible = (found: ValidationIssue[]) => visibleIssues(guard, model, found, { readable });
     const result = validateEntryData(model, snapshot, apiData, { mode: "publish" });
-    if (!result.ok) issues.add(result.errors, at);
+    if (!result.ok) issues.add(visible(result.errors), at);
     // References: targets still exist (not trashed) in allowed models; assets still allowed.
-    issues.add(await checkReferences(ctx, model, environment._id, apiData), at);
+    issues.add(visible(await checkReferences(ctx, model, environment._id, apiData)), at);
     // Brand kit: banned terms block publishing when the kit says so (lib/brandKit.ts).
     const terms = { environmentId: environment._id, model, snapshot, locale: doc.locale };
-    issues.add(await bannedTermIssues(ctx, { ...terms, data: apiData }), at);
+    issues.add(visible(await bannedTermIssues(ctx, { ...terms, data: apiData })), at);
     // Custom validators that run on publish (lib/customValidators.ts).
-    issues.add(await customValidationIssues(ctx, { ...terms, data: apiData, mode: "publish" }), at);
+    const custom = { ...terms, data: apiData, mode: "publish" as const };
+    issues.add(visible(await customValidationIssues(ctx, custom)), at);
     const conflicts = await uniqueConflicts(ctx, { ...unique, locale: doc.locale, data: doc.data });
-    issues.add(uniqueIssues(conflicts), at);
+    issues.add(visible(uniqueIssues(conflicts)), at);
   }
   const shared = { ...unique, locale: NEUTRAL_LOCALE, data: neutral.data };
-  issues.add(uniqueIssues(await uniqueConflicts(ctx, shared)));
+  const taken = uniqueIssues(await uniqueConflicts(ctx, shared));
+  issues.add(visibleIssues(guard, model, taken, { readable: readsShared }));
   issues.failIfAny();
 
   const stageDocs = await ctx.db
@@ -824,6 +877,7 @@ export async function unpublishEntry(
   assertNotTrashed(entry); // Trash (lib/trash.ts)
   const fromStage = args.fromStage ?? PUBLISHED;
   if (fromStage === DRAFT) fail("VALIDATION_FAILED", "Delete the entry to remove its draft");
+  assertLocales(environment, args.locales);
   // Stages: the stage must exist, and the caller's role may be limited to some (lib/stages.ts).
   if (!environment.stages.some((stage) => stage.apiId === fromStage)) {
     fail("VALIDATION_FAILED", `Can't unpublish from stage "${fromStage}"`);

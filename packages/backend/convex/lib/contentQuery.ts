@@ -4,6 +4,7 @@ import {
   type FieldDef,
   type FieldType,
   GEO_INDEXABLE_TYPES,
+  hierarchySlugField,
   INDEXABLE_TYPES,
   isComponentValue,
   isDeepEqual,
@@ -21,7 +22,7 @@ import {
 } from "@zelto/core";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import type { ContentGuard } from "./contentRules";
+import { type ContentGuard, hidesSearchText } from "./contentRules";
 import type { DeliveryTrace } from "./delivery";
 import { NEUTRAL_LOCALE, watchSearchScope } from "./entryStore";
 import { describeEntry, type EntryView } from "./entryView";
@@ -87,9 +88,10 @@ export interface QueryScope {
   /**
    * Content permissions of the caller (lib/contentRules.ts): entries it can't read are left
    * out, so a page can hold fewer entries than asked for while more remain; hidden fields are
-   * left out of the data and can't be filtered or ordered on.
+   * left out of the data and can't be filtered or ordered on. Null for requests without a token,
+   * which `readable` limits to public models.
    */
-  guard?: ContentGuard | undefined;
+  guard: ContentGuard | null;
   /** Remote data of a REST read (lib/remoteContent.ts); absent where it isn't fetched. */
   remote?: RemoteContext | undefined;
   /**
@@ -523,12 +525,11 @@ export function loadView(scope: QueryScope, id: string): Promise<EntryView | nul
         snapshot: scope.snapshot,
         stage: scope.stage,
         chain: scope.chain,
+        guard: scope.guard,
       };
-      const view =
-        item?.stage === scope.stage
-          ? await describeInRelease(scope.ctx, { ...target, item })
-          : await describeEntry(scope.ctx, target);
-      return view && scope.guard ? scope.guard.view(view) : view;
+      return item?.stage === scope.stage
+        ? await describeInRelease(scope.ctx, { ...target, item })
+        : await describeEntry(scope.ctx, target);
     })();
     scope.views.set(key, view);
   }
@@ -586,7 +587,7 @@ export async function findEntries(
 
   // Without filters, an order that an index already holds is read straight from the index.
   if (!where && !released && order.target === "updatedAt") {
-    const docs = await scope.ctx.db
+    const docs = scope.ctx.db
       .query("entryDocuments")
       .withIndex("by_list", (q) =>
         q
@@ -595,12 +596,8 @@ export async function findEntries(
           .eq("stage", scope.stage)
           .eq("locale", NEUTRAL_LOCALE),
       )
-      .order(order.direction)
-      .take(skip + first);
-    return await loadViews(
-      scope,
-      docs.slice(skip).map((doc) => doc.entryId),
-    );
+      .order(order.direction);
+    return await indexPage(scope, model, docs, skip, first);
   }
   if (
     !where &&
@@ -610,8 +607,6 @@ export async function findEntries(
     !order.from
   ) {
     const field = order.target;
-    const ids: Id<"entries">[] = [];
-    const seen = new Set<string>();
     const rows = scope.ctx.db
       .query("fieldIndex")
       .withIndex("by_value", (q) =>
@@ -623,13 +618,7 @@ export async function findEntries(
           .eq("fieldId", field.id),
       )
       .order(order.direction);
-    for await (const row of rows) {
-      if (seen.has(row.entryId)) continue;
-      seen.add(row.entryId);
-      ids.push(row.entryId);
-      if (ids.length === skip + first) break;
-    }
-    return await loadViews(scope, ids.slice(skip));
+    return await indexPage(scope, model, rows, skip, first);
   }
 
   const budget = newBudget();
@@ -637,6 +626,7 @@ export async function findEntries(
   const candidates = driver?.ids ?? (await scanIds(scope, model));
   const loaded = await loadViews(
     scope,
+    model,
     released ? [...new Set([...candidates, ...released])] : candidates,
   );
   const views = await filterViews(scope, keys, where, loaded, budget);
@@ -645,6 +635,39 @@ export async function findEntries(
     views.sort((a, b) => compareSortKeys(sortKeyOf(a, order), sortKeyOf(b, order), order));
   }
   return views.slice(skip, skip + first);
+}
+
+/**
+ * `first` entries after `skip`, in the order of `rows`. Entries the reader can't read are passed
+ * over before anything is counted, so where the page starts says nothing about them. For such a
+ * reader it checks at most CANDIDATE_LIMIT entries, and may come back short.
+ */
+async function indexPage(
+  scope: QueryScope,
+  model: ModelDef,
+  rows: AsyncIterable<{ entryId: Id<"entries"> }>,
+  skip: number,
+  first: number,
+): Promise<EntryView[]> {
+  const end = skip + first;
+  if (end === 0) return [];
+  const checks = scope.guard?.limitsRead ?? false;
+  const seen = new Set<Id<"entries">>();
+  const views: EntryView[] = [];
+  let batch: Id<"entries">[] = [];
+  for await (const { entryId } of rows) {
+    if (seen.has(entryId)) continue;
+    seen.add(entryId);
+    // Without rules on reading, the skipped entries needn't be loaded.
+    if (checks || seen.size > skip) batch.push(entryId);
+    const last = seen.size === (checks ? CANDIDATE_LIMIT : end);
+    if (!last && views.length + batch.length < end) continue;
+    views.push(...(await loadViews(scope, model, batch)));
+    batch = [];
+    if (last || views.length >= end) break;
+  }
+  views.push(...(await loadViews(scope, model, batch)));
+  return checks ? views.slice(skip, end) : views;
 }
 
 /** In a release perspective, the release's entries of `model` in the stage: they join every list. */
@@ -656,23 +679,29 @@ async function releasedIds(scope: QueryScope, model: ModelDef): Promise<string[]
 }
 
 /**
- * `keys` as `scope`'s reader may use them on `model`: without the fields the role hides, and
- * without reference filters whose every target model the reader can't read (requests without a
- * token: models that aren't public).
+ * `keys` as `scope`'s reader may use them on `model`: without the fields the role hides, what is
+ * read from them (a path's slugs, an inverse field's owning reference, the text similarity is
+ * measured on), and reference filters whose every target model the reader can't read (requests
+ * without a token: models that aren't public).
  */
 function visibleKeys(
   scope: QueryScope,
   model: ModelDef,
   keys: ReadonlyMap<string, FilterKey>,
 ): ReadonlyMap<string, FilterKey> {
-  const limited = scope.guard?.fields(model.id) ?? {};
-  const hides = Object.values(limited).includes("hidden");
-  const { readable } = scope;
-  if (!hides && !readable) return keys;
+  const { guard, readable, snapshot } = scope;
+  if (!guard?.restricted && !readable) return keys;
+  const limited = guard?.fields(model.id) ?? {};
+  const slug = hierarchySlugField(model);
   return new Map(
     [...keys].filter(([, key]) => {
+      if (key.target.kind === "similar") return !hidesSearchText(guard, model, snapshot);
+      if (key.target.kind === "system") {
+        return key.target.name !== "path" || !slug || limited[slug.apiId] !== "hidden";
+      }
       if (key.target.kind !== "field") return true;
-      if (limited[key.target.field.apiId] === "hidden") return false;
+      const { field } = key.target;
+      if (limited[field.apiId] === "hidden" || inverseHidden(scope, model, field)) return false;
       return (
         !("references" in key) ||
         !readable ||
@@ -734,14 +763,23 @@ async function matchingViews(
   const released = await releasedIds(scope, model);
   const views = await loadViews(
     scope,
+    model,
     released ? [...new Set([...candidates, ...released])] : candidates,
   );
   return await filterViews(scope, keys, where, views, budget);
 }
 
-export async function loadViews(scope: QueryScope, ids: readonly string[]): Promise<EntryView[]> {
+/**
+ * The entries of `model` among `ids` that the reader can read. Ids can come from the request
+ * (`id`, `id_in`, `_similar`), so an entry of another model is left out like a missing one.
+ */
+export async function loadViews(
+  scope: QueryScope,
+  model: ModelDef,
+  ids: readonly string[],
+): Promise<EntryView[]> {
   const views = await Promise.all(ids.map((id) => loadView(scope, id)));
-  return views.filter((view) => view !== null);
+  return views.filter((view): view is EntryView => view?.modelApiId === model.apiId);
 }
 
 export async function scanIds(scope: QueryScope, model: ModelDef): Promise<string[]> {
@@ -1045,13 +1083,17 @@ async function similarIds(
 ): Promise<{ ids: string[]; ranked: boolean }> {
   const request = parseSimilar(value);
   if ("error" in request) throw new ContentQueryError("BAD_REQUEST", request.error);
-  if (request.id !== undefined && !(await loadView(scope, request.id))) {
-    throw new ContentQueryError(
-      "BAD_REQUEST",
-      `_similar.id: no entry "${request.id}" in ${scope.stage} to compare with`,
-    );
+  let like: EntryView | null = null;
+  if (request.id !== undefined) {
+    like = await loadView(scope, request.id);
+    if (!like || scope.readable?.(like.modelApiId, scope.stage) === false) {
+      throw new ContentQueryError(
+        "BAD_REQUEST",
+        `_similar.id: no entry "${request.id}" in ${scope.stage} to compare with`,
+      );
+    }
   }
-  const found = await lookupSimilar(scope, [model], request);
+  const found = await lookupSimilar(scope, [model], request, like);
   if (found.status === "error") throw new ContentQueryError(found.code, found.message);
   return { ids: found.status === "ready" ? found.hits.map((hit) => hit.id) : [], ranked: true };
 }
@@ -1447,6 +1489,13 @@ async function satisfies(
   return test(op, "document" in parsed ? richTextToPlainText(parsed.document) : null, expected);
 }
 
+/** Whether `field` is an inverse field whose owning reference is hidden from the reader. */
+function inverseHidden(scope: QueryScope, model: ModelDef, field: FieldDef): boolean {
+  const { guard } = scope;
+  const pair = guard?.restricted ? pairOfInverse(scope.snapshot, model, field) : null;
+  return pair !== null && guard?.fields(pair.ownerModel.id)[pair.owner.apiId] === "hidden";
+}
+
 /** The entry ids a reference value holds. */
 function referenceIds(value: unknown): string[] {
   if (typeof value === "string") return [value];
@@ -1477,7 +1526,7 @@ export function inverseIds(
     ids = (async () => {
       const model = scope.snapshot.models.find((candidate) => candidate.apiId === view.modelApiId);
       const pair = model ? pairOfInverse(scope.snapshot, model, field) : null;
-      if (!pair) return [];
+      if (!model || !pair || inverseHidden(scope, model, field)) return [];
       const owners = await inverseOwners(scope.ctx, { entryId: view.id, stage: scope.stage, pair });
       if (owners.more) {
         throw new ContentQueryError(
@@ -1628,6 +1677,8 @@ function stageContent(scope: QueryScope, view: EntryView): Promise<StageContent>
         for (const doc of docs) {
           const layers = doc.locale === NEUTRAL_LOCALE ? [] : [doc];
           const data = toApi(model, snapshot, mergeLocalized(model, snapshot, neutral, layers));
+          const target = { modelId: model.id, locale: doc.locale, stage: view.stage, data };
+          if (guard && doc.locale !== NEUTRAL_LOCALE && !guard.allows("read", target)) continue;
           locales.set(doc.locale, guard ? guard.strip(model.id, data) : data);
         }
       }

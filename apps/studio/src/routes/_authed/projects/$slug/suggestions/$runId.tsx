@@ -25,6 +25,7 @@ import {
   RelativeTime,
   Skeleton,
 } from "@zelto/ui";
+import type { FunctionReturnType } from "convex/server";
 import { createSignal, For, Loading, Show } from "solid-js";
 import { SuggestionReview } from "~/components/agents/SuggestionReview";
 import {
@@ -132,6 +133,7 @@ function RunView(props: { run: AgentRun }) {
   const [busy, setBusy] = createSignal(false);
   const canDecide = () => workspace().permissions.includes("content:update");
   const active = () => props.run.status === "queued" || props.run.status === "running";
+  const errorCount = () => props.run.errors.length + props.run.hiddenErrors;
   const percent = () =>
     props.run.total > 0 ? Math.round((props.run.processed / props.run.total) * 100) : 0;
 
@@ -141,14 +143,17 @@ function RunView(props: { run: AgentRun }) {
     let failed = 0;
     let message: string | undefined;
     try {
-      // The server approves a batch per call; repeat while some remain.
-      for (;;) {
-        const result = await approveRun({ runId: props.run._id });
+      // The server goes through a page of suggestions per call.
+      let cursor: string | null = null;
+      do {
+        const result: FunctionReturnType<typeof api.agentSuggestions.approveRun> = await approveRun(
+          { runId: props.run._id, ...(cursor === null ? {} : { cursor }) },
+        );
         approved += result.approved;
         failed += result.failed.length;
         message ??= result.failed[0]?.message;
-        if (result.remaining === 0 || result.approved + result.failed.length === 0) break;
-      }
+        cursor = result.cursor;
+      } while (cursor !== null);
       toast(
         t("suggestionRun.approved", {
           approved,
@@ -320,10 +325,10 @@ function RunView(props: { run: AgentRun }) {
           </p>
         </Show>
       </Card>
-      <Show when={props.run.errors.length > 0}>
+      <Show when={errorCount() > 0}>
         <Card
           title={t("suggestionRun.errors")}
-          description={t("suggestionRun.couldntBeProcessed", { count: props.run.errors.length })}
+          description={t("suggestionRun.couldntBeProcessed", { count: errorCount() })}
         >
           <ul class="m-0 flex list-none flex-col gap-1.5 p-0 text-[0.8125rem]">
             <For each={props.run.errors}>
@@ -334,6 +339,11 @@ function RunView(props: { run: AgentRun }) {
                 </li>
               )}
             </For>
+            <Show when={props.run.hiddenErrors > 0}>
+              <li class="text-muted">
+                {t("suggestionRun.onEntriesYouCantRead", { count: props.run.hiddenErrors })}
+              </li>
+            </Show>
           </ul>
         </Card>
       </Show>

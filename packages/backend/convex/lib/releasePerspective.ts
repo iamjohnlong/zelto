@@ -1,14 +1,15 @@
-import { type SchemaSnapshot, toApi } from "@zelto/core";
+import { toApi } from "@zelto/core";
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { mergeLocales, NEUTRAL_LOCALE } from "./entryStore";
-import { draftChanged, type EntryView } from "./entryView";
+import { type DescribeArgs, describeEntry, draftChanged, type EntryView } from "./entryView";
 
 /**
  * The release perspective: content as it will read once a release runs. In the stage an item
  * targets, a publish item reads the entry's DRAFT (its chosen locales, plus the shared fields)
  * over what the stage holds now, and an unpublish item hides the entry (or its chosen locales).
- * Items that already ran are left out: the stage holds them.
+ * Items that already ran are left out: the stage holds them. A reader who can't read a publish
+ * item's content in DRAFT sees what the stage holds now.
  */
 export interface ReleasePerspective {
   releaseId: string;
@@ -62,15 +63,9 @@ export function releasePerspective(
  */
 export async function describeInRelease(
   ctx: QueryCtx,
-  args: {
-    entry: Doc<"entries">;
-    snapshot: SchemaSnapshot;
-    stage: string;
-    chain: readonly string[];
-    item: Doc<"releaseItems">;
-  },
+  args: DescribeArgs & { item: Doc<"releaseItems"> },
 ): Promise<EntryView | null> {
-  const { entry, snapshot, stage, chain, item } = args;
+  const { entry, snapshot, stage, item, guard } = args;
   const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
   if (!model) return null;
   const docs = await ctx.db
@@ -86,11 +81,10 @@ export async function describeInRelease(
   } else {
     const draft = docs.filter((doc) => doc.stage === "DRAFT");
     // Without a draft the publish fails, and the stage stays as it is.
-    if (draft.some((doc) => doc.locale === NEUTRAL_LOCALE)) {
-      for (const doc of draft) {
-        if (doc.locale === NEUTRAL_LOCALE || !item.locales || item.locales.includes(doc.locale)) {
-          byLocale.set(doc.locale, doc);
-        }
+    if (!draft.some((doc) => doc.locale === NEUTRAL_LOCALE)) return await describeEntry(ctx, args);
+    for (const doc of draft) {
+      if (doc.locale === NEUTRAL_LOCALE || !item.locales || item.locales.includes(doc.locale)) {
+        byLocale.set(doc.locale, doc);
       }
     }
   }
@@ -101,7 +95,19 @@ export async function describeInRelease(
     docs.filter((doc) => doc.locale === NEUTRAL_LOCALE).map((doc) => doc.stage),
   );
   stages.add(stage);
-  return {
+  const dataIn = (chain: readonly string[]) =>
+    toApi(model, snapshot, mergeLocales(model, snapshot, stageDocs, chain));
+  const chain = guard
+    ? guard.readableChain("read", args.chain, { modelId: model.id, stage }, dataIn)
+    : args.chain;
+  if (guard && item.action === "publish") {
+    const inDraft = { modelId: model.id, stage: "DRAFT" };
+    const readable =
+      guard.allows("read", { ...inDraft, locale: chain[0], data: dataIn(chain) }) &&
+      guard.readableChain("read", chain, inDraft, dataIn).length === chain.length;
+    if (!readable) return await describeEntry(ctx, args);
+  }
+  const view: EntryView = {
     id: entry._id,
     modelApiId: model.apiId,
     stage,
@@ -114,6 +120,7 @@ export async function describeInRelease(
     changed: draftChanged(docs),
     localizations: stageDocs.map((doc) => doc.locale).filter((code) => code !== NEUTRAL_LOCALE),
     documentInStages: [...stages],
-    data: toApi(model, snapshot, mergeLocales(model, snapshot, stageDocs, chain)),
+    data: dataIn(chain),
   };
+  return guard ? guard.view(view) : view;
 }

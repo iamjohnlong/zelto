@@ -700,9 +700,10 @@ function DeleteTermBody(props: { term: Term }) {
     }),
   );
   const loaded = () => (usage.isSuccess ? usage.data : undefined);
+  const tagged = () => loaded()?.entries ?? 0;
   const blocked = () => {
     const current = loaded();
-    return !current || current.entries > 0 || current.fields.length > 0;
+    return !current || tagged() > 0 || current.fields.length > 0;
   };
   return (
     <div class="flex flex-col gap-4">
@@ -720,14 +721,14 @@ function DeleteTermBody(props: { term: Term }) {
                   value2: current().terms === 2 ? "term" : "terms",
                 })}
               </span>
-              <Show when={current().entries > 0}>
+              <Show when={current().entries === null}>
+                <span>{t("taxonomyPanel.itCantBeDeletedWhileTagged")}</span>
+              </Show>
+              <Show when={tagged() > 0}>
                 <span class="text-red-600 dark:text-red-400">
                   {t("taxonomyPanel.taggedWithItOrATerm", {
-                    value:
-                      current().entries >= 100
-                        ? t("taxonomyPanel.text100OrMore")
-                        : current().entries,
-                    count: current().entries,
+                    value: tagged() >= 100 ? t("taxonomyPanel.text100OrMore") : tagged(),
+                    count: tagged(),
                   })}
                 </span>
               </Show>

@@ -14,14 +14,31 @@ import {
 } from "@zelto/core";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { requirePermission } from "./access";
 import { audit } from "./audit";
 import { bannedTermIssues } from "./brandKit";
 import { recordVariantChange } from "./changes";
 import type { QueryScope } from "./contentQuery";
-import { assertCanActOnEntry, assertCanEdit, type ContentGuard } from "./contentRules";
+import {
+  actorGuard,
+  assertCanEdit,
+  type ContentGuard,
+  deny,
+  localeData,
+  type ValidationIssue,
+  visibleIssues,
+  withoutHiddenBlanks,
+} from "./contentRules";
 import { getDocument, mergeLocales, NEUTRAL_LOCALE } from "./entryStore";
 import { type EntryView, localeChain } from "./entryView";
-import { assertLocale, checkReferences, DRAFT, modelById, PUBLISHED } from "./entryWrites";
+import {
+  assertLocale,
+  assertLocales,
+  checkReferences,
+  DRAFT,
+  modelById,
+  PUBLISHED,
+} from "./entryWrites";
 import { fail, failValidation } from "./errors";
 import { assertWritable } from "./freezes";
 import { PublishIssues } from "./publishIssues";
@@ -30,6 +47,7 @@ import { assertCanPublishToStage } from "./stages";
 import { assertNotTrashed } from "./trash";
 import {
   allVariantDocs,
+  deleteVariantDocument,
   deleteVariantEverywhere,
   entryVariants,
   mergeVariantDocs,
@@ -211,10 +229,17 @@ async function nextDraft(
     data: Record<string, unknown>;
   },
 ): Promise<ApiData> {
-  const { model, snapshot, environment } = args;
+  const { model, snapshot, environment, userId } = args;
   const next: ApiData = { ...args.current };
   const written: ApiData = {};
-  for (const [apiId, value] of Object.entries(args.data)) {
+  const input = await withoutHiddenBlanks(ctx, {
+    environment,
+    userId,
+    snapshot,
+    model,
+    input: args.data,
+  });
+  for (const [apiId, value] of Object.entries(input)) {
     if (value === null) delete next[apiId];
     else {
       next[apiId] = value;
@@ -223,7 +248,10 @@ async function nextDraft(
   }
   const schema = variantModel(model, new Set(Object.keys(next)));
   const result = validateEntryData(schema, snapshot, next, { mode: "draft" });
-  if (!result.ok) failValidation(result.errors);
+  if (!result.ok) {
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    failValidation(visibleIssues(guard, model, result.errors));
+  }
   // Rich text may embed entries: they must exist and be allowed (lib/entryWrites.ts).
   const referenceErrors = await checkReferences(ctx, schema, environment._id, written);
   if (referenceErrors.length > 0) failValidation(referenceErrors);
@@ -231,7 +259,7 @@ async function nextDraft(
   const base = await baseDraft(ctx, args);
   await assertCanEdit(ctx, {
     environment,
-    userId: args.userId,
+    userId,
     snapshot,
     model,
     action: "update",
@@ -239,7 +267,7 @@ async function nextDraft(
     current: { ...base.data, ...args.current },
     before: base.hasLocale ? { ...base.data, ...args.current } : undefined,
     after: { ...base.data, ...next },
-    input: args.data,
+    input,
   });
   return next;
 }
@@ -260,7 +288,7 @@ async function writeDraft(
   const { variant, model, snapshot, userId, now } = args;
   const stored = toStored(variantModel(model, new Set()), snapshot, args.data);
   const { neutral, localized } = splitLocalized(model, snapshot, stored);
-  const write = { variant, stage: DRAFT, userId, now };
+  const write = { variant, model, stage: DRAFT, userId, now };
   await writeVariantDocument(ctx, { ...write, locale: NEUTRAL_LOCALE, data: neutral });
   await writeVariantDocument(ctx, { ...write, locale: args.locale, data: localized });
 }
@@ -279,6 +307,95 @@ async function assertDraftWritable(ctx: MutationCtx, args: VariantTarget): Promi
   });
   // Review workflows: a step that locks the entry locks its variants (lib/workflows.ts).
   await assertEditable(ctx, { entry, environment });
+}
+
+/** One of a variant's changes in one stage, as the content rules judge it. */
+interface VariantUse extends VariantTarget {
+  action: "update" | "publish" | "unpublish";
+  stage: string;
+  /** The variant's documents the change acts on, all locales of one stage. */
+  docs: readonly Doc<"variantDocuments">[];
+  /** Only these locales of them. */
+  locales?: readonly string[] | undefined;
+}
+
+/**
+ * Where the rules refuse a change of a variant: its model and the first such locale, or null.
+ * It's judged in the locales of the variant's own documents, on the entry there; for an update,
+ * as the variant shows it too. Where the entry has no content in the locale, on the values it
+ * shares with every locale and the variant's. A variant with only shared values shows in every
+ * locale the entry has.
+ */
+async function refusedVariantUse(
+  ctx: QueryCtx | MutationCtx,
+  args: VariantUse,
+): Promise<{ model: ModelDef | undefined; locale: string | undefined } | null> {
+  const { entry, action, stage, docs } = args;
+  const guard = await actorGuard(ctx, args.environment, args.userId);
+  const { snapshot } = guard;
+  if (!snapshot) return null;
+  const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
+  if (!model) {
+    const allowed = guard.allows(action, { modelId: entry.modelId, stage });
+    return allowed ? null : { model, locale: undefined };
+  }
+  const entryStage = action === "unpublish" ? stage : DRAFT;
+  const staged = await localeData(ctx, { entry, model, snapshot, stage: entryStage });
+  const neutral = await getDocument(ctx, entry._id, entryStage, NEUTRAL_LOCALE);
+  const shared = toApi(model, snapshot, mergeLocalized(model, snapshot, neutral?.data ?? {}, []));
+  const own = docs
+    .map((doc) => doc.locale)
+    .filter((locale) => locale !== NEUTRAL_LOCALE && (args.locales?.includes(locale) ?? true));
+  const acted = own.length > 0 ? own : (args.locales ?? staged.map(({ locale }) => locale));
+  const values = variantModel(model, new Set());
+  for (const locale of acted.length > 0 ? acted : [undefined]) {
+    const base = staged.find((content) => content.locale === locale)?.data;
+    const chain = locale === undefined ? [] : [locale];
+    const shown = {
+      ...(base ?? shared),
+      ...toApi(values, snapshot, mergeVariantDocs(model, docs, chain)),
+    };
+    for (const data of !base ? [shown] : action === "update" ? [base, shown] : [base]) {
+      if (!guard.allows(action, { modelId: model.id, locale, stage, data })) {
+        return { model, locale };
+      }
+    }
+  }
+  return null;
+}
+
+async function assertCanUseVariant(ctx: MutationCtx, args: VariantUse): Promise<void> {
+  const refused = await refusedVariantUse(ctx, args);
+  if (refused) {
+    const stage = args.action === "update" ? undefined : args.stage;
+    deny(args.action, refused.model, { locale: refused.locale, stage });
+  }
+}
+
+/** Whether the rules allow publishing what the variant holds in `stage` there again. */
+export const canPublishVariant = async (
+  ctx: QueryCtx | MutationCtx,
+  args: Omit<VariantUse, "action">,
+): Promise<boolean> => (await refusedVariantUse(ctx, { ...args, action: "publish" })) === null;
+
+/** Changing a variant as a whole (its name, its segments, deleting it) updates its draft. */
+async function assertCanUpdateVariant(ctx: MutationCtx, args: VariantAction): Promise<void> {
+  const { entry, environment, userId } = args;
+  const docs = await variantStageDocs(ctx, args.variant._id, DRAFT);
+  await assertCanUseVariant(ctx, {
+    entry,
+    environment,
+    userId,
+    action: "update",
+    stage: DRAFT,
+    docs,
+  });
+}
+
+/** The locales a variant's documents are in; undefined when it has only shared values. */
+function localesOf(docs: readonly Doc<"variantDocuments">[]): string[] | undefined {
+  const locales = docs.map((doc) => doc.locale).filter((locale) => locale !== NEUTRAL_LOCALE);
+  return locales.length > 0 ? locales : undefined;
 }
 
 /**
@@ -373,9 +490,31 @@ export async function updateVariantDraft(
   });
 }
 
+/** The checks of publishing in `stage` a variant that's there already, in all its locales. */
+async function assertCanPublishIn(
+  ctx: MutationCtx,
+  { variant, entry, environment, userId }: VariantAction,
+  stage: string,
+): Promise<void> {
+  const docs = await variantStageDocs(ctx, variant._id, stage);
+  await assertCanPublishToStage(ctx, { projectId: entry.projectId, userId, stage });
+  await assertWritable(ctx, {
+    environment,
+    modelId: entry.modelId,
+    action: "publish",
+    stage,
+    userId,
+    entryId: entry._id,
+  });
+  const locales = localesOf(docs);
+  await assertPublishAllowed(ctx, { entry, environment, userId, toStage: stage, locales });
+  await assertCanUseVariant(ctx, { entry, environment, userId, action: "publish", stage, docs });
+}
+
 /**
  * Renames a variant or changes its segments. Segments aren't staged: a published variant
- * targets its new segments at once, so its published reads are purged.
+ * targets its new segments at once, so its published reads are purged, and choosing others
+ * takes what publishing it in each of its stages does.
  */
 export async function configureVariant(
   ctx: MutationCtx,
@@ -383,14 +522,24 @@ export async function configureVariant(
 ): Promise<void> {
   const { variant, entry, environment, userId } = args;
   await assertDraftWritable(ctx, args);
+  await assertCanUpdateVariant(ctx, args);
   const { model } = await variantSchema(ctx, entry);
+  const stages = stagesOf(await allVariantDocs(ctx, variant._id));
   const patch: Partial<Doc<"entryVariants">> = { updatedAt: Date.now(), updatedBy: userId };
   if (args.name !== undefined) patch.name = checkName(args.name ?? undefined);
   if (args.segmentIds) {
-    patch.segmentIds = await checkSegments(ctx, environment._id, args.segmentIds);
+    const segmentIds = await checkSegments(ctx, environment._id, args.segmentIds);
+    patch.segmentIds = segmentIds;
+    const live = stages.filter((stage) => stage !== DRAFT);
+    const retargeted =
+      segmentIds.length !== variant.segmentIds.length ||
+      segmentIds.some((id) => !variant.segmentIds.includes(id));
+    if (retargeted && live.length > 0) {
+      await requirePermission(ctx, entry.projectId, "content:publish");
+      for (const stage of live) await assertCanPublishIn(ctx, args, stage);
+    }
   }
   await ctx.db.patch(variant._id, patch);
-  const stages = stagesOf(await allVariantDocs(ctx, variant._id));
   await recordVariantChange(ctx, {
     action: "update",
     entry,
@@ -415,6 +564,7 @@ export async function publishVariant(
   if (toStage === DRAFT || !environment.stages.some((stage) => stage.apiId === toStage)) {
     fail("VALIDATION_FAILED", `Can't publish to stage "${toStage}"`);
   }
+  assertLocales(environment, args.locales);
   // Stages, freezes and workflows: as for publishing the entry (lib/entryWrites.ts).
   await assertCanPublishToStage(ctx, { projectId: entry.projectId, userId, stage: toStage });
   await assertWritable(ctx, {
@@ -425,12 +575,18 @@ export async function publishVariant(
     userId,
     entryId: entry._id,
   });
-  await assertPublishAllowed(ctx, { entry, environment, userId, toStage });
+  const draftDocs = await variantStageDocs(ctx, variant._id, DRAFT);
+  await assertPublishAllowed(ctx, {
+    entry,
+    environment,
+    userId,
+    toStage,
+    locales: args.locales ?? localesOf(draftDocs),
+  });
   const { snapshot, model } = await variantSchema(ctx, entry);
   if (!(await getDocument(ctx, entry._id, toStage, NEUTRAL_LOCALE))) {
     fail("VALIDATION_FAILED", `Publish the entry to ${toStage} before its variants`);
   }
-  const draftDocs = await variantStageDocs(ctx, variant._id, DRAFT);
   const neutral = draftDocs.find((doc) => doc.locale === NEUTRAL_LOCALE);
   if (!neutral) fail("NOT_FOUND", "The variant has no draft");
   const localeDocs = draftDocs.filter((doc) => doc.locale !== NEUTRAL_LOCALE);
@@ -440,15 +596,17 @@ export async function publishVariant(
     if (!doc) fail("VALIDATION_FAILED", `The variant's draft has no "${locale}" content`);
     return doc;
   });
-  // Content permissions: the role's rules on the entry, per published locale (lib/contentRules.ts).
-  await assertCanActOnEntry(ctx, {
+  // Content permissions: the role's rules, per published locale (lib/contentRules.ts).
+  await assertCanUseVariant(ctx, {
     entry,
     environment,
     userId,
     action: "publish",
     stage: toStage,
-    locales,
+    docs: draftDocs,
+    locales: args.locales,
   });
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
 
   // Every problem at once (PUB-08, lib/publishIssues.ts), per published locale: the variant's
   // own values, the problems the entry gets in the stage once the variant overrides it (not the
@@ -464,11 +622,14 @@ export async function publishVariant(
     const data = toApi(values, snapshot, mergeVariantDocs(model, [neutral, doc], [doc.locale]));
     const schema = variantModel(model, new Set(Object.keys(data)));
     const at = { locale: doc.locale, model, snapshot, data };
-    const own = validateEntryData(schema, snapshot, data, { mode: "publish" });
-    if (!own.ok) issues.add(own.errors, at);
     const chain = localeChain(environment, doc.locale);
     const base = toApi(model, snapshot, mergeLocales(model, snapshot, stageDocs, chain));
     const merged = { ...base, ...data };
+    const target = { modelId: model.id, locale: doc.locale, stage: DRAFT, data: merged };
+    const readable = guard.allows("read", target);
+    const visible = (found: ValidationIssue[]) => visibleIssues(guard, model, found, { readable });
+    const own = validateEntryData(schema, snapshot, data, { mode: "publish" });
+    if (!own.ok) issues.add(visible(own.errors), at);
     const before = validateEntryData(model, snapshot, base, { mode: "publish" });
     const after = validateEntryData(model, snapshot, merged, { mode: "publish" });
     if (!after.ok) {
@@ -476,12 +637,12 @@ export async function publishVariant(
         before.ok ? [] : before.errors.map((error) => `${error.path}|${error.code}`),
       );
       const added = after.errors.filter((error) => !existing.has(`${error.path}|${error.code}`));
-      issues.add(added, { ...at, data: merged });
+      issues.add(visible(added), { ...at, data: merged });
     }
-    issues.add(await checkReferences(ctx, schema, environment._id, data), at);
+    issues.add(visible(await checkReferences(ctx, schema, environment._id, data)), at);
     // Brand kit: banned terms block publishing when the kit says so (lib/brandKit.ts).
     const terms = { environmentId: environment._id, model: schema, snapshot, locale: doc.locale };
-    issues.add(await bannedTermIssues(ctx, { ...terms, data }), at);
+    issues.add(visible(await bannedTermIssues(ctx, { ...terms, data })), at);
   }
   issues.failIfAny();
 
@@ -490,6 +651,7 @@ export async function publishVariant(
   for (const doc of [neutral, ...selected]) {
     await writeVariantDocument(ctx, {
       variant,
+      model,
       stage: toStage,
       locale: doc.locale,
       data: doc.data,
@@ -557,6 +719,7 @@ export async function unpublishVariant(
   if (!environment.stages.some((stage) => stage.apiId === fromStage)) {
     fail("VALIDATION_FAILED", `Can't unpublish from stage "${fromStage}"`);
   }
+  assertLocales(environment, locales);
   await assertCanPublishToStage(ctx, { projectId: entry.projectId, userId, stage: fromStage });
   await assertWritable(ctx, {
     environment,
@@ -566,18 +729,20 @@ export async function unpublishVariant(
     userId,
     entryId: entry._id,
   });
-  await assertCanActOnEntry(ctx, {
+  const docs = await variantStageDocs(ctx, variant._id, fromStage);
+  await assertCanUseVariant(ctx, {
     entry,
     environment,
     userId,
     action: "unpublish",
     stage: fromStage,
+    docs,
     locales,
   });
   const snapshot = await loadSnapshot(ctx, environment._id);
   const model = modelById(snapshot, entry.modelId);
-  for (const doc of await variantStageDocs(ctx, variant._id, fromStage)) {
-    if (!locales || locales.includes(doc.locale)) await ctx.db.delete(doc._id);
+  for (const doc of docs) {
+    if (!locales || locales.includes(doc.locale)) await deleteVariantDocument(ctx, doc);
   }
   const segments = await segmentsById(ctx, environment._id);
   await audit(ctx, {
@@ -613,12 +778,15 @@ export async function unpublishVariant(
 
 /**
  * Deletes the variant everywhere: its draft, every stage it's published to, and its versions.
- * Callers check the publish permission when it's published (`stagesOf`).
+ * It takes `update` on it and what unpublishing it from each of those stages does;
+ * callers check the publish permission when it's published (`stagesOf`).
  */
 export async function removeVariant(ctx: MutationCtx, args: VariantAction): Promise<void> {
   const { variant, entry, environment, userId } = args;
   await assertDraftWritable(ctx, args);
-  const stages = stagesOf(await allVariantDocs(ctx, variant._id));
+  await assertCanUpdateVariant(ctx, args);
+  const all = await allVariantDocs(ctx, variant._id);
+  const stages = stagesOf(all);
   for (const stage of stages) {
     if (stage === DRAFT) continue;
     await assertCanPublishToStage(ctx, { projectId: entry.projectId, userId, stage });
@@ -629,6 +797,15 @@ export async function removeVariant(ctx: MutationCtx, args: VariantAction): Prom
       stage,
       userId,
       entryId: entry._id,
+    });
+    const docs = all.filter((doc) => doc.stage === stage);
+    await assertCanUseVariant(ctx, {
+      entry,
+      environment,
+      userId,
+      action: "unpublish",
+      stage,
+      docs,
     });
   }
   const snapshot = await loadSnapshot(ctx, environment._id);
@@ -677,8 +854,37 @@ export interface VariantView {
 }
 
 /**
+ * Whether the reader may read the entry in `stage` and the chain's first locale, given a
+ * variant's values there: the rules must allow the entry as it is and as the variant shows it.
+ */
+export async function variantReader(
+  ctx: QueryCtx | MutationCtx,
+  args: {
+    entryId: Id<"entries">;
+    model: ModelDef;
+    snapshot: SchemaSnapshot;
+    stage: string;
+    chain: readonly string[];
+    guard: ContentGuard | null;
+  },
+): Promise<(data: ApiData) => boolean> {
+  const { model, snapshot, stage, chain, guard } = args;
+  if (!guard?.limitsRead) return () => true;
+  const docs = await ctx.db
+    .query("entryDocuments")
+    .withIndex("by_entry_stage_locale", (q) => q.eq("entryId", args.entryId).eq("stage", stage))
+    .collect();
+  const target = { modelId: model.id, locale: chain[0], stage };
+  const dataIn = (locales: readonly string[]) =>
+    toApi(model, snapshot, mergeLocales(model, snapshot, docs, locales));
+  const base = dataIn(guard.readableChain("read", chain, target, dataIn));
+  if (!guard.allows("read", { ...target, data: base })) return () => false;
+  return (data) => guard.allows("read", { ...target, data: { ...base, ...data } });
+}
+
+/**
  * The entry's variants in `stage`, in order, their localized values from the first locale in
- * `chain` that has them; `guard` leaves out hidden fields.
+ * `chain` that has them; `guard` leaves out variants, hidden fields and locales it can't read.
  */
 export async function describeVariants(
   ctx: QueryCtx | MutationCtx,
@@ -689,23 +895,28 @@ export async function describeVariants(
     stage: string;
     chain: readonly string[];
     segments: ReadonlyMap<string, Doc<"segments">>;
-    guard?: ContentGuard | undefined;
+    guard: ContentGuard | null;
   },
 ): Promise<VariantView[]> {
-  const { model, stage } = args;
+  const { model, stage, guard } = args;
   if (variantFields(model).length === 0) return [];
   const docs = await ctx.db
     .query("variantDocuments")
     .withIndex("by_entry_stage", (q) => q.eq("entryId", args.entryId).eq("stage", stage))
     .collect();
   if (docs.length === 0) return [];
+  const chain = guard
+    ? guard.readableChain("read", args.chain, { modelId: model.id, stage })
+    : args.chain;
+  const readable = await variantReader(ctx, args);
   const values = variantModel(model, new Set());
   const views: VariantView[] = [];
   for (const variant of await entryVariants(ctx, args.entryId)) {
     const own = docs.filter((doc) => doc.variantId === variant._id);
     const neutral = own.find((doc) => doc.locale === NEUTRAL_LOCALE);
     if (!neutral) continue;
-    const data = toApi(values, args.snapshot, mergeVariantDocs(model, own, args.chain));
+    const data = toApi(values, args.snapshot, mergeVariantDocs(model, own, chain));
+    if (!readable(data)) continue;
     views.push({
       id: variant._id,
       name: variant.name ?? null,
@@ -717,7 +928,7 @@ export async function describeVariants(
       updatedAt: neutral.updatedAt,
       publishedAt: neutral.publishedAt ?? null,
       localizations: own.map((doc) => doc.locale).filter((locale) => locale !== NEUTRAL_LOCALE),
-      data: args.guard ? args.guard.strip(model.id, data) : data,
+      data: guard ? guard.strip(model.id, data) : data,
     });
   }
   return views;

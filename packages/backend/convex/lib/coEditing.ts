@@ -4,9 +4,9 @@ import { components } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { requirePermission } from "./access";
-import { actorGuard, allowedLocales } from "./contentRules";
+import { actorGuard, allowedLocales, canReadEntry } from "./contentRules";
 import { getDocument, NEUTRAL_LOCALE } from "./entryStore";
-import { localeChain } from "./entryView";
+import { describeContent, localeChain } from "./entryView";
 import { assertLocale, DRAFT, modelById, updateDraft } from "./entryWrites";
 import { fail } from "./errors";
 import { assertWritable } from "./freezes";
@@ -91,8 +91,9 @@ export async function ownDraftValue(
 }
 
 /**
- * Loads the entry and field, and checks `content:read` (or `content:update` to edit) plus the
+ * Loads the entry and field, and checks `content:read` (and `content:update` to edit) plus the
  * content rules: field access, and the rules for the scope's locale (any locale for "*").
+ * Editing takes reading too: an editor gets the text as everyone has it.
  */
 export async function loadTarget(
   ctx: QueryCtx | MutationCtx,
@@ -107,11 +108,8 @@ export async function loadTarget(
   if (!entry) fail("NOT_FOUND", "Entry not found");
   const environment = await ctx.db.get(entry.environmentId);
   if (!environment) fail("NOT_FOUND", "Environment not found");
-  const { userId } = await requirePermission(
-    ctx,
-    entry.projectId,
-    args.mode === "read" ? "content:read" : "content:update",
-  );
+  const { userId } = await requirePermission(ctx, entry.projectId, "content:read");
+  if (args.mode === "edit") await requirePermission(ctx, entry.projectId, "content:update");
   const snapshot = await loadSnapshot(ctx, environment._id);
   const model = modelById(snapshot, entry.modelId);
   const field = args.field(model);
@@ -128,15 +126,22 @@ export async function loadTarget(
   if (args.mode === "edit" && level === "readOnly") {
     fail("FORBIDDEN", `${field.displayName} is read-only for your role`);
   }
-  const action = args.mode === "read" ? "read" : "update";
-  const allowed = await allowedLocales(ctx, guard, { entry, action, stage: DRAFT });
-  if (allowed) {
-    const ok =
+  if (guard.limitsRead) {
+    const chain = localeChain(environment, scope);
+    const readable =
       scope === NEUTRAL_LOCALE
+        ? await canReadEntry(ctx, guard, { entry })
+        : (await describeContent(ctx, { entry, snapshot, stage: DRAFT, chain, guard })) !== null;
+    if (!readable) fail("NOT_FOUND", "Entry not found");
+  }
+  if (args.mode === "edit") {
+    const allowed = await allowedLocales(ctx, guard, { entry, action: "update", stage: DRAFT });
+    const ok =
+      !allowed ||
+      (scope === NEUTRAL_LOCALE
         ? allowed.length > 0
         : allowed.includes(scope) ||
-          guard.allows(action, { modelId: model.id, locale: scope, stage: DRAFT });
-    if (!ok && args.mode === "read") fail("NOT_FOUND", "Entry not found");
+          guard.allows("update", { modelId: model.id, locale: scope, stage: DRAFT }));
     if (!ok) fail("FORBIDDEN", `Your role can't edit this ${model.displayName} entry`);
   }
   return { entry, environment, snapshot, model, field, scope, userId };
@@ -253,10 +258,23 @@ export async function removeDoc(ctx: MutationCtx, docId: string): Promise<void> 
   for (const cursor of cursors) await ctx.db.delete(cursor._id);
 }
 
+/** Fails for a version the sync document hasn't reached: versions come from its steps alone. */
+export async function assertReachedVersion(
+  ctx: MutationCtx,
+  docId: string,
+  version: number,
+): Promise<void> {
+  const latest = await ctx.runQuery(components.prosemirrorSync.lib.latestVersion, { id: docId });
+  if (!Number.isInteger(version) || version < 1 || version > (latest ?? 0)) {
+    fail("VALIDATION_FAILED", `The text has no version ${version}`);
+  }
+}
+
 /**
  * Writes the document as of `version` (`content`, its JSON) into the draft, unless a newer
- * version was written already. Fails CONFLICT when the draft was changed outside the editor
- * since: that change wins, and the document is replaced on the next open.
+ * version was written already. Fails for a version the document hasn't reached, and CONFLICT
+ * when the draft was changed outside the editor since: that change wins, and the document is
+ * replaced on the next open.
  */
 export async function writeBack(
   ctx: MutationCtx,
@@ -265,6 +283,7 @@ export async function writeBack(
   version: number,
 ): Promise<void> {
   const { row, entry, environment, field, scope } = target;
+  await assertReachedVersion(ctx, row.docId, version);
   if (version <= row.writtenVersion) return;
   if (hashValue(await ownDraftValue(ctx, row)) !== row.draftHash) {
     fail("CONFLICT", `${field.displayName} was changed outside the editor`, { diverged: true });

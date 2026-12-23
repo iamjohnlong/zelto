@@ -1,10 +1,12 @@
 import { APICallError, type LanguageModelV4 } from "@ai-sdk/provider";
 import type { UsageHandler } from "@convex-dev/agent";
+import { RetryError } from "ai";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { languageModelFor, type ModelRole } from "./aiProviders";
 import { fail } from "./errors";
+import { errorMessage, logEvent } from "./log";
 
 /**
  * The language model for a model ref (`anthropic:claude-sonnet-5-5`, lib/aiProviders.ts),
@@ -27,17 +29,29 @@ export async function modelFor(
 }
 
 /**
- * Runs a model call and turns the provider's refusals (no credit, bad key, overload) into an
- * error people can read, instead of a server error with a stack trace.
+ * Runs a model call and turns the provider's failures (no credit, bad key, overload, no answer)
+ * into an error people can read, instead of a server error with a stack trace. Everyone who may
+ * use AI sees it, so it says no more than the status: the provider's address and answer are the
+ * operator's, in the logs.
  */
 export async function withModel<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (APICallError.isInstance(error)) {
-      fail("CONFLICT", `The AI provider refused the request: ${error.message}`);
-    }
-    throw error;
+    const cause = RetryError.isInstance(error) ? error.lastError : error;
+    if (!APICallError.isInstance(cause)) throw error;
+    const { statusCode, url } = cause;
+    logEvent("error", "ai.provider_failed", {
+      url,
+      status: statusCode,
+      error: errorMessage(cause),
+    });
+    fail(
+      "CONFLICT",
+      statusCode === undefined
+        ? "The AI provider didn't answer"
+        : `The AI provider refused the request (status ${statusCode})`,
+    );
   }
 }
 

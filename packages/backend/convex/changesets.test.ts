@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
+  field,
   newBackend,
   postModel,
   setupProject,
@@ -192,6 +194,34 @@ describe("changesets", () => {
     ]);
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(await searchTextOf()).toContain("Quarterly report");
+  });
+
+  it("are proposed, but not applied, by a role limited to some content", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const permissions = ["content:read", "schema:write"];
+    const limited = await addRoleMember(t, owner, projectId, "limited", {
+      permissions,
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_body", access: "hidden" }],
+    });
+    const architect = await addRoleMember(t, owner, projectId, "architect", { permissions });
+    const changesetId = await limited.mutation(api.changesets.propose, {
+      environmentId,
+      title: "Add stars",
+      source: "code",
+      ops: [
+        {
+          op: "addField",
+          modelId: postModel.id,
+          field: field({ id: "fld_stars", apiId: "stars", type: "int" }),
+        },
+      ],
+    });
+    const apply = (client: typeof owner) =>
+      client.mutation(api.changesets.apply, { changesetId, confirmDestructive: false });
+    expect(await errorCode(apply(limited))).toBe("FORBIDDEN");
+    expect(await apply(architect)).toEqual({ schemaVersion: 2 });
   });
 
   it("stores field groups and ungroups fields when a group is deleted, without confirmation", async () => {

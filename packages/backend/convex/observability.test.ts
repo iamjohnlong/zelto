@@ -165,6 +165,7 @@ const quiet: HealthFacts = {
   schedules: [],
   agents: [],
   exports: [],
+  privateFiles: { hasPrivateBucket: false, environments: [] },
   telemetry: { configured: false, dropped: 0 },
 };
 
@@ -181,6 +182,7 @@ describe("health checks", () => {
       schedules: "ok",
       agents: "ok",
       exports: "off",
+      privateFiles: "ok",
       telemetry: "off",
     });
     expect(worstStatus(checks.map((check) => check.status))).toBe("ok");
@@ -360,5 +362,47 @@ describe("OpenTelemetry export", () => {
     }));
     expect(left.spans).toHaveLength(0);
     expect(left.exporter).toMatchObject({ flushScheduled: false, exportedSpans: 2 });
+  });
+
+  it("shows projects that the collector failed, and its address and answer only in the logs", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("ZELTO_OTEL_ENDPOINT", "https://otel.example.com");
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let answer = async () => new Response("quota of tenant 42 is used up", { status: 429 });
+    vi.stubGlobal("fetch", () => answer());
+    const t = newBackend();
+    const { owner, projectId } = await setupProject(t);
+    const telemetry = async () => {
+      await t.mutation(internal.telemetry.record, {
+        span: {
+          traceId: "0af7651916cd43dd8448eb211c80319c",
+          spanId: "b7ad6b7169203331",
+          name: "POST /graphql",
+          kind: "graphql",
+          startMs: Date.now(),
+          durationMs: 25,
+          status: 200,
+          attributes: {},
+        },
+      });
+      vi.advanceTimersByTime(1000);
+      await t.action(internal.telemetry.flush, {});
+      const { checks } = await owner.query(api.health.details, { projectId });
+      return checks.find((check) => check.id === "telemetry");
+    };
+
+    expect(await telemetry()).toMatchObject({
+      status: "error",
+      issues: [{ message: "The collector answered 429" }],
+    });
+    expect(logged.mock.calls.join()).toContain("https://otel.example.com/v1/traces answered 429");
+    expect(logged.mock.calls.join()).toContain("tenant 42");
+
+    answer = async () => Promise.reject(new Error("connect ECONNREFUSED 10.0.0.9:4318"));
+    expect((await telemetry())?.issues[0]?.message).toBe("The collector didn't answer");
+
+    answer = async () => new Response("{}");
+    expect(await telemetry()).toMatchObject({ status: "ok", issues: [] });
+    logged.mockRestore();
   });
 });

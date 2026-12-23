@@ -10,7 +10,10 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { QueryScope, SystemField } from "./contentQuery";
+import { actorGuard, allowedLocales, assertCanActOnEntry } from "./contentRules";
 import { fail } from "./errors";
+import { assertWritable } from "./freezes";
+import { assertEditable } from "./workflows";
 
 /**
  * Hierarchies (MOD-16, docs/TAXONOMIES.md). An entry of a hierarchical model has an optional
@@ -257,10 +260,48 @@ export async function scheduleSubtree(ctx: MutationCtx, entry: Doc<"entries">): 
 }
 
 /**
+ * What changing an entry's place in the tree needs, before anything is written. Every locale and
+ * stage shares the structure, so the rules must allow updating the entry in every locale, no
+ * freeze blocks editing and no workflow step locks it. The new parent (when there's one) only
+ * has to be readable; one that isn't answers like one that doesn't exist.
+ */
+export async function assertCanMove(
+  ctx: MutationCtx,
+  args: {
+    entry: Doc<"entries">;
+    environment: Doc<"environments">;
+    userId: string;
+    model: ModelDef;
+    parentId: Id<"entries"> | undefined;
+  },
+): Promise<void> {
+  const { entry, environment, userId, model, parentId } = args;
+  await assertCanActOnEntry(ctx, { entry, environment, userId, action: "update" });
+  await assertWritable(ctx, {
+    environment,
+    modelId: model.id,
+    action: "edit",
+    userId,
+    entryId: entry._id,
+  });
+  await assertEditable(ctx, { entry, environment });
+  const parent = parentId && (await ctx.db.get(parentId));
+  if (!parent || parent.environmentId !== environment._id) return;
+  const guard = await actorGuard(ctx, environment, userId);
+  const read = { entry: parent, action: "read" as const, stage: "DRAFT" };
+  if ((await allowedLocales(ctx, guard, read))?.length === 0) failParent(model);
+}
+
+/** The refusal of a parent that isn't an entry of the model, or that the caller can't read. */
+export function failParent(model: ModelDef): never {
+  fail("VALIDATION_FAILED", `The parent must be an entry of ${model.displayName}`);
+}
+
+/**
  * Puts an entry where it sat in a bundle (imports): under `parentId` (undefined: the top level)
  * at its `position` as it was, siblings untouched. A parent that isn't an entry of the same
- * model, would make a cycle or would nest too deep is left out. Rebuilds the entry's rows; its
- * descendants follow in batches.
+ * model, would make a cycle or would nest too deep is left out. The caller has checked that it
+ * may (`assertCanMove`). Rebuilds the entry's rows; its descendants follow in batches.
  */
 export async function placeEntry(
   ctx: MutationCtx,

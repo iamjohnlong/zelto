@@ -22,6 +22,11 @@ export default defineConfig({
         access: "public",
         optional: true,
       }),
+      PUBLIC_ZELTO_STUDIO_URL: envField.string({
+        context: "client",
+        access: "public",
+        optional: true,
+      }),
     },
   },
   vite: { plugins: [tailwindcss()] },

@@ -162,10 +162,47 @@ describe("GraphQL mutations", () => {
     expect(viaGet.status).toBe(400);
 
     const t2 = newBackend();
-    const blind = await setupApi(t2, WRITE, ["PUBLISHED"]);
+    const blind = await setupApi(
+      t2,
+      WRITE.filter((permission) => permission !== "content:publish"),
+      ["PUBLISHED"],
+    );
     const noDraft = await blind.request(`mutation { createPost(data: { title: "x" }) { id } }`);
     expect(noDraft.body.errors[0].message).toMatch(/DRAFT/);
     const posts = await t2.run((ctx) => ctx.db.query("entries").collect());
     expect(posts).toEqual([]);
+  });
+
+  it("find and publish drafts only for a token that reads them", async () => {
+    const t = newBackend();
+    const { request, owner, environmentId } = await setupApi(t, WRITE);
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello", slug: "hello" },
+    });
+    const reads = (stages: string[]) =>
+      t.run(async (ctx) => {
+        const token = await ctx.db.query("apiTokens").first();
+        if (token) await ctx.db.patch(token._id, { stages });
+      });
+    const at = new Date(Date.now() + 60_000).toISOString();
+    const mutations = [
+      `publishPost(where: { slug: "hello" }) { id }`,
+      `schedulePublishPost(where: { slug: "hello" }, at: "${at}") { id }`,
+      `upsertPost(where: { slug: "hello" }, upsert: { create: { title: "A" }, update: {} }) { id }`,
+    ];
+    await reads(["PUBLISHED"]);
+    for (const mutation of mutations) {
+      const { errors } = (await request(`mutation { ${mutation} }`)).body;
+      expect(errors[0].message).toBe("This token can't read the DRAFT stage");
+    }
+    const read = () => owner.query(api.entries.get, { entryId, stage: "PUBLISHED", locale: "en" });
+    expect(await read()).toBeNull();
+    await reads(["DRAFT", "PUBLISHED"]);
+    for (const mutation of mutations) {
+      expect((await request(`mutation { ${mutation} }`)).body.errors).toBeUndefined();
+    }
+    expect(await read()).not.toBeNull();
   });
 });

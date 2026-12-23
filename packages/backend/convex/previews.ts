@@ -1,15 +1,16 @@
-import { checkPreviewTemplate } from "@zelto/core";
+import { checkPreviewTemplate, PREVIEW_PLACEHOLDERS, templatePlaceholders } from "@zelto/core";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { requirePermission } from "./lib/access";
+import { actingFor, requirePermission } from "./lib/access";
 import { generateSecret, hashToken, TOKEN_LOOKUP_LENGTH, TOKEN_PREFIX } from "./lib/apiTokens";
 import { audit } from "./lib/audit";
-import { restrictingRoleId } from "./lib/contentRules";
+import { assertReadsEverything, restrictingRoleId } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { loadSnapshot } from "./lib/snapshot";
+import { endOldestSessions } from "./lib/tokenAdmin";
 
 /**
  * Previews: per-model URL templates that say where a frontend shows an entry, and preview tokens
@@ -72,6 +73,28 @@ async function checkUrl(
   return { name, template };
 }
 
+/**
+ * Fails when `template` takes a preview token or a field's value and `actorId` may not read all
+ * of the project's content: whoever opens the preview sends what they can read there.
+ */
+async function assertMaySend(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+  actorId: string,
+  template: string,
+): Promise<void> {
+  const sends = templatePlaceholders(template).some(
+    (name) => name === "token" || !Object.hasOwn(PREVIEW_PLACEHOLDERS, name),
+  );
+  if (!sends) return;
+  await assertReadsEverything(
+    ctx,
+    projectId,
+    actorId,
+    "set preview URLs that take a preview token or field values",
+  );
+}
+
 /** Adds a model's preview URL as `actorId`, who may change settings. */
 export async function createPreviewUrl(
   ctx: MutationCtx,
@@ -80,6 +103,7 @@ export async function createPreviewUrl(
   args: { modelId: string; name: string; template: string },
 ): Promise<Id<"previewUrls">> {
   const checked = await checkUrl(ctx, environment._id, args.modelId, args);
+  await assertMaySend(ctx, environment.projectId, actorId, checked.template);
   const previewUrlId = await ctx.db.insert("previewUrls", {
     projectId: environment.projectId,
     environmentId: environment._id,
@@ -121,6 +145,9 @@ export async function updatePreviewUrl(
   args: { name: string; template: string },
 ): Promise<void> {
   const checked = await checkUrl(ctx, row.environmentId, row.modelId, args);
+  if (checked.template !== row.template) {
+    await assertMaySend(ctx, row.projectId, actorId, checked.template);
+  }
   await ctx.db.patch(row._id, checked);
   await audit(ctx, {
     projectId: row.projectId,
@@ -185,6 +212,8 @@ async function insertPreviewToken(
     userId: string;
   },
 ) {
+  const { projectId } = environment;
+  await endOldestSessions(ctx, { projectId, userId: fields.userId, kind: fields.kind });
   const token = generateSecret(TOKEN_PREFIX);
   // Content permissions: a restricted member's previews read what they can (lib/contentRules.ts).
   const roleId = await restrictingRoleId(ctx, environment.projectId, fields.userId);
@@ -200,6 +229,7 @@ async function insertPreviewToken(
     expiresAt: fields.expiresAt,
     createdBy: fields.userId,
     kind: fields.kind,
+    actsFor: await actingFor(ctx, projectId, fields.userId),
     ...(roleId ? { roleId } : {}),
   });
   return { tokenId, token };

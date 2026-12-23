@@ -2,6 +2,7 @@ import { DRAFT_STAGE, isDeepEqual, toApi } from "@zelto/core";
 import { v } from "convex/values";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { actorGuard } from "./lib/contentRules";
 import { describeEntry } from "./lib/entryView";
 import { updateDraft } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
@@ -36,13 +37,16 @@ export const undo = mutation({
     const snapshot = await loadSnapshot(ctx, environment._id);
     const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
     if (!model) fail("NOT_FOUND", "The entry's model is gone");
-    // The locale's own draft now, and as the agent left it.
+    // The locale's own draft now, as the caller may read it, and as the agent left it.
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
     const now = await describeEntry(ctx, {
       entry,
       snapshot,
       stage: DRAFT_STAGE,
       chain: [change.locale],
+      guard,
     });
+    if (!now) fail("NOT_FOUND", "Entry not found");
     // `data` is the stored draft right after the agent's last save of the row.
     const agentView = toApi(model, snapshot, change.data);
     const restored: Record<string, unknown> = {};
@@ -50,7 +54,9 @@ export const undo = mutation({
     for (const [fieldId, before] of Object.entries(change.previous ?? {})) {
       const field = model.fields.find((candidate) => candidate.id === fieldId);
       if (!field) continue;
-      if (isDeepEqual(now?.data[field.apiId] ?? null, agentView[field.apiId] ?? null)) {
+      const unchanged = isDeepEqual(now.data[field.apiId] ?? null, agentView[field.apiId] ?? null);
+      // Content permissions: a field hidden from the caller stays as it is (lib/contentRules.ts).
+      if (unchanged && guard.fields(model.id)[field.apiId] !== "hidden") {
         restored[field.apiId] = before;
       } else {
         skipped.push(field.apiId);

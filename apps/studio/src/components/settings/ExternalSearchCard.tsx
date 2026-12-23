@@ -3,6 +3,7 @@ import { createConfirm } from "@ui-sdk/solid/alert-dialog";
 import { MenuItem, MenuItemIcon } from "@ui-sdk/solid/menu";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexMutation } from "@zelto/convex-solid";
+import { movesOrigin } from "@zelto/core";
 import {
   Badge,
   Button,
@@ -141,6 +142,11 @@ function toDraft(settings: Settings, defaultLocale: string): Draft {
     roleId: config?.roleId ?? "",
   };
 }
+
+/** Where the keys go: the engine's URL, or Algolia's host for the application. */
+const addressOf = (draft: Draft) =>
+  draft.url.trim() ||
+  (draft.provider === "algolia" ? `https://${draft.appId.trim()}.algolia.net` : null);
 
 /**
  * External search engines (SRCH-03, docs/SEARCH.md): Meilisearch, Typesense or Algolia, kept
@@ -414,6 +420,8 @@ function SettingsForm(props: {
   const configured = () => props.saved.config !== null;
   const storedKey = () => props.saved.config?.hasApiKey ?? false;
   const storedSearchKey = () => props.saved.config?.hasSearchApiKey ?? false;
+  /** The engine moved to another origin: stored keys don't go there, so ask for them. */
+  const moved = () => configured() && movesOrigin([addressOf(initial())], [addressOf(draft())]);
 
   const submit = async () => {
     const value = draft();
@@ -547,10 +555,13 @@ function SettingsForm(props: {
             <PasswordField
               label={t("externalSearchCard.adminApiKey")}
               description={
-                storedKey()
-                  ? t("externalSearchCard.storedTypeANewOneTo")
-                  : t("externalSearchCard.aKeyThatCanWriteDocuments")
+                !storedKey()
+                  ? t("externalSearchCard.aKeyThatCanWriteDocuments")
+                  : moved()
+                    ? t("common.enterItAgainForTheNew")
+                    : t("externalSearchCard.storedTypeANewOneTo")
               }
+              required={storedKey() && moved()}
               autocomplete="new-password"
               disabled={disabled()}
               error={fieldErrors().apiKey}
@@ -561,12 +572,16 @@ function SettingsForm(props: {
               <PasswordField
                 label={t("externalSearchCard.searchOnlyKey")}
                 description={
-                  storedSearchKey() && !draft().clearSearchApiKey
-                    ? t("externalSearchCard.storedTypeANewOneTo2")
-                    : t("externalSearchCard.optionalLetsRestV1SearchAnswer")
+                  !storedSearchKey() || draft().clearSearchApiKey
+                    ? t("externalSearchCard.optionalLetsRestV1SearchAnswer")
+                    : moved()
+                      ? t("common.enterItAgainForTheNew")
+                      : t("externalSearchCard.storedTypeANewOneTo2")
                 }
+                required={storedSearchKey() && !draft().clearSearchApiKey && moved()}
                 autocomplete="new-password"
                 disabled={disabled()}
+                error={fieldErrors().searchApiKey}
                 value={draft().searchApiKey}
                 onValueChange={(searchApiKey) => patch({ searchApiKey })}
               />

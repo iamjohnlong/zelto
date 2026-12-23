@@ -15,10 +15,11 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { requirePermission } from "./lib/access";
+import { requireAll, requirePermission } from "./lib/access";
 import {
   APP_SESSION_TTL_MS,
   deleteAppTokens,
+  endAppSessions,
   grantedScopes,
   insertAppToken,
   installationToken,
@@ -26,10 +27,14 @@ import {
 } from "./lib/apps";
 import { appConfigValueV, appManifestV, appScopeV } from "./lib/appsSchema";
 import { audit } from "./lib/audit";
+import { assertNotBroader, assertUnrestricted, restrictionsOf } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { type Outbound, RemoteFetchError, safeFetch } from "./lib/remoteFetch";
 import { loadSnapshot } from "./lib/snapshot";
+import { assertPublishesWithin } from "./lib/stages";
+import { endOldestSessions } from "./lib/tokenAdmin";
+import { TOKEN_ACTOR } from "./lib/webhooks";
 
 /**
  * The App Framework (EXT-01, docs/APPS.md): installing apps from a manifest URL, their config,
@@ -200,6 +205,8 @@ export const insertInstallation = internalMutation({
   returns: v.object({ installationId: v.id("appInstallations"), token: v.string() }),
   handler: async (ctx, args) => {
     const access = await requirePermission(ctx, args.projectId, "settings:write");
+    // Everyone who uses the app lets it act with their own access.
+    await assertUnrestricted(ctx, args.projectId, access.userId, "install apps");
     const existing = await ctx.db
       .query("appInstallations")
       .withIndex("by_project_app", (q) =>
@@ -367,6 +374,8 @@ export const configure = mutation({
   handler: async (ctx, args) => {
     const installation = await installationOf(ctx, args.installationId);
     const { userId } = await requirePermission(ctx, installation.projectId, "settings:write");
+    // Its settings can say where the app sends what the people using it let it read.
+    await assertUnrestricted(ctx, installation.projectId, userId, "change an app's settings");
     const environments = await checkEnvironments(ctx, installation.projectId, args.environmentIds);
     const config = checkConfig(installation.manifest, args.config);
     await ctx.db.patch(installation._id, {
@@ -399,7 +408,7 @@ export const uninstall = mutation({
       .collect();
     for (const assignment of assignments) await ctx.db.delete(assignment._id);
     const token = await installationToken(ctx, installation);
-    const revoked = await deleteAppTokens(ctx, installationId, "all", "app.uninstall");
+    const revoked = await deleteAppTokens(ctx, installationId, "app.uninstall");
     await ctx.db.delete(installationId);
     await audit(ctx, {
       projectId: installation.projectId,
@@ -431,16 +440,30 @@ export const uninstall = mutation({
 
 /**
  * A new token for the installation (after its old one was revoked, or to rotate it): the old
- * one and every session stop working. Returns the secret, shown once.
+ * one and every session stop working. Returns the secret, shown once. The caller must hold what
+ * the app's token may do, as if they installed it.
  */
 export const reissueToken = mutation({
   args: { installationId: v.id("appInstallations") },
   returns: v.string(),
   handler: async (ctx, { installationId }) => {
     const installation = await installationOf(ctx, installationId);
-    const { userId } = await requirePermission(ctx, installation.projectId, "settings:write");
+    const { projectId } = installation;
+    const access = await requirePermission(ctx, projectId, "settings:write");
+    const { userId } = access;
+    const what = `issue a token for ${installation.manifest.name}`;
+    const permissions = tokenPermissions(installation.scopes);
+    requireAll(access, permissions, what);
     const old = await installationToken(ctx, installation);
-    await deleteAppTokens(ctx, installationId, "all", "token.revoke");
+    const restrictions = old
+      ? await restrictionsOf(ctx, projectId, { kind: "token", tokenId: old._id })
+      : null;
+    await assertNotBroader(ctx, { projectId, userId, permissions, restrictions, what });
+    if (old && permissions.includes("content:publish")) {
+      const actorId = `${TOKEN_ACTOR}${old._id}`;
+      await assertPublishesWithin(ctx, { projectId, userId, actorId, what });
+    }
+    await deleteAppTokens(ctx, installationId, "token.revoke");
     if (old) {
       await audit(ctx, {
         projectId: installation.projectId,
@@ -575,15 +598,30 @@ export const startSession = mutation({
     const scopes = grantedScopes(installation.scopes, access.permissions);
     const permissions = tokenPermissions(scopes).filter((p) => own.permissions.includes(p));
     const expiresAt = Date.now() + APP_SESSION_TTL_MS;
+    await endOldestSessions(ctx, {
+      projectId: installation.projectId,
+      userId: access.userId,
+      kind: "appSession",
+    });
     const { token } = await insertAppToken(ctx, {
       installation,
       environment,
       name: `App session: ${installation.manifest.name}`,
       permissions,
       userId: access.userId,
-      session: { expiresAt },
+      session: { expiresAt, own },
     });
     return { token, expiresAt, scopes };
+  },
+});
+
+/** The rest of an installation's sessions, once its token is gone (lib/apps.ts). */
+export const endSessions = internalMutation({
+  args: { installationId: v.id("appInstallations"), reason: v.string(), before: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    await endAppSessions(ctx, args);
+    return null;
   },
 });
 

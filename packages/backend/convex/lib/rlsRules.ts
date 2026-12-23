@@ -173,6 +173,9 @@ const EXPLICIT: Rules<RowLevelSecurity, DataModel> = {
   aiModelCatalog: { read: authenticated, insert: deny, modify: deny },
   // Sign-ups in progress: written and deleted inside the exempt sign-up wrappers (convex/auth.ts).
   signupGrants: always(deny),
+  // Password reset links: an instance owner issues them; opening one runs unguarded, with the
+  // link's secret (auth.resetPassword).
+  passwordResets: always(instanceAdmin),
   // A clone is visible from either side.
   projectClones: always(
     async (rls, doc: Pick<Doc<"projectClones">, "sourceProjectId" | "targetProjectId">) =>
@@ -210,6 +213,8 @@ const EXPLICIT: Rules<RowLevelSecurity, DataModel> = {
   cronHeartbeats: { read: authenticated, insert: deny, modify: deny },
   telemetryExporter: { read: authenticated, insert: deny, modify: deny },
   telemetrySpans: always(deny),
+  // Which one-time upgrade jobs have run (convex/maintenance.ts): internal jobs only.
+  upgradeJobs: always(deny),
   // Notification channels: anyone's mutation that notifies someone reads the recipient's
   // (lib/notify.ts); only the person themselves changes them.
   notificationPreferences: {

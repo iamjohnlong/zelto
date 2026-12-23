@@ -19,7 +19,7 @@ import { aiModelTables } from "./lib/aiModelsSchema";
 import { apiExtrasTables } from "./lib/apiExtrasSchema";
 import { appTables } from "./lib/appsSchema";
 import { assetStorageTables } from "./lib/assetStorageSchema";
-import { assetTables, assetVisibilityV, previousFileV } from "./lib/assetsSchema";
+import { assetTables, assetVisibilityV, previousFileV, retiringFilesV } from "./lib/assetsSchema";
 import { brandingTables } from "./lib/brandingSchema";
 import { collaborationTables } from "./lib/collaborationSchema";
 import { customValidatorTables } from "./lib/customValidatorsSchema";
@@ -147,6 +147,8 @@ export default defineSchema({
 
   roles: defineTable({
     projectId: v.id("projects"),
+    /** Counts the edits that limit the role's holders, like `projectMembers.roleRevision`. */
+    revision: v.optional(v.number()),
     key: v.string(),
     name: v.string(),
     system: v.boolean(),
@@ -166,6 +168,11 @@ export default defineSchema({
     projectId: v.id("projects"),
     userId: v.string(),
     roleId: v.id("roles"),
+    /**
+     * Counts the member's role changes, so tokens made before one can be told apart
+     * (`membershipKey` in lib/access.ts); absent: none.
+     */
+    roleRevision: v.optional(v.number()),
   })
     .index("by_project_user", ["projectId", "userId"])
     .index("by_user", ["userId"]),
@@ -187,7 +194,9 @@ export default defineSchema({
   })
     .index("by_project", ["projectId"])
     .index("by_hash", ["hash"])
-    .index("by_expiresAt", ["expiresAt"]),
+    .index("by_expiresAt", ["expiresAt"])
+    // Open invitations go with their sender's access (lib/directory.ts).
+    .index("by_invitedBy", ["invitedBy", "projectId"]),
 
   environments: defineTable({
     projectId: v.id("projects"),
@@ -472,7 +481,7 @@ export default defineSchema({
     lastSeen: v.number(),
   })
     .index("by_entry", ["entryId", "lastSeen"])
-    .index("by_session", ["session"])
+    .index("by_session", ["session", "userId"])
     .index("by_lastSeen", ["lastSeen"]),
 
   /**
@@ -507,7 +516,7 @@ export default defineSchema({
     lastSeen: v.number(),
   })
     .index("by_doc", ["docId", "lastSeen"])
-    .index("by_session", ["session"])
+    .index("by_session", ["session", "userId"])
     .index("by_lastSeen", ["lastSeen"]),
 
   /** Comments on an entry or one of its fields (by apiId); replies point at their thread. */
@@ -546,6 +555,8 @@ export default defineSchema({
       v.literal("taskCompleted"),
       // A scheduled publish or unpublish failed (convex/scheduling.ts), for whoever scheduled it.
       v.literal("publishFailed"),
+      // Someone else changed a scheduled action or release (lib/publishing.ts), for its scheduler.
+      v.literal("scheduleChanged"),
     ),
     entryId: v.optional(v.id("entries")),
     commentId: v.optional(v.id("comments")),
@@ -665,6 +676,11 @@ export default defineSchema({
     hash: v.string(),
     permissions: v.array(v.string()),
     stages: v.array(v.string()),
+    /**
+     * The stages the token may publish to, when whoever made it could publish to only some; it
+     * narrows `stages`, which is also what the token reads (lib/stages.ts). Absent: no extra limit.
+     */
+    publishStages: v.optional(v.array(v.string())),
     expiresAt: v.optional(v.number()),
     lastUsedAt: v.optional(v.number()),
     createdBy: v.string(),
@@ -700,6 +716,12 @@ export default defineSchema({
      * entry point that takes a token (lib/tokenIp.ts).
      */
     ipAllowlist: v.optional(v.array(v.string())),
+    /**
+     * The person a session-type token acts for (previews, preview links, app sessions, playground
+     * tokens and the tokens those make) and the membership it was made under (`membershipKey` in
+     * lib/access.ts). It works only while that is still their membership.
+     */
+    actsFor: v.optional(v.object({ userId: v.string(), membership: v.string() })),
     /** AI-04: a token an MCP client got through OAuth (lib/oauth.ts); it works at /mcp only. */
     oauth: v.optional(oauthGrantV),
   })
@@ -707,7 +729,11 @@ export default defineSchema({
     .index("by_project", ["projectId"])
     .index("by_kind_expiry", ["kind", "expiresAt"])
     .index("by_project_alias", ["projectId", "alias"])
-    .index("by_app_installation", ["appInstallationId"])
+    .index("by_app_installation", ["appInstallationId", "kind"])
+    // The API tokens that follow a role (kind absent), without the previews that do.
+    .index("by_role", ["roleId", "kind"])
+    // Someone's session-type tokens in a project, oldest first.
+    .index("by_project_creator", ["projectId", "createdBy", "kind"])
     .index("by_oauth_refresh", ["oauth.refreshPrefix"])
     // Deactivating a user (lib/directory.ts) revokes the tokens they made and their OAuth grants.
     .index("by_created_by", ["createdBy"])
@@ -770,6 +796,16 @@ export default defineSchema({
     focalPointAuto: v.optional(v.boolean()),
     /** Files this asset held before being replaced, newest first. */
     previousFiles: v.optional(v.array(previousFileV)),
+    /**
+     * Files whose address was public and still answers, from when the asset stopped being public
+     * until they have moved to a new one (convex/assetMigration.ts `relocate`).
+     */
+    retiring: v.optional(retiringFilesV),
+    /**
+     * Set on an asset that isn't public once its files have, or are getting (`retiring`), an
+     * address that was never public. Absent on others: `assetMigration.retirePrivate` moves them.
+     */
+    ownAddress: v.optional(v.literal(true)),
   })
     .index("by_env", ["environmentId"])
     /** The newest write of an environment's assets; makes library searches re-run (lib/assetLibrary.ts). */
@@ -781,6 +817,12 @@ export default defineSchema({
     .index("by_storage", ["storageId"])
     /** The same for files in R2: an object is deleted with the last asset using it. */
     .index("by_object", ["objectKey"])
+    /** Files kept in the wrong bucket or at an old address, for the health page. */
+    .index("by_env_visibility_object", ["environmentId", "visibility", "objectKey"])
+    .index("by_env_retiring", ["environmentId", "retiring.since"])
+    .index("by_env_visibility_address", ["environmentId", "visibility", "ownAddress"])
+    /** Files that aren't public and may have an old address (convex/assetMigration.ts). */
+    .index("by_visibility_address", ["visibility", "ownAddress"])
     .searchIndex("search_text", {
       searchField: "searchText",
       filterFields: ["environmentId", "kind"],
@@ -823,6 +865,8 @@ export default defineSchema({
     event: v.string(),
     /** The request body, JSON text, sent unchanged on every attempt and redelivery. */
     body: v.string(),
+    /** Whether the body was made with entry data; absent (unknown) counts as yes. */
+    entryData: v.optional(v.boolean()),
     status: v.union(
       v.literal("pending"),
       v.literal("retrying"),
@@ -838,7 +882,8 @@ export default defineSchema({
     durationMs: v.optional(v.number()),
   })
     .index("by_webhook", ["webhookId"])
-    .index("by_webhook_status", ["webhookId", "status"]),
+    .index("by_webhook_status", ["webhookId", "status"])
+    .index("by_webhook_entryData", ["webhookId", "entryData"]),
 
   /** Ready-made blocks: a component's data saved under a name, offered when adding blocks. */
   componentPresets: defineTable({

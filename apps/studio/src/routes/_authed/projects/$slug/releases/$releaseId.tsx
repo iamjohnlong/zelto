@@ -46,6 +46,7 @@ import {
   EDITABLE_RELEASE,
   formatWhen,
   ReleaseStatusBadge,
+  toastUnscheduled,
 } from "~/components/publishing/shared";
 import { locale, t } from "~/i18n";
 import { Trans } from "~/i18n/Trans";
@@ -156,7 +157,7 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
   const release = () => props.detail.release;
   const editable = () => EDITABLE_RELEASE[release().status];
   const canPublish = () => workspace().permissions.includes("content:publish");
-  const runnable = () => canPublish() && editable() && props.detail.items.length > 0;
+  const runnable = () => canPublish() && editable() && release().itemCount > 0;
   const stageName = (apiId: string) =>
     workspace().environment.stages.find((stage) => stage.apiId === apiId)?.displayName ?? apiId;
   const attempt = async (action: () => Promise<unknown>, done?: string) => {
@@ -172,6 +173,11 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
       setBusy(false);
     }
   };
+  /** Changes the entries: someone else's schedule doesn't survive that, so say it's gone. */
+  const changeEntries = (change: () => Promise<{ unscheduled: boolean }>, done?: string) =>
+    void attempt(async () => {
+      if ((await change()).unscheduled) toastUnscheduled(release().name);
+    }, done);
   const runCheck = () =>
     void attempt(async () => {
       const result = await check({ releaseId: release()._id });
@@ -251,7 +257,7 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
           <Show when={canPublish()}>
             <Show when={editable()}>
               <Button
-                disabled={busy() || props.detail.items.length === 0}
+                disabled={busy() || release().itemCount === 0}
                 onClick={runCheck}
                 title={t("releaseDetail.checkTheReleaseForProblems")}
                 class="max-sm:w-8 max-sm:px-0"
@@ -285,7 +291,7 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
                 variant="solid"
                 disabled={busy() || !runnable()}
                 onClick={() =>
-                  void confirmRun(props.detail.items.length).then((confirmed) => {
+                  void confirmRun(release().itemCount).then((confirmed) => {
                     if (confirmed)
                       void attempt(
                         () => run({ releaseId: release()._id }),
@@ -480,11 +486,13 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
         <Show
           when={props.detail.items.length > 0}
           fallback={
-            <EmptyState
-              icon="layers"
-              title={t("releaseDetail.noEntriesYet")}
-              description={t("releaseDetail.addEntriesHereFromAnEntrys")}
-            />
+            <Show when={props.detail.hidden === 0}>
+              <EmptyState
+                icon="layers"
+                title={t("releaseDetail.noEntriesYet")}
+                description={t("releaseDetail.addEntriesHereFromAnEntrys")}
+              />
+            </Show>
           }
         >
           <div class={tableClasses.scroller}>
@@ -586,7 +594,7 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
                             <MenuContent align="end" class="min-w-48">
                               <MenuItem
                                 onSelect={() =>
-                                  void attempt(() =>
+                                  changeEntries(() =>
                                     addItems({
                                       releaseId: release()._id,
                                       entryIds: [item.entryId],
@@ -608,7 +616,7 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
                               <MenuItem
                                 class="text-red-600 dark:text-red-400"
                                 onSelect={() =>
-                                  void attempt(
+                                  changeEntries(
                                     () => removeItem({ itemId: item._id }),
                                     t("releaseDetail.removedFromTheRelease"),
                                   )
@@ -630,6 +638,20 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
             </table>
           </div>
         </Show>
+        <Show when={props.detail.hidden}>
+          {(hidden) => (
+            <p class="m-0 px-4 py-3 text-xs text-muted">
+              {t("releaseDetail.moreYouCantOpen", { hidden: hidden() })}
+            </p>
+          )}
+        </Show>
+        <Show when={props.detail.more}>
+          {(more) => (
+            <p class="m-0 px-4 py-3 text-xs text-muted">
+              {t("releaseDetail.moreThanShown", { more: more() })}
+            </p>
+          )}
+        </Show>
       </Card>
 
       <EntryPicker
@@ -641,7 +663,7 @@ function ReleaseView(props: { detail: ReleaseDetail }) {
         multiple
         excludeIds={props.detail.items.map((item) => item.entryId)}
         onPick={(entryIds) =>
-          void attempt(
+          changeEntries(
             () => addItems({ releaseId: release()._id, entryIds, action: "publish" }),
             t("releaseDetail.addedToPublish", { count: entryIds.length }),
           )

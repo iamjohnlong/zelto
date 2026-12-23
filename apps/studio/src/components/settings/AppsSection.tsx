@@ -27,9 +27,11 @@ import {
 } from "@zelto/ui";
 import type { FunctionReturnType } from "convex/server";
 import { createSignal, For, Loading, Match, Show, Switch } from "solid-js";
+import { AppIcon } from "~/components/apps/AppIcon";
 import { t } from "~/i18n";
 import { api, type Id } from "~/lib/convex";
 import { toAppError } from "~/lib/errors";
+import { appScopeDescription, appScopeLabel } from "~/lib/permissionText";
 import { useWorkspace } from "~/lib/workspace";
 import {
   type Confirmation,
@@ -47,29 +49,6 @@ import {
 } from "./parts";
 
 type Installation = FunctionReturnType<typeof api.apps.list>[number];
-
-/** An app's icon from its manifest, or a generic tile. */
-function AppIcon(props: { manifest: Pick<AppManifest, "icon" | "name"> }) {
-  return (
-    <Show
-      when={props.manifest.icon}
-      fallback={
-        <span class="flex size-8 shrink-0 items-center justify-center rounded-lg border border-line bg-brand-soft text-brand">
-          <Icon name="appWindow" class="size-4" />
-        </span>
-      }
-    >
-      {(icon) => (
-        <img
-          src={icon()}
-          alt=""
-          referrerpolicy="no-referrer"
-          class="size-8 shrink-0 rounded-lg border border-line bg-surface object-contain p-1"
-        />
-      )}
-    </Show>
-  );
-}
 
 /** The settings form an app's manifest asks for, by type. */
 function ConfigFields(props: {
@@ -333,7 +312,10 @@ export function AppsSection() {
                                   name: installation.manifest.name,
                                 })}
                               >
-                                <MenuItem onSelect={() => void onReissue(installation)}>
+                                <MenuItem
+                                  data-agent-confirm={t("appsSection.theCurrentTokenStopsWorking")}
+                                  onSelect={() => void onReissue(installation)}
+                                >
                                   <MenuItemIcon>
                                     <Icon name="key" class="size-4" />
                                   </MenuItemIcon>
@@ -538,11 +520,11 @@ function InstallDrawer() {
                             />
                             <span class="flex flex-col">
                               <span class="text-[0.8125rem] font-medium">
-                                {APP_SCOPE_INFO[scope].label}
+                                {appScopeLabel(scope)}
                               </span>
                               <span class="text-xs text-muted">
                                 {holds(APP_SCOPE_INFO[scope].permission)
-                                  ? APP_SCOPE_INFO[scope].description
+                                  ? appScopeDescription(scope)
                                   : t("appsSection.notGrantedYourRoleDoesntHave", {
                                       permission: APP_SCOPE_INFO[scope].permission,
                                     })}
@@ -678,7 +660,7 @@ function ConfigureDrawer(props: { installation: Installation }) {
             each={props.installation.scopes}
             fallback={<span class="text-[0.8125rem] text-muted">{t("common.none")}</span>}
           >
-            {(scope) => <Badge>{APP_SCOPE_INFO[scope].label}</Badge>}
+            {(scope) => <Badge>{appScopeLabel(scope)}</Badge>}
           </For>
         </div>
       </FormGroup>

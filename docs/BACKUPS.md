@@ -29,6 +29,8 @@ npx convex import --replace-all ../../backups/dev-2026-12-06.zip
 
 The `backup` service ([Self-hosting](SELF-HOSTING.md)) runs the Convex CLI against the stack's backend with the admin key from `.env`, and writes to `./backups` (`BACKUP_HOST_DIR`).
 
+Backups are readable by their owner only: each run sets the folder to mode 700 and the new file to 600. The container runs as root, so on a Linux host use `sudo` to open or copy them, and give the folder to backups alone.
+
 A backup now:
 
 ```sh

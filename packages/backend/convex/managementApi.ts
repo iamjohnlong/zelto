@@ -10,6 +10,7 @@ import {
   managedToken,
   revokeApiToken,
   setTokenIpAllowlist,
+  tokenOrigin,
 } from "./lib/tokenAdmin";
 import { TOKEN_ACTOR } from "./lib/webhooks";
 
@@ -26,12 +27,15 @@ const isoOrNull = (time: number | undefined) =>
 
 async function tokenView(ctx: QueryCtx, token: Doc<"apiTokens">) {
   const role = token.roleId ? await ctx.db.get(token.roleId) : null;
+  const { publishStages, createdBy } = await tokenOrigin(ctx, token);
   return {
     id: token._id,
     name: token.name,
     prefix: token.prefix,
     permissions: token.permissions,
     stages: token.stages,
+    publishStages,
+    createdBy,
     role: role?.key ?? null,
     alias: token.alias ?? null,
     ipAllowlist: token.ipAllowlist ?? [],

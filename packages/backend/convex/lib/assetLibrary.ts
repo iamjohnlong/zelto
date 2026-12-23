@@ -1,6 +1,6 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { deleteFileIfUnused, fileRefOf } from "./assetStorage";
+import { deleteFilesIfUnused, fileRefOf, hasPublicAddress } from "./assetStorage";
 import { fail } from "./errors";
 
 /**
@@ -186,11 +186,19 @@ export async function listLibraryAssets(
     .take(limit);
 }
 
-/** Deletes an asset's files (its current one and those it replaced) unless still in use. */
-export async function deleteAssetFiles(ctx: MutationCtx, asset: Doc<"assets">): Promise<void> {
-  await deleteFileIfUnused(ctx, fileRefOf(asset));
-  for (const previous of asset.previousFiles ?? []) {
-    await deleteFileIfUnused(ctx, fileRefOf(previous));
+/** Deletes the files of deleted assets (current and replaced ones) unless still in use. */
+export async function deleteAssetFiles(
+  ctx: MutationCtx,
+  assets: readonly Doc<"assets">[],
+): Promise<void> {
+  for (const wasPublic of [true, false]) {
+    await deleteFilesIfUnused(
+      ctx,
+      assets
+        .filter((asset) => hasPublicAddress(asset) === wasPublic)
+        .flatMap((asset) => [asset, ...(asset.previousFiles ?? [])].map(fileRefOf)),
+      wasPublic,
+    );
   }
 }
 

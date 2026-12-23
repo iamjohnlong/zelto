@@ -1,8 +1,10 @@
 import { buildSearchText, indexValues, replayLocalizedToggles } from "@zelto/core";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
+import { permissionsOf } from "./lib/access";
+import { tokenPermissions } from "./lib/apps";
 import { deleteAssetFiles, purgeAssetLibraryRows } from "./lib/assetLibrary";
 import {
   clearDocumentRows,
@@ -16,7 +18,9 @@ import {
 } from "./lib/entryStore";
 import { clearGeoPoints, insertGeoPoints } from "./lib/geo";
 import { loadModel, loadSnapshot } from "./lib/snapshot";
+import { publishLimitOf } from "./lib/stages";
 import { insertTaxonomyWithinRows } from "./lib/taxonomies";
+import { TOKEN_ACTOR } from "./lib/webhooks";
 
 /**
  * Content clean-up after schema changes and project deletion. Each mutation handles one batch
@@ -36,6 +40,8 @@ const fieldArgs = {
 const ENTRY_BATCH = 50;
 /** Documents per run when a run touches one document at a time. */
 const DOCUMENT_BATCH = 200;
+/** API tokens per run; each looks up its creator and their role. */
+const TOKEN_BATCH = 100;
 
 export const purgeModel = internalMutation({
   args: { environmentId: v.id("environments"), modelId: v.string(), cursor: cursorV },
@@ -425,11 +431,9 @@ export const purgeEnvironment = internalMutation({
         .query("assets")
         .withIndex("by_env", (q) => q.eq("environmentId", environmentId))
         .take(limit);
-      for (const asset of assets) {
-        await ctx.db.delete(asset._id);
-        // Files it replaced too (docs/ASSETS.md).
-        await deleteAssetFiles(ctx, asset);
-      }
+      for (const asset of assets) await ctx.db.delete(asset._id);
+      // Files they replaced too (docs/ASSETS.md).
+      await deleteAssetFiles(ctx, assets);
       // A full batch may leave more behind: run again before deleting the environment.
       budget = assets.length === limit ? 0 : budget - assets.length;
     }
@@ -580,6 +584,94 @@ export const purgeAuditLog = internalMutation({
     for (const row of rows) await ctx.db.delete(row._id);
     if (rows.length === DOCUMENT_BATCH) {
       await ctx.scheduler.runAfter(0, internal.maintenance.purgeAuditLog, { projectId });
+    }
+    return null;
+  },
+});
+
+/** An app's token with only the permissions its installation's scopes give; others as they are. */
+async function withinScopes(ctx: MutationCtx, token: Doc<"apiTokens">): Promise<Doc<"apiTokens">> {
+  const app = token.appInstallationId ? await ctx.db.get(token.appInstallationId) : null;
+  if (!app) return token;
+  const allowed = tokenPermissions(app.scopes);
+  const permissions = token.permissions.filter((held) => allowed.some((own) => own === held));
+  if (permissions.length === token.permissions.length) return token;
+  await ctx.db.patch(token._id, { permissions });
+  return { ...token, permissions };
+}
+
+/** Runs after every upgrade; ends at once when there's nothing left to do. */
+const EVERY_UPGRADE = { privateFiles: internal.assetMigration.retirePrivate };
+/** Run once per deployment, over data that versions without the rule wrote. */
+const FIRST_UPGRADE = {
+  tokenStages: internal.maintenance.limitTokenStages,
+  tokenPermissions: internal.roles.trimFollowingTokens,
+  assetUsage: internal.assetUsages.backfill,
+  ssoSessions: internal.sso.endOtherSessions,
+  ssoAccounts: internal.sso.forgetOldAccounts,
+  downloadHeaders: internal.assetMigration.downloadHeaders,
+};
+
+/**
+ * Brings data that earlier versions wrote in line with this one (docs/SELF-HOSTING.md): a daily
+ * cron, or `npx convex run maintenance:upgrade` to do it right away. Returns the jobs it started.
+ */
+export const upgrade = internalMutation({
+  args: {},
+  returns: v.array(v.string()),
+  handler: async (ctx): Promise<string[]> => {
+    const started: string[] = [];
+    for (const [name, job] of Object.entries(FIRST_UPGRADE)) {
+      const done = await ctx.db
+        .query("upgradeJobs")
+        .withIndex("by_name", (q) => q.eq("name", name))
+        .unique();
+      if (done) continue;
+      await ctx.scheduler.runAfter(0, job, {});
+      await ctx.db.insert("upgradeJobs", { name, startedAt: Date.now() });
+      started.push(name);
+    }
+    for (const [name, job] of Object.entries(EVERY_UPGRADE)) {
+      await ctx.scheduler.runAfter(0, job, {});
+      started.push(name);
+    }
+    return started;
+  },
+});
+
+/**
+ * Brings API tokens in line with the rules new ones are made by (docs/PUBLISHING.md). An app's
+ * tokens keep only the permissions its scopes give. Tokens without a publish-stage limit get the
+ * limit their creator has now, so this runs once per deployment (`upgrade`). Tokens that have a
+ * limit, and those whose creator is gone, stay as they are; MCP connections follow their person
+ * anyway. A token's own tokens are newer than it, so they're reached once it has its limit.
+ */
+export const limitTokenStages = internalMutation({
+  args: { cursor: v.optional(cursorV) },
+  returns: v.null(),
+  handler: async (ctx, { cursor }) => {
+    const page = await ctx.db
+      .query("apiTokens")
+      .paginate({ cursor: cursor ?? null, numItems: TOKEN_BATCH });
+    for (const row of page.page) {
+      const token = await withinScopes(ctx, row);
+      if (token.publishStages || token.oauth) continue;
+      if (!token.permissions.includes("content:publish")) continue;
+      const { projectId, createdBy } = token;
+      const parentId = createdBy.startsWith(TOKEN_ACTOR)
+        ? ctx.db.normalizeId("apiTokens", createdBy.slice(TOKEN_ACTOR.length))
+        : null;
+      const creator = parentId
+        ? await ctx.db.get(parentId)
+        : await permissionsOf(ctx, projectId, createdBy);
+      if (!creator) continue;
+      const publishStages = await publishLimitOf(ctx, projectId, createdBy);
+      if (publishStages) await ctx.db.patch(token._id, { publishStages });
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.maintenance.limitTokenStages, {
+        cursor: page.continueCursor,
+      });
     }
     return null;
   },

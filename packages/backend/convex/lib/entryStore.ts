@@ -451,20 +451,6 @@ export async function uniqueConflicts(
   return conflicts;
 }
 
-/**
- * Fails with UNIQUE_VIOLATION when another entry in `stage` already holds one of the unique
- * values in `data` (the data of the `locale` document).
- */
-export async function assertUnique(ctx: QueryCtx | MutationCtx, args: UniqueCheck): Promise<void> {
-  const [conflict] = await uniqueConflicts(ctx, args);
-  if (conflict) {
-    fail("UNIQUE_VIOLATION", conflict.message, {
-      field: conflict.field.apiId,
-      value: conflict.value,
-    });
-  }
-}
-
 /** Deletes an entry's documents, index rows, reference rows and versions in every stage. */
 export async function deleteEntryEverywhere(
   ctx: MutationCtx,

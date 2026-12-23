@@ -39,6 +39,7 @@ export const Route = createRootRoute({
   component: RootComponent,
 });
 
+const studio = import.meta.env.VITE_ZELTO_STUDIO_URL as string | undefined;
 const NAV_CLASS = "text-sm text-slate-600 hover:text-slate-900";
 
 function RootComponent() {
@@ -53,11 +54,12 @@ function RootComponent() {
   const settings = () => layout().siteSettings;
   // Visual editing (docs/VISUAL-EDITING.md): in preview mode the overlay outlines content on
   // hover and links it to the Studio; inside the Studio's preview, a click focuses the field.
+  // Only the Studio at `VITE_ZELTO_STUDIO_URL` is linked to.
   createEffect(
     () => Boolean(search().preview),
     (preview) => {
       if (!preview) return;
-      const overlay = enableVisualEditing();
+      const overlay = enableVisualEditing(studio ? { studioOrigins: [studio] } : {});
       return () => overlay.disable();
     },
   );

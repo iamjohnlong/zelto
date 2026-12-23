@@ -69,22 +69,24 @@ curl -G "$CONVEX_SITE_URL/rest/v1/posts" \
 - `_similar` takes `{ text }` (up to 2,000 characters) or `{ id }` ("more like this"; the entry itself is left out, and the reader must be able to read it). REST also takes plain text: `{"_similar":"…"}`.
 - `limit` (default 50, at most 200) is how many of the closest entries the rest of the filter sees; `threshold` (-1 to 1, cosine similarity) drops weaker matches.
 - Without `orderBy` the closest come first; with it, that order applies to the closest entries.
-- Other filters, content permissions and hidden fields apply as usual: entries a role can't read never come back.
+- Other filters and content permissions apply as usual: entries a role can't read never come back and don't count toward `limit`, and only locales it can read are searched.
+- Similarity is worked out on all of an entry's searchable text. A role with [hidden fields](./PERMISSIONS.md#field-access) among a model's searchable ones can't search that model by meaning: `_similar` isn't one of its filters, `related` leaves the model out, and the Studio doesn't offer it.
 - `_similar` belongs at the top level of a filter, not inside `AND`, `OR` or `NOT`.
 - `related(first: 5, models: ["Post"])` on entries of searchable models: the closest entries of any (or the named) indexed models, at most 20.
 
 **HTTP only.** Vector search runs in Convex actions, so the `/graphql` and `/rest/v1` endpoints run it first and then the query with the ranked ids, the way [remote fields](./REMOTE-CONTENT.md) resolve. Live queries (`@zelto/client` subscriptions), mutations and the Studio's playground answer `SEMANTIC_SEARCH_UNAVAILABLE`.
 
-**Errors.** `SEMANTIC_SEARCH_DISABLED` (REST 409) when no provider is set up, it's off in the environment, or the model isn't indexed; `SEMANTIC_SEARCH_FAILED` (REST 502) when the provider fails.
+**Errors.** `SEMANTIC_SEARCH_DISABLED` (REST 409) when no provider is set up, it's off in the environment, the model isn't indexed, or the token's role hides text it compares; `SEMANTIC_SEARCH_LIMITED` (REST 429) past the [limits](#costs-and-limits); `SEMANTIC_SEARCH_FAILED` (REST 502) when the provider fails.
 
 ## In the Studio
 
-- **⌘K → Semantic**: with semantic search on, the command menu has a Semantic toggle that searches drafts by meaning across every indexed model.
+- **⌘K → Semantic**: with semantic search on, the command menu has a Semantic toggle that searches drafts by meaning across every indexed model. What's typed then goes to the embedding provider, so an agent working the page ([AI.md](./AI.md#agents-on-the-page)) needs your yes to turn it on or to type there while it's on.
 - **Suggested references**: the reference picker lists entries of the field's models closest to the entry being edited (from its saved text), before you type a search.
 - **Copilot**: `searchContent` retrieves the closest entries, with excerpts, to answer questions about your content as the person using it may read it.
 
 ## Costs and limits
 
 - Every embedding call is metered as the `embeddings` AI feature and counts toward the project's AI budget ([USAGE.md](./USAGE.md)). Indexing embeds each changed document once per stage and locale; a text search embeds the query; `_similar: { id }` and `related` reuse the stored vectors when the entry is indexed. With `text-embedding-3-small`, a million tokens (roughly 3,000 long articles) cost about $0.02.
+- One request runs at most 25 lookups: each `_similar` is one, and so is `related` on each entry it returns. Requests [without a token](./CONTENT-API.md#public-access-without-a-token) also have a limit of their own, `ZELTO_RATE_LIMIT_PUBLIC_SEMANTIC`: 60 lookups a minute per client IP by default, and ten times that for an environment.
 - Convex vector search returns at most 256 paragraphs per namespace, so `_similar` considers at most 200 entries.
 - Without a provider nothing is embedded or queued; changes made meanwhile are caught up by the sweep once one is set up.

@@ -196,7 +196,7 @@ function TreeLevel(props: {
             >
               {node().title ?? t("common.untitled")}
             </Link>
-            <Show when={node().childCount > 0}>
+            <Show when={node().childCount}>
               <span
                 class="ms-1 shrink-0 rounded-full bg-zinc-100 px-1.5 text-[11px] font-medium text-muted tabular-nums dark:bg-white/8"
                 title={t("entryTree.children", { childCount: node().childCount })}

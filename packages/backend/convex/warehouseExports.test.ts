@@ -12,16 +12,19 @@ import {
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { resolveHost } from "./lib/outboundNet";
-import { entryRows } from "./lib/warehouse";
+import { entryRows, jsonLinesFiles, MAX_FILE_BYTES } from "./lib/warehouse";
 
 /** The bucket: what each PUT wrote, by object key. */
 let objects: Map<string, string>;
 let failWith: number | undefined;
+/** The bodies' sizes, by object key. */
+let sizes: Map<string, number>;
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubEnv("ZELTO_ENCRYPTION_KEY", "k".repeat(40));
   objects = new Map();
+  sizes = new Map();
   failWith = undefined;
   vi.stubGlobal(
     "fetch",
@@ -35,11 +38,10 @@ beforeEach(() => {
           status: failWith,
         });
       }
-      const { pathname } = new URL(url);
-      objects.set(
-        decodeURIComponent(pathname.replace(/^\/exports\//, "")),
-        new TextDecoder().decode(init.body as Uint8Array),
-      );
+      const key = decodeURIComponent(new URL(url).pathname.replace(/^\/exports\//, ""));
+      const body = init.body as ArrayBuffer;
+      objects.set(key, new TextDecoder().decode(body));
+      sizes.set(key, body.byteLength);
       return new Response(null, { status: 200 });
     }),
   );
@@ -194,6 +196,109 @@ describe("warehouse export", () => {
     expect(health.checks.find((check) => check.id === "exports")?.status).toBe("error");
   });
 
+  it("splits rows over several files when they pass the size of one", async () => {
+    const { t, owner, projectId, environmentId } = await setup();
+    const body = "x".repeat(800_000);
+    const ids: string[] = [];
+    const publish = async (count: number) => {
+      for (let index = 0; index < count; index++) {
+        const slug = `big-${ids.length}`;
+        const entryId = await owner.mutation(api.entries.create, {
+          environmentId,
+          modelApiId: "Post",
+          data: { title: slug, slug, body },
+        });
+        await owner.mutation(api.entries.publish, { entryId });
+        ids.push(entryId);
+      }
+    };
+    const run = async (kind: "snapshot" | "incremental") => {
+      objects.clear();
+      sizes.clear();
+      await owner.mutation(api.warehouseExports.runNow, { projectId, kind });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(Math.max(...sizes.values())).toBeLessThanOrEqual(MAX_FILE_BYTES);
+    };
+    const rowsOf = (keys: string[]) => keys.flatMap((key) => lines(objects.get(key)));
+
+    await publish(5);
+    await run("snapshot");
+    const parts = [...objects.keys()].filter((key) => key.includes("/Post/part-"));
+    expect(parts.map((key) => key.split("/").at(-1))).toEqual([
+      "part-00001.jsonl",
+      "part-00002.jsonl",
+    ]);
+    const exported = rowsOf(parts);
+    expect(exported.map((row) => row._id)).toEqual(expect.arrayContaining(ids));
+    expect(exported).toHaveLength(6);
+    expect(exported.filter((row) => row.body === body)).toHaveLength(5);
+    const manifest = [...objects].find(([key]) => key.endsWith("/manifest.json"))?.[1] ?? "{}";
+    // The schema and the two parts.
+    expect(JSON.parse(manifest)).toMatchObject({ rows: 6, files: 3 });
+
+    await publish(5);
+    await run("incremental");
+    const changes = [...objects.keys()].map((key) => key.split("/").at(-1));
+    expect(changes).toEqual([
+      expect.stringMatching(/^\d{12}-\d{12}-part-00000\.jsonl$/),
+      expect.stringMatching(/^\d{12}-\d{12}-part-00001\.jsonl$/),
+    ]);
+    expect(
+      rowsOf([...objects.keys()])
+        .map((row) => row._id)
+        .sort(),
+    ).toEqual(ids.slice(5).sort());
+  });
+
+  it("tests the connection through the same address check, without following redirects", async () => {
+    const { owner, projectId } = await setup();
+    const test = () => owner.action(api.warehouseExports.testConnection, { projectId });
+    expect(await test()).toMatchObject({ ok: true });
+    expect([...objects.keys()]).toEqual(["zelto/demo/_zelto/connection-test.json"]);
+
+    const fetched = vi.fn(
+      async () => new Response(null, { status: 307, headers: { Location: "https://a.example/" } }),
+    );
+    vi.stubGlobal("fetch", fetched);
+    expect(await test()).toEqual({ ok: false, message: "Storage answered 307" });
+    expect(fetched).toHaveBeenCalledTimes(1);
+
+    const lookup = vi.mocked(resolveHost);
+    const original = lookup.getMockImplementation();
+    lookup.mockImplementation(async () => [{ address: "10.0.0.5", family: 4 }]);
+    try {
+      const refused = await test();
+      expect(refused.ok).toBe(false);
+      expect(refused.message).toContain("doesn't lead to a public address");
+      expect(fetched).toHaveBeenCalledTimes(1);
+    } finally {
+      if (original) lookup.mockImplementation(original);
+    }
+  });
+
+  it("keeps the secret key on the same endpoint, and asks for it again on another", async () => {
+    const { owner, projectId, environmentId } = await setup();
+    const save = (patch: { endpoint: string; secretAccessKey?: string }) =>
+      owner.mutation(api.warehouseExports.save, {
+        projectId,
+        enabled: true,
+        region: "auto",
+        bucket: "exports",
+        prefix: "",
+        pathStyle: true,
+        accessKeyId: "AKIDTEST",
+        intervalMinutes: 60,
+        environmentIds: [environmentId],
+        stages: ["PUBLISHED"],
+        ...patch,
+      });
+    await save({ endpoint: "https://s3.example.com/storage" });
+    await expect(save({ endpoint: "https://s3.other.example" })).rejects.toMatchObject({
+      data: { code: "VALIDATION_FAILED", details: { field: "secretAccessKey" } },
+    });
+    await save({ endpoint: "https://s3.other.example", secretAccessKey: "another" });
+  });
+
   it("re-checks the endpoint's address before sending, unless private targets are allowed", async () => {
     const { t, owner, projectId } = await setup();
     // The saved name now resolves to a private address.
@@ -206,7 +311,7 @@ describe("warehouse export", () => {
       expect(objects.size).toBe(0);
       const refused = await owner.query(api.warehouseExports.get, { projectId });
       expect(refused?.runs[0]).toMatchObject({ status: "failed" });
-      expect(refused?.runs[0]?.error).toContain("10.0.0.5");
+      expect(refused?.runs[0]?.error).toContain("doesn't lead to a public address");
 
       vi.stubEnv("ZELTO_REMOTE_ALLOW_PRIVATE", "1");
       await owner.mutation(api.warehouseExports.runNow, { projectId, kind: "snapshot" });
@@ -259,6 +364,19 @@ describe("warehouse export", () => {
 });
 
 describe("warehouse rows", () => {
+  it("fill files up to the size cap and are never split", () => {
+    const rows = ["a", "b", "c"].map((id) => ({ _id: id, _model: "Post", _stage: "DRAFT" }));
+    const line = `${JSON.stringify(rows[0])}\n`.length;
+    const texts = (maxBytes: number) =>
+      jsonLinesFiles(rows, maxBytes).map((file) => lines(new TextDecoder().decode(file)));
+    expect(texts(line * 3)).toEqual([rows]);
+    expect(texts(line * 3 - 1)).toEqual([rows.slice(0, 2), rows.slice(2)]);
+    expect(jsonLinesFiles([])).toEqual([]);
+    expect(() => texts(line - 1)).toThrow(/^a \(Post, DRAFT\) is too large to export/);
+    // Bytes count, not characters.
+    expect(() => jsonLinesFiles([{ _id: "ü".repeat(10) }], 25)).toThrow(/too large/);
+  });
+
   it("give each locale its own view of shared blocks, with item ids", () => {
     const quote: ModelDef = {
       id: "mdl_quote",

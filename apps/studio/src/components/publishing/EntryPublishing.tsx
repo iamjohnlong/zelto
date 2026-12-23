@@ -24,6 +24,7 @@ import {
   openEntryPublishing,
   publishingRequest,
   ReleaseStatusBadge,
+  toastUnscheduled,
 } from "./shared";
 
 /**
@@ -216,7 +217,13 @@ export function EntryScheduleCard(props: { entryId: Id<"entries"> }) {
                           class="text-red-600 dark:text-red-400"
                           onSelect={() =>
                             void attempt(
-                              () => removeItem({ itemId: release.itemId }),
+                              async () => {
+                                const { name } = release;
+                                const { unscheduled } = await removeItem({
+                                  itemId: release.itemId,
+                                });
+                                if (unscheduled) toastUnscheduled(name);
+                              },
                               t("entryPublishing.removedFrom", { name: release.name }),
                             )
                           }

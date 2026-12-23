@@ -183,10 +183,14 @@ export const scan = query({
           ),
         ),
       );
+      const readableLocales = locales.filter((code) => !readable || readable.includes(code));
+      // The title in the default locale, else in one searched; only from locales the role reads.
+      const titleLocales = [environment.defaultLocale, ...locales].filter(
+        (code) => !readable || readable.includes(code),
+      );
       const titleValue = titleField
         ? (neutral.data[titleField.id] ??
-          localeDocs.get(environment.defaultLocale)?.data[titleField.id] ??
-          locales.map((code) => localeDocs.get(code)?.data[titleField.id]).find(Boolean))
+          titleLocales.map((code) => localeDocs.get(code)?.data[titleField.id]).find(Boolean))
         : undefined;
       const title =
         typeof titleValue === "string" &&
@@ -207,7 +211,6 @@ export const scan = query({
         }
         return values;
       };
-      const readableLocales = locales.filter((code) => !readable || readable.includes(code));
       for (const field of fields) {
         const sources = field.localized
           ? readableLocales.map((code) => ({ locale: code, data: localeDocs.get(code)?.data }))
@@ -280,6 +283,9 @@ export const apply = mutation({
     const { userId } = await requirePermission(ctx, environment.projectId, "content:update");
     const matcher = compile(args.query);
     const snapshot = await loadSnapshot(ctx, environment._id);
+    // Content permissions, as for `scan`: whether a match is still there says what's in the
+    // field, so only what the caller can read is compared (lib/contentRules.ts).
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
 
     const results: Infer<typeof applyResultV>[] = [];
     let total = 0;
@@ -296,12 +302,24 @@ export const apply = mutation({
       try {
         const entry = await ctx.db.get(entryId);
         const neutral = entry ? await getDocument(ctx, entryId, DRAFT, NEUTRAL_LOCALE) : null;
-        if (!entry || !neutral || entry.environmentId !== environment._id) {
+        const readable =
+          entry && guard.limitsRead
+            ? await allowedLocales(ctx, guard, { entry, action: "read", stage: DRAFT })
+            : null;
+        if (
+          !entry ||
+          !neutral ||
+          entry.environmentId !== environment._id ||
+          readable?.length === 0
+        ) {
           results.push(failed("NOT_FOUND", "The entry no longer exists"));
           continue;
         }
+        const reads = (code: string) => !readable || readable.includes(code);
         const model = modelById(snapshot, entry.modelId);
-        const localeDoc = locale ? await getDocument(ctx, entryId, DRAFT, locale) : null;
+        const limited = guard.fields(model.id);
+        const localeDoc =
+          locale && reads(locale) ? await getDocument(ctx, entryId, DRAFT, locale) : null;
         // A shared field is saved through any locale the entry has; the draft's locales stay
         // as they are.
         const draftLocales = await ctx.db
@@ -310,7 +328,7 @@ export const apply = mutation({
           .collect();
         const saveDoc = locale
           ? localeDoc
-          : draftLocales.find((doc) => doc.locale !== NEUTRAL_LOCALE);
+          : draftLocales.find((doc) => doc.locale !== NEUTRAL_LOCALE && reads(doc.locale));
         const saveLocale = saveDoc?.locale ?? locale ?? environment.defaultLocale;
         // Matches in shared components are in their structure ("*"); the replaced structure
         // gets the saving locale's own inner values back, so the save keeps them
@@ -331,7 +349,12 @@ export const apply = mutation({
               : inner
                 ? localeDoc && localeDocumentValues(model, snapshot, neutral.data, localeDoc.data)
                 : neutral.data;
-          if (!field || !source || (field.localized !== (locale !== null) && !inner)) {
+          if (
+            !field ||
+            limited[apiId] === "hidden" ||
+            !source ||
+            (field.localized !== (locale !== null) && !inner)
+          ) {
             skipped += matches.length;
             continue;
           }

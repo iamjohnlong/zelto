@@ -1,4 +1,5 @@
 import { internal } from "../_generated/api";
+import type { Doc } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { hashToken, isTokenShaped } from "./apiTokens";
 import { EDGE_CACHE_HEADER } from "./delivery";
@@ -21,6 +22,19 @@ import { EDGE_CACHE_HEADER } from "./delivery";
  *   client on Convex Cloud; on a self-hosted backend the first `X-Forwarded-For` entry or the
  *   socket peer, so set one of the two variables above behind a proxy.
  */
+
+/**
+ * Why a public Convex query refuses `token`, or null when it doesn't: queries can't see the
+ * client's address, so a token with an allowlist works over the HTTP API only.
+ */
+export const liveRefusal = (token: Doc<"apiTokens">) =>
+  token.ipAllowlist?.length
+    ? {
+        code: "IP_NOT_ALLOWED",
+        message:
+          "This token is limited to some IP addresses, which live queries can't check: use the HTTP API",
+      }
+    : null;
 
 type Handler = (ctx: ActionCtx, request: Request) => Promise<Response>;
 

@@ -1,6 +1,8 @@
+import { Kind, parse } from "graphql";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Backend, changeSchema, newBackend, postModel, setupProject } from "../test/setup";
 import { api } from "./_generated/api";
+import { queryDepth } from "./lib/graphqlSchema";
 
 async function setup(t: Backend) {
   const project = await setupProject(t);
@@ -68,6 +70,32 @@ describe("Content API limits", () => {
     expect((await graphql("{ posts { title } }", from("2.2.2.2"), path)).status).toBe(200);
   });
 
+  it("counts every message of an MCP batch, for the limit and for usage", async () => {
+    vi.stubEnv("ZELTO_RATE_LIMIT_TOKEN", "5");
+    const t = newBackend();
+    const { token } = await setup(t);
+    const batch = async (size: number) =>
+      await t.fetch("/mcp", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          Array.from({ length: size }, (_, id) => ({ jsonrpc: "2.0", id, method: "ping" })),
+        ),
+      });
+    const answered = await batch(3);
+    expect(answered.status).toBe(200);
+    expect(await answered.json()).toHaveLength(3);
+    const counted = await t.run(async (ctx) =>
+      (await ctx.db.query("usageCounters").collect())
+        .filter((row) => row.metric === "api.mcp")
+        .reduce((sum, row) => sum + row.value, 0),
+    );
+    expect(counted).toBe(3);
+    expect((await batch(3)).status).toBe(429);
+    // More than a minute's worth is refused, not an error.
+    expect((await batch(20)).status).toBe(429);
+  });
+
   it("turns a limit off at 0", async () => {
     vi.stubEnv("ZELTO_RATE_LIMIT_TOKEN", "0");
     const t = newBackend();
@@ -104,6 +132,37 @@ describe("Content API limits", () => {
   });
 });
 
+describe("query depth", () => {
+  const depthOf = (source: string) => {
+    const document = parse(source);
+    const operation = document.definitions.find(
+      (definition) => definition.kind === Kind.OPERATION_DEFINITION,
+    );
+    if (operation?.kind !== Kind.OPERATION_DEFINITION) throw new Error("no operation");
+    return queryDepth(document, operation);
+  };
+
+  it("counts fields through fragments, wherever they're spread", () => {
+    expect(
+      depthOf(
+        "{ posts { ...P } author { name } } fragment P on Post { author { ...A } } fragment A on Author { profile { bio } }",
+      ),
+    ).toBe(4);
+    // Invalid, so validation refuses it; working out its depth ends all the same.
+    expect(depthOf("{ ...A } fragment A on Query { posts { ...A } }")).toBe(1);
+  });
+
+  it("takes no longer for fragments that spread each other many times", () => {
+    const fragments = Array.from(
+      { length: 200 },
+      (_, index) => `fragment F${index} on Query { ...F${index + 1} ...F${index + 1} }`,
+    );
+    expect(
+      depthOf(`{ ...F0 } ${fragments.join(" ")} fragment F200 on Query { posts { id } }`),
+    ).toBe(2);
+  });
+});
+
 describe("Rate limit keys", () => {
   it("charges made-up tokens to the client IP's bucket, and keys valid ones by token", async () => {
     vi.stubEnv("ZELTO_RATE_LIMIT_PUBLIC", "2");
@@ -128,6 +187,25 @@ describe("Rate limit keys", () => {
       headers: from("203.0.113.9", "random-4"),
     });
     expect(management.status).toBe(429);
+  });
+
+  it("charges unknown tokens at /mcp to the client IP too", async () => {
+    vi.stubEnv("ZELTO_RATE_LIMIT_PUBLIC", "2");
+    vi.stubEnv("ZELTO_TRUSTED_PROXY_HOPS", "1");
+    const t = newBackend();
+    const { token } = await setup(t);
+    const mcp = async (bearer: string) =>
+      (
+        await t.fetch("/mcp", {
+          method: "POST",
+          headers: { "X-Forwarded-For": "203.0.113.9", Authorization: `Bearer ${bearer}` },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        })
+      ).status;
+    expect([await mcp("random-1"), await mcp("random-2"), await mcp("random-3")]).toEqual([
+      401, 401, 429,
+    ]);
+    expect(await mcp(token)).toBe(200);
   });
 
   it("limits email links, OAuth token and revoke, and asset routes per IP", async () => {
@@ -160,7 +238,7 @@ describe("Rate limit keys", () => {
       fileName: "a.txt",
     });
     const asset = () => t.fetch(`/assets/${assetId}/a.txt`, { headers });
-    expect((await asset()).status).toBe(302);
+    expect((await asset()).status).toBe(200);
     expect((await asset()).status).toBe(429);
   });
 });

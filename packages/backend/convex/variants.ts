@@ -1,11 +1,12 @@
-import { toApi, variantFields, variantModel } from "@zelto/core";
+import { type ApiData, toApi, variantFields, variantModel } from "@zelto/core";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { actorGuard } from "./lib/contentRules";
 import { fieldLivesIn, NEUTRAL_LOCALE } from "./lib/entryStore";
+import { localeChain } from "./lib/entryView";
 import { DRAFT, PUBLISHED } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
@@ -16,6 +17,7 @@ import {
   entryVariants,
   mergeVariantDocs,
   stagesOf,
+  trackVariantAssets,
 } from "./lib/variantStore";
 import {
   configureVariant,
@@ -26,6 +28,7 @@ import {
   segmentsById,
   unpublishVariant,
   updateVariantDraft,
+  variantReader,
 } from "./lib/variants";
 
 /**
@@ -53,7 +56,8 @@ const statusV = v.union(v.literal("draft"), v.literal("published"), v.literal("c
 /**
  * The entry's variants in order, each with its DRAFT values in `locale` (without fallbacks), the
  * stages it's in and its status: `published` when PUBLISHED holds its latest draft, `changed`
- * when the draft was edited since, `draft` when it isn't published.
+ * when the draft was edited since, `draft` when it isn't published. Empty when the caller can't
+ * read the entry's draft in `locale`; stages they can't read there are left out.
  */
 export const list = query({
   args: { entryId: v.id("entries"), locale: v.string() },
@@ -81,11 +85,27 @@ export const list = query({
     const max = await maxVariantsOf(ctx, environment._id);
     if (!model) return { max, fields: [], variants: [] };
     const guard = await actorGuard(ctx, environment, userId, snapshot);
-    const segments = await segmentsById(ctx, environment._id);
+    const chain = localeChain(environment, args.locale);
     const values = variantModel(model, new Set());
+    const readers = new Map<string, Promise<(data: ApiData) => boolean>>();
+    /** Whether the caller may read a variant's documents of one stage. */
+    const readable = async (stage: string, docs: Doc<"variantDocuments">[]) => {
+      let reader = readers.get(stage);
+      if (!reader) {
+        reader = variantReader(ctx, { entryId: entry._id, model, snapshot, stage, chain, guard });
+        readers.set(stage, reader);
+      }
+      const stageDocs = docs.filter((doc) => doc.stage === stage);
+      return (await reader)(toApi(values, snapshot, mergeVariantDocs(model, stageDocs, chain)));
+    };
+    const segments = await segmentsById(ctx, environment._id);
     const variants = [];
     for (const variant of await entryVariants(ctx, entry._id)) {
-      const docs = await allVariantDocs(ctx, variant._id);
+      const all = await allVariantDocs(ctx, variant._id);
+      if (!(await readable(DRAFT, all))) continue;
+      const stages: string[] = [];
+      for (const stage of stagesOf(all)) if (await readable(stage, all)) stages.push(stage);
+      const docs = all.filter((doc) => stages.includes(doc.stage));
       const drafts = docs.filter((doc) => doc.stage === DRAFT);
       const published = docs.find(
         (doc) => doc.stage === PUBLISHED && doc.locale === NEUTRAL_LOCALE,
@@ -99,7 +119,7 @@ export const list = query({
           const segment = segments.get(id);
           return segment ? [{ id: segment._id, apiId: segment.apiId, name: segment.name }] : [];
         }),
-        documentInStages: stagesOf(docs),
+        documentInStages: stages,
         status: !published
           ? ("draft" as const)
           : draftUpdatedAt > (published.publishedAt ?? 0)
@@ -279,8 +299,9 @@ export const cleanModel = internalMutation({
             fields.some((field) => field.id === fieldId && fieldLivesIn(field, doc.locale)),
           ),
         );
-        if (Object.keys(data).length !== Object.keys(doc.data).length) {
+        if (model && Object.keys(data).length !== Object.keys(doc.data).length) {
           await ctx.db.patch(doc._id, { data });
+          await trackVariantAssets(ctx, { ...doc, data }, model);
         }
       }
     }

@@ -1,9 +1,10 @@
 import { MINUTE, RateLimiter } from "@convex-dev/rate-limiter";
+import { sameOrigin } from "@zelto/core";
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery } from "./_generated/server";
 import { generateSecret, hashToken } from "./lib/apiTokens";
-import { instanceAudit, requireInstanceAdmin } from "./lib/directory";
+import { instanceAudit, requireInstanceAdmin, revokeSessions } from "./lib/directory";
 import { fail } from "./lib/errors";
 import { mutation, query, unguardedMutation, unguardedQuery } from "./lib/functions";
 import {
@@ -11,11 +12,21 @@ import {
   type Discovery,
   discover,
   emailDomain,
+  normalizeIssuer,
   OidcError,
   pkceChallenge,
 } from "./lib/oidc";
 import { canSealSecrets, sealSecret } from "./lib/secrets";
-import { callbackUrl, connectionForDomain, enforceOnNewAccount, SECRET_PURPOSE } from "./lib/sso";
+import {
+  callbackUrl,
+  connectionForDomain,
+  domainsRequiringSso,
+  enforcedDomains,
+  METHOD_NAME,
+  revokeOtherSessions,
+  SECRET_PURPOSE,
+  ssoDomainOf,
+} from "./lib/sso";
 import { ssoDefaultRoleV, ssoIdentityV, tokenAuthMethodV } from "./lib/ssoSchema";
 
 /**
@@ -26,6 +37,10 @@ import { ssoDefaultRoleV, ssoIdentityV, tokenAuthMethodV } from "./lib/ssoSchema
 
 /** How long a sign-in may take at the IdP. */
 const REQUEST_TTL_MS = 10 * 60 * 1000;
+/** Sign-in starts a minute, for the whole install, before `start` drops old ones to make room. */
+const STARTS_PER_MINUTE = 600;
+/** People, or account links, handled per transaction by the jobs that go through all of them. */
+const JOB_BATCH = 100;
 const DOMAIN_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 const rateLimiter = new RateLimiter(components.rateLimiter);
@@ -75,19 +90,20 @@ export const settings = query({
   },
 });
 
-/** For actions: fails unless the caller is an instance owner (or admin, with `allowAdmin`). */
-export const checkInstanceAdmin = internalQuery({
-  args: { allowAdmin: v.boolean() },
+/** For actions: fails unless the caller is an instance owner. */
+export const checkInstanceOwner = internalQuery({
+  args: {},
   returns: v.null(),
-  handler: async (ctx, { allowAdmin }) => {
-    await requireInstanceAdmin(ctx, { allowAdmin });
+  handler: async (ctx) => {
+    await requireInstanceAdmin(ctx, { allowAdmin: false });
     return null;
   },
 });
 
 /**
  * Fetches the issuer's discovery document and key set, so an owner can check the issuer before
- * saving. Nothing is stored.
+ * saving. Owners only, like saving: the server requests whatever address is typed. Nothing is
+ * stored.
  */
 export const testConnection = action({
   args: { issuer: v.string() },
@@ -118,10 +134,13 @@ export const testConnection = action({
       }
     | { ok: false; error: string }
   > => {
-    await ctx.runQuery(internal.sso.checkInstanceAdmin, { allowAdmin: true });
+    await ctx.runQuery(internal.sso.checkInstanceOwner, {});
     try {
       const discovery = await discover(issuer, true);
-      const response = await fetch(discovery.jwksUri, { headers: { Accept: "application/json" } });
+      const response = await fetch(discovery.jwksUri, {
+        headers: { Accept: "application/json" },
+        redirect: "error",
+      });
       const jwks = (await response.json().catch(() => null)) as { keys?: unknown[] } | null;
       if (!response.ok || !Array.isArray(jwks?.keys)) {
         return { ok: false, error: `The key set at ${discovery.jwksUri} couldn't be read` };
@@ -141,11 +160,20 @@ export const testConnection = action({
   },
 });
 
+/** What the connection stores of the discovery document. */
+type Endpoints = Pick<
+  Discovery,
+  "issuer" | "authorizationEndpoint" | "tokenEndpoint" | "jwksUri" | "tokenAuthMethod"
+>;
+
 const saveArgs = {
   name: v.string(),
   issuer: v.string(),
   clientId: v.string(),
-  /** A new client secret; omit to keep the stored one, "" to remove it (public client). */
+  /**
+   * A new client secret; omit to keep the stored one (only while the issuer stays on the same
+   * origin), "" to remove it (public client).
+   */
   clientSecret: v.optional(v.string()),
   domains: v.array(v.string()),
   defaultRole: ssoDefaultRoleV,
@@ -156,13 +184,15 @@ const saveArgs = {
 
 /**
  * Creates or updates the connection (instance owners). Reads the issuer's discovery document
- * for its endpoints, and seals a new client secret before it is stored.
+ * for its endpoints when the issuer or the client secret is new, and seals a new secret before it
+ * is stored. Other changes don't contact the provider, so requiring SSO can be turned off while
+ * it is down.
  */
 export const saveConnection = action({
   args: saveArgs,
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    await ctx.runQuery(internal.sso.checkInstanceAdmin, { allowAdmin: false });
+    await ctx.runQuery(internal.sso.checkInstanceOwner, {});
     const domains = [...new Set(args.domains.map((domain) => domain.trim().toLowerCase()))].filter(
       Boolean,
     );
@@ -170,18 +200,30 @@ export const saveConnection = action({
     if (invalid) fail("VALIDATION_FAILED", `“${invalid}” isn't a domain name`);
     if (domains.length === 0) fail("VALIDATION_FAILED", "Add at least one email domain");
     if (!args.clientId.trim()) fail("VALIDATION_FAILED", "Enter the client ID");
-    const current = await ctx.runQuery(internal.sso.storedSecret, {});
+    const current = await ctx.runQuery(internal.sso.storedConnection, {});
     const keepSecret = args.clientSecret === undefined;
-    const hasSecret = keepSecret ? current !== null : args.clientSecret !== "";
-    let discovery: Discovery;
-    try {
-      discovery = await discover(args.issuer, hasSecret);
-    } catch (error) {
-      if (error instanceof OidcError) fail("VALIDATION_FAILED", error.message);
-      throw error;
+    const storedSecret = current?.clientSecret;
+    if (keepSecret && storedSecret && !sameOrigin(current.issuer, args.issuer.trim())) {
+      fail(
+        "VALIDATION_FAILED",
+        "Enter the client secret again: the stored one belongs to the previous issuer",
+        { field: "clientSecret" },
+      );
+    }
+    let discovery: Endpoints;
+    if (current && keepSecret && normalizeIssuer(current.issuer) === normalizeIssuer(args.issuer)) {
+      discovery = current;
+    } else {
+      try {
+        const hasSecret = Boolean(keepSecret ? storedSecret : args.clientSecret);
+        discovery = await discover(args.issuer, hasSecret);
+      } catch (error) {
+        if (error instanceof OidcError) fail("VALIDATION_FAILED", error.message);
+        throw error;
+      }
     }
     const clientSecret = keepSecret
-      ? (current ?? undefined)
+      ? storedSecret
       : args.clientSecret
         ? await sealSecret(args.clientSecret, SECRET_PURPOSE)
         : undefined;
@@ -204,16 +246,40 @@ export const saveConnection = action({
   },
 });
 
-/** The sealed client secret, for `saveConnection` to keep it. */
-export const storedSecret = internalQuery({
+/** The stored issuer, its endpoints and the sealed client secret, for `saveConnection` to keep. */
+export const storedConnection = internalQuery({
   args: {},
-  returns: v.union(v.string(), v.null()),
+  returns: v.union(
+    v.object({
+      issuer: v.string(),
+      authorizationEndpoint: v.string(),
+      tokenEndpoint: v.string(),
+      jwksUri: v.string(),
+      tokenAuthMethod: tokenAuthMethodV,
+      clientSecret: v.optional(v.string()),
+    }),
+    v.null(),
+  ),
   handler: async (ctx) => {
     await requireInstanceAdmin(ctx, { allowAdmin: false });
-    return (await ctx.db.query("ssoConnections").first())?.clientSecret ?? null;
+    const connection = await ctx.db.query("ssoConnections").first();
+    if (!connection) return null;
+    const { issuer, authorizationEndpoint, tokenEndpoint, jwksUri, tokenAuthMethod } = connection;
+    return {
+      issuer,
+      authorizationEndpoint,
+      tokenEndpoint,
+      jwksUri,
+      tokenAuthMethod,
+      ...(connection.clientSecret ? { clientSecret: connection.clientSecret } : {}),
+    };
   },
 });
 
+/**
+ * Stores the connection. Account links are per issuer (a `sub` means nothing at another one), so
+ * a new issuer starts without any. People in a domain that starts to require SSO are signed out.
+ */
 export const storeConnection = internalMutation({
   args: {
     name: v.string(),
@@ -237,14 +303,154 @@ export const storeConnection = internalMutation({
     const row = { ...args, updatedBy: userId, updatedAt: Date.now() };
     if (existing) await ctx.db.replace(existing._id, row);
     else await ctx.db.insert("ssoConnections", row);
+    const movedFrom =
+      existing && normalizeIssuer(existing.issuer) !== normalizeIssuer(args.issuer)
+        ? existing
+        : null;
+    const unlinked: number = movedFrom
+      ? await ctx.runMutation(internal.sso.forgetAccounts, { connectionId: movedFrom._id })
+      : 0;
+    const before = existing ? domainsRequiringSso(existing) : [];
+    const added = domainsRequiringSso(args).filter((domain) => !before.includes(domain));
+    if (added.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.sso.endSessions, { domains: added, cursor: null });
+    }
     const { clientSecret, ...details } = args;
     await instanceAudit(ctx, {
       actorId: userId,
       action: "sso.update",
       targetType: "ssoConnection",
       targetId: args.issuer,
-      details: { ...details, hasClientSecret: clientSecret !== undefined },
+      details: {
+        ...details,
+        hasClientSecret: clientSecret !== undefined,
+        ...(movedFrom ? { previousIssuer: movedFrom.issuer, unlinkedAccounts: unlinked } : {}),
+      },
     });
+    return null;
+  },
+});
+
+/** Deletes a connection's account links and pending sign-ins; returns how many links went. */
+export const forgetAccounts = internalMutation({
+  args: { connectionId: v.id("ssoConnections") },
+  returns: v.number(),
+  handler: async (ctx, { connectionId }) => {
+    const requests = await ctx.db
+      .query("ssoAuthRequests")
+      .filter((q) => q.eq(q.field("connectionId"), connectionId))
+      .collect();
+    for (const request of requests) await ctx.db.delete(request._id);
+    const accounts = await ctx.db
+      .query("ssoAccounts")
+      .withIndex("by_subject", (q) => q.eq("connectionId", connectionId))
+      .collect();
+    for (const account of accounts) await ctx.db.delete(account._id);
+    return accounts.length;
+  },
+});
+
+/**
+ * Signs out everyone `domains` make sign in with SSO. Each person is a job of their own: one can
+ * have up to 100 sessions, and a job that fails doesn't stop the others.
+ */
+export const endSessions = internalMutation({
+  args: {
+    domains: v.array(v.string()),
+    cursor: v.union(v.string(), v.null()),
+    keepSso: v.optional(v.boolean()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { cursor, ...args }) => {
+    const users = await ctx.db.query("users").paginate({ numItems: JOB_BATCH, cursor });
+    for (const user of users.page) {
+      await ctx.scheduler.runAfter(0, internal.sso.endSessionsOf, { userId: user._id, ...args });
+    }
+    if (!users.isDone) {
+      await ctx.scheduler.runAfter(0, internal.sso.endSessions, {
+        ...args,
+        cursor: users.continueCursor,
+      });
+    }
+    return null;
+  },
+});
+
+/**
+ * Signs one person out when one of `domains` makes them sign in with SSO; with `keepSso`, only
+ * from the sessions they started another way. Domains that stopped requiring it don't count.
+ */
+export const endSessionsOf = internalMutation({
+  args: {
+    userId: v.string(),
+    domains: v.array(v.string()),
+    keepSso: v.optional(v.boolean()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { userId, domains, keepSso }) => {
+    const current = await enforcedDomains(ctx);
+    const enforced = domains.filter((domain) => current.includes(domain));
+    if (!(await ssoDomainOf(ctx, userId, enforced))) return null;
+    if (keepSso) await revokeOtherSessions(ctx, userId);
+    else await revokeSessions(ctx, userId);
+    return null;
+  },
+});
+
+/**
+ * After an upgrade: signs out everyone a domain makes sign in with SSO from the sessions they
+ * started another way. Safe to run again.
+ */
+export const endOtherSessions = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    const domains = await enforcedDomains(ctx);
+    if (domains.length === 0) return null;
+    await ctx.scheduler.runAfter(0, internal.sso.endSessions, {
+      domains,
+      cursor: null,
+      keepSso: true,
+    });
+    return null;
+  },
+});
+
+/**
+ * After an upgrade: deletes account links whose person never signed in with that subject at the
+ * connection's issuer. They're linked again at their next sign-in. Safe to run again.
+ */
+export const forgetOldAccounts = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  returns: v.null(),
+  handler: async (ctx, { cursor }) => {
+    const accounts = await ctx.db
+      .query("ssoAccounts")
+      .paginate({ numItems: JOB_BATCH, cursor: cursor ?? null });
+    for (const account of accounts.page) {
+      const connection = await ctx.db.get(account.connectionId);
+      const identities = await ctx.db
+        .query("authIdentities")
+        .withIndex("by_user_method", (q) =>
+          q.eq("userId", account.userId).eq("method", METHOD_NAME),
+        )
+        .collect();
+      // An identity's account id is `<issuer>#<subject>` (lib/sso.ts).
+      const suffix = `#${account.subject}`;
+      const current = identities.some(
+        ({ accountId }) =>
+          connection &&
+          accountId?.endsWith(suffix) &&
+          normalizeIssuer(accountId.slice(0, -suffix.length)) ===
+            normalizeIssuer(connection.issuer),
+      );
+      if (!current) await ctx.db.delete(account._id);
+    }
+    if (!accounts.isDone) {
+      await ctx.scheduler.runAfter(0, internal.sso.forgetOldAccounts, {
+        cursor: accounts.continueCursor,
+      });
+    }
     return null;
   },
 });
@@ -257,13 +463,7 @@ export const removeConnection = mutation({
     const { userId } = await requireInstanceAdmin(ctx, { allowAdmin: false });
     const connection = await ctx.db.query("ssoConnections").first();
     if (!connection) return null;
-    const requests = await ctx.db.query("ssoAuthRequests").collect();
-    for (const request of requests) await ctx.db.delete(request._id);
-    const accounts = await ctx.db
-      .query("ssoAccounts")
-      .withIndex("by_subject", (q) => q.eq("connectionId", connection._id))
-      .collect();
-    for (const account of accounts) await ctx.db.delete(account._id);
+    await ctx.runMutation(internal.sso.forgetAccounts, { connectionId: connection._id });
     await ctx.db.delete(connection._id);
     await instanceAudit(ctx, {
       actorId: userId,
@@ -290,6 +490,12 @@ export const lookup = unguardedQuery({
  * Starts an SSO sign-in for `email`: records the request (state and PKCE verifier hashed or
  * kept server-side, a nonce for the id_token) and returns the IdP URL plus the state the tab
  * keeps. Same shape as Convex Auth's `startSignInWith…`, so the Studio finishes it the same way.
+ *
+ * The rate limit bounds the `ssoAuthRequests` rows signed-out callers can create. Mutations
+ * can't see the client's address, and a limit by the typed email would let anyone use up a
+ * colleague's, so it covers the whole install and never refuses: above it, each start drops the
+ * request closest to expiring. The trade-off: under a sustained flood a sign-in left waiting at
+ * the IdP may have to be started again.
  */
 export const start = unguardedMutation({
   args: { email: v.string(), redirectTo: v.string() },
@@ -309,18 +515,19 @@ export const start = unguardedMutation({
     if (target.origin !== site.origin) {
       fail("FORBIDDEN", "Sign-in may only return to the Studio");
     }
-    const limit = await rateLimiter.limit(ctx, "ssoStart", {
-      key: normalized,
-      config: { kind: "token bucket", rate: 10, period: MINUTE, capacity: 10 },
-    });
-    if (!limit.ok) fail("FORBIDDEN", "Too many sign-in attempts. Try again in a minute.");
-
     const now = Date.now();
     const expired = await ctx.db
       .query("ssoAuthRequests")
       .withIndex("by_expiry", (q) => q.lt("expiresAt", now))
       .take(20);
     for (const request of expired) await ctx.db.delete(request._id);
+    const limit = await rateLimiter.limit(ctx, "ssoStart", {
+      config: { kind: "token bucket", rate: STARTS_PER_MINUTE, period: MINUTE },
+    });
+    if (!limit.ok && expired.length === 0) {
+      const oldest = await ctx.db.query("ssoAuthRequests").withIndex("by_expiry").first();
+      if (oldest) await ctx.db.delete(oldest._id);
+    }
 
     const state = generateSecret("");
     const nonce = generateSecret("");
@@ -414,16 +621,6 @@ export const dropRequest = internalMutation({
   returns: v.null(),
   handler: async (ctx, { requestId }) => {
     if (await ctx.db.get(requestId)) await ctx.db.delete(requestId);
-    return null;
-  },
-});
-
-/** Scheduled by `assertSignInAllowed` after a username sign-up (lib/sso.ts). */
-export const checkNewAccount = internalMutation({
-  args: { userId: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { userId }) => {
-    await enforceOnNewAccount(ctx, userId);
     return null;
   },
 });

@@ -26,6 +26,7 @@ import {
 } from "@zelto/importers";
 import { applyPlan, fetchSchema, type Remote } from "@zelto/management";
 import { readBundlePath, untarGz, writeBundlePath } from "./bundleIo";
+import { DownloadError, type DownloadOptions, download } from "./download";
 import {
   exportAssets,
   exportEntries,
@@ -62,6 +63,8 @@ Import options:
   --locale <from=to>     Import the bundle's locale <from> as <to> (repeatable)
   --batch <n>            Entries per request (default 25)
   --out <path>           With --from: write the converted bundle instead of importing
+  --allow-private-assets Also download asset files from this machine or a private network;
+                         without it, only from public addresses
   --source-url <url>     strapi, hygraph, payload: the source's server or Content API endpoint
   --source-token <t>     Its token (payload: the Authorization value, e.g. "users API-Key …")
   --payload-config <f>   payload: the config's collections and globals as JSON
@@ -82,23 +85,49 @@ export function remoteOf(values: { url?: string | undefined; token?: string | un
   return { url, token };
 }
 
-/** Downloads a file; null when it can't be had. */
-async function download(url: string): Promise<Uint8Array | null> {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-    return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
-  } catch {
-    return null;
-  }
+/** The largest file an import takes: the backend's limit for files in Convex storage. */
+const MAX_ASSET_BYTES = 100 * 1024 * 1024;
+
+/** Downloads asset files, keeping why each failed one did. */
+function assetDownloads(options: DownloadOptions) {
+  const failures: string[] = [];
+  let refused = false;
+  return {
+    /** The asset's file; null when it can't be had. */
+    async fetch(asset: BundleAsset, url: string): Promise<Uint8Array | null> {
+      try {
+        return await download(url, options);
+      } catch (error) {
+        if (!(error instanceof DownloadError)) throw error;
+        failures.push(`${asset.fileName}: ${error.message}`);
+        refused ||= error.refused;
+        return null;
+      }
+    },
+    report(log: (line: string) => void): void {
+      for (const failure of failures.slice(0, 20)) log(`  ${failure}`);
+      if (failures.length > 20) log(`  … and ${failures.length - 20} more`);
+      if (refused) {
+        log(
+          "Asset files aren't downloaded from this machine or a private network. If you trust where this export comes from, run it again with --allow-private-assets.",
+        );
+      }
+    },
+  };
 }
 
 /** Puts each asset's file in the bundle, downloading the ones it only has URLs for. */
-async function embedAssetFiles(bundle: Bundle, log: (line: string) => void): Promise<void> {
+async function embedAssetFiles(
+  bundle: Bundle,
+  options: DownloadOptions,
+  log: (line: string) => void,
+): Promise<void> {
   await finalizeAssetFiles(bundle);
+  const downloads = assetDownloads(options);
   let missing = 0;
   for (const asset of bundle.assets) {
     if (asset.file || !asset.url) continue;
-    const bytes = await download(asset.url);
+    const bytes = await downloads.fetch(asset, asset.url);
     if (!bytes) {
       missing++;
       continue;
@@ -108,6 +137,7 @@ async function embedAssetFiles(bundle: Bundle, log: (line: string) => void): Pro
   }
   if (missing > 0)
     log(`${missing} asset file(s) couldn't be downloaded; their URLs stay in the bundle.`);
+  downloads.report(log);
 }
 
 export async function runExport(argv: string[]): Promise<number> {
@@ -154,7 +184,10 @@ export async function runExport(argv: string[]): Promise<number> {
     terms,
     files: {},
   };
-  if (!values["no-assets"]) await embedAssetFiles(bundle, (line) => console.log(line));
+  // The URLs come from the deployment being exported, which may well run on this machine.
+  if (!values["no-assets"]) {
+    await embedAssetFiles(bundle, { allowPrivate: true }, (line) => console.log(line));
+  }
   await writeBundlePath(values.out, bundle);
   console.log(
     `Wrote ${entries.length} entries, ${assets.length} assets, ${terms.length} taxonomy terms and ${header.snapshot.models.length} models to ${values.out}.`,
@@ -298,6 +331,7 @@ export async function runImport(argv: string[]): Promise<number> {
       yes: { type: "boolean", default: false },
       locale: { type: "string", multiple: true, default: [] },
       batch: { type: "string", default: "25" },
+      "allow-private-assets": { type: "boolean", default: false },
       "source-url": { type: "string" },
       "source-token": { type: "string" },
       "source-locale": { type: "string" },
@@ -308,6 +342,10 @@ export async function runImport(argv: string[]): Promise<number> {
     },
   });
   const log = (line: string) => console.log(line);
+  const downloadOptions = {
+    allowPrivate: values["allow-private-assets"],
+    maxBytes: MAX_ASSET_BYTES,
+  };
   const [path] = positionals;
 
   let bundle: Bundle;
@@ -327,7 +365,7 @@ export async function runImport(argv: string[]): Promise<number> {
     );
     for (const warning of result.warnings) log(`  ! ${warning}`);
     if (values.out) {
-      await embedAssetFiles(bundle, log);
+      await embedAssetFiles(bundle, downloadOptions, log);
       await writeBundlePath(values.out, bundle);
       log(`Wrote the bundle to ${values.out}.`);
       return 0;
@@ -449,13 +487,14 @@ export async function runImport(argv: string[]): Promise<number> {
     );
     for (const [id, assetId] of Object.entries(found)) known.set(id, assetId);
   }
+  const downloads = assetDownloads(downloadOptions);
   let uploaded = 0;
   let failedAssets = 0;
   for (const asset of bundle.assets) {
     if (known.has(asset.id)) continue;
     const bytes =
       (asset.file ? bundle.files[asset.file] : undefined) ??
-      (asset.url ? await download(asset.url) : null);
+      (asset.url ? await downloads.fetch(asset, asset.url) : null);
     if (!bytes) {
       failedAssets++;
       continue;
@@ -471,6 +510,7 @@ export async function runImport(argv: string[]): Promise<number> {
   log(
     `Assets: ${uploaded} uploaded, ${bundle.assets.length - uploaded - failedAssets} already there${failedAssets ? `, ${failedAssets} without a file` : ""}.`,
   );
+  downloads.report(log);
 
   // Segments before entries, whose variants target them (bundle version 3).
   const segments = bundle.environment.segments ?? [];

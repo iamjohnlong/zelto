@@ -13,6 +13,7 @@ import { requirePermission } from "./lib/access";
 import { authenticateToken } from "./lib/apiTokens";
 import { audit } from "./lib/audit";
 import { ChangeFeedError, type ChangePage, listChanges } from "./lib/changes";
+import { assertNotBroader, assertReadsEverything, roleRestrictions } from "./lib/contentRules";
 import { NEUTRAL_LOCALE } from "./lib/entryStore";
 import { tokenEnvironment } from "./lib/environments";
 import { fail } from "./lib/errors";
@@ -38,6 +39,7 @@ import { logEvent } from "./lib/log";
 import { publicReader, publicTargetV } from "./lib/publicAccess";
 import { checkRemoteUrl, RemoteFetchError } from "./lib/remoteFetch";
 import { searchEngine } from "./lib/searchAdapters";
+import { algoliaUrl } from "./lib/searchAdapters/algolia";
 import {
   checkIndexPattern,
   defaultSearchFieldIds,
@@ -45,7 +47,7 @@ import {
   searchIndexSettings,
   syncedFields,
 } from "./lib/searchMapping";
-import { canSealSecrets, openSecret, sealSecret } from "./lib/secrets";
+import { canSealSecrets, checkKeptSecret, openSecret, sealSecret } from "./lib/secrets";
 import { loadSnapshot } from "./lib/snapshot";
 
 /**
@@ -272,6 +274,10 @@ export const get = query({
   },
 });
 
+/** Where an engine's keys go: its URL, or Algolia's host for the application. */
+const engineAddress = (config: { url?: string | undefined; appId?: string | undefined }) =>
+  config.url ?? (config.appId ? algoliaUrl(config.appId) : undefined);
+
 /** A secret to change: a new value, `null` to clear it, or absent to keep it. */
 const secretArg = v.optional(v.union(v.string(), v.null()));
 
@@ -304,6 +310,11 @@ async function startReindex(
   await ctx.scheduler.runAfter(0, internal.externalSearch.run, { configId: config._id });
 }
 
+/**
+ * Changes the sync's settings. It copies content to someone else's engine, so it takes
+ * content:read, and a sync that follows no role someone who may read everything; one that does
+ * can't copy more than the caller reads.
+ */
 export const update = mutation({
   args: {
     environmentId: v.id("environments"),
@@ -323,7 +334,10 @@ export const update = mutation({
   returns: v.null(),
   handler: async (ctx, { environmentId, apiKey, searchApiKey, ...args }) => {
     const environment = await environmentOf(ctx, environmentId);
-    const { userId } = await requirePermission(ctx, environment.projectId, "settings:write");
+    const { projectId } = environment;
+    const { userId } = await requirePermission(ctx, projectId, "settings:write");
+    if (args.roleId) await requirePermission(ctx, projectId, "content:read");
+    else await assertReadsEverything(ctx, projectId, userId, "sync a search engine");
     function invalid(field: string, message: string): never {
       fail("VALIDATION_FAILED", message, { field });
     }
@@ -383,9 +397,32 @@ export const update = mutation({
       if (!role || role.projectId !== environment.projectId || role.system) {
         invalid("roleId", "Choose a custom role of this project");
       }
+      await assertNotBroader(ctx, {
+        projectId,
+        userId,
+        permissions: ["content:read"],
+        restrictions: roleRestrictions(role),
+        what: `sync a search engine as ${role.name}`,
+      });
     }
 
     const row = await searchConfigOf(ctx, environmentId);
+    const from = [row ? engineAddress(row) : undefined];
+    const to = [engineAddress({ url, appId })];
+    checkKeptSecret({
+      kept: apiKey === undefined && row?.apiKey !== undefined,
+      from,
+      to,
+      field: "apiKey",
+      label: "The admin API key",
+    });
+    checkKeptSecret({
+      kept: searchApiKey === undefined && row?.searchApiKey !== undefined,
+      from,
+      to,
+      field: "searchApiKey",
+      label: "The search-only key",
+    });
     const seal = async (
       value: string | null | undefined,
       current: string | undefined,
@@ -662,6 +699,9 @@ export const loadBatch = internalQuery({
       page = await listChanges(ctx, {
         environment: scope.environment,
         stages: config.stages,
+        // Every change: an entry the followed role can't read any more leaves the index. What's
+        // indexed is read with the role's guard.
+        guard: null,
         since: state.cursor,
         limit: SYNC_BATCH,
       });

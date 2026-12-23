@@ -70,7 +70,7 @@ zelto migrate --status               # what ran in this environment
 - **Once per environment.** A run is recorded in the environment with the migration's name, the SHA-256 of its file, when it ran and the token that ran it (and in the audit log). Running an applied migration again skips it; `--force` runs it anyway.
 - **Resumable.** Entries are read and written a batch at a time (`--batch`, default 25, at most 50), and each batch is checkpointed. If a run is interrupted, running the same file again resumes after the last checkpoint; entries `createEntry` already made aren't made again. Changing the file starts a new run.
 - **Failures.** An entry whose change fails (a validation error, a permission) is reported with the reason and the run goes on; the command then exits with 1.
-- **Token.** content:read and content:update; content:create for `createEntry`; content:publish to publish or republish.
+- **Token.** Migrations work on drafts, so the token must read the `DRAFT` stage (**Published and draft content**); without it, reading and writing entries fail with `FORBIDDEN`. `stages` and `unchanged` name only stages the token reads. Permissions: content:read and content:update; content:create for `createEntry`; content:publish to publish or republish.
 
 ## GitHub Action
 

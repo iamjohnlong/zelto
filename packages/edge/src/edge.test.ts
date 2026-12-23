@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type EdgeCache, type Env, handle, PURGE_PATH } from "./edge";
+import { cacheKey, type EdgeCache, type Env, handle, PURGE_PATH } from "./edge";
 
 const ORIGIN = "https://origin.test";
 const SITE = "https://cdn.test";
@@ -256,6 +256,159 @@ describe("edge cache", () => {
     expect(otherToken.headers.get("X-Zelto-Cache")).toBe("MISS");
     const anonymous = await edge.get("/graphql?query=a");
     expect(anonymous.headers.get("X-Zelto-Cache")).not.toBe("HIT");
+  });
+
+  it("sets the cache key parameter itself, whatever the caller sends under its name", async () => {
+    const edge = setup();
+    const german = { "Zelto-Locales": "de" };
+    const key = await cacheKey(
+      new Request(`${SITE}/rest/v1/posts?project=demo`, { headers: german }),
+    );
+    const { search } = new URL(key.url);
+    expect(search).toMatch(/^\?project=demo&__zelto_key=[0-9a-f]{32}$/);
+
+    edge.origin(publicRead("english"));
+    for (const sent of [search, search.replace("__zelto_key", "__zelto%5Fkey")]) {
+      await edge.get(`/rest/v1/posts${sent}`);
+      expect(edge.requests.at(-1)?.url).toBe(`${ORIGIN}/rest/v1/posts?project=demo`);
+    }
+    expect([...edge.cache.entries.keys()]).toEqual([`${SITE}/rest/v1/posts?project=demo`]);
+
+    edge.origin(publicRead("deutsch"));
+    const read = await edge.get("/rest/v1/posts?project=demo", german);
+    expect(read.headers.get("X-Zelto-Cache")).toBe("MISS");
+    expect(await read.text()).toBe("deutsch");
+    // The Worker's own key still finds its copy again.
+    const again = await edge.get("/rest/v1/posts?project=demo", german);
+    expect(again.headers.get("X-Zelto-Cache")).toBe("HIT");
+  });
+
+  it("drops the cache key parameter from writes too", async () => {
+    let forwarded: Request | undefined;
+    await handle(
+      new Request(`${SITE}/graphql?__zelto_key=x&project=demo`, { method: "POST", body: "{}" }),
+      { ORIGIN_URL: ORIGIN },
+      { waitUntil: () => undefined } as unknown as ExecutionContext,
+      {
+        cache: new MemoryCache(),
+        fetch: async (request) => {
+          forwarded = request;
+          return new Response("posted");
+        },
+        now: () => 0,
+      },
+    );
+    expect(forwarded?.url).toBe(`${ORIGIN}/graphql?project=demo`);
+    expect(await forwarded?.text()).toBe("{}");
+  });
+
+  it("forwards every other query string unchanged", async () => {
+    const edge = setup();
+    const search = "?q=a+b%20c&empty&x=%7e&&filter[a]=1&__zelto_keys=2";
+    await edge.get(`/rest/v1/posts${search}`);
+    await edge.get(`/rest/v1/posts${search}&__zelto_key=1`);
+    expect(edge.requests.map((request) => request.url)).toEqual([
+      `${ORIGIN}/rest/v1/posts${search}`,
+      `${ORIGIN}/rest/v1/posts${search}`,
+    ]);
+  });
+
+  it("sends every request to the origin's host, whatever its path looks like", async () => {
+    const paths = [
+      ["/rest/v1/posts?project=demo", "/rest/v1/posts?project=demo"],
+      ["//other.example/x?a=1", "//other.example/x?a=1"],
+      ["/\\other.example/x", "//other.example/x"],
+      ["/.//other.example/x", "//other.example/x"],
+      ["///other.example/x", "///other.example/x"],
+      ["/%2F%2Fother.example/x", "/%2F%2Fother.example/x"],
+      ["//user@other.example:8443/x", "//user@other.example:8443/x"],
+      [`/${PURGE_PATH}`, `/${PURGE_PATH}`],
+    ] as const;
+    // Only the origin's host counts, not a path in its setting.
+    for (const origin of [ORIGIN, `${ORIGIN}/`, `${ORIGIN}/ignored?too`]) {
+      for (const method of ["GET", "POST"]) {
+        for (const [sent, forwarded] of paths) {
+          const asked: Request[] = [];
+          await handle(
+            new Request(`${SITE}${sent}`, {
+              method,
+              headers: { "CF-Connecting-IP": "203.0.113.5" },
+              ...(method === "POST" ? { body: "{}" } : {}),
+            }),
+            { ORIGIN_URL: origin, PROXY_SECRET: "s3cret", PURGE_SECRET: SECRET },
+            { waitUntil: () => undefined } as unknown as ExecutionContext,
+            {
+              cache: new MemoryCache(),
+              fetch: async (request) => {
+                asked.push(request);
+                return new Response("{}");
+              },
+              now: () => 0,
+            },
+          );
+          expect(asked.map(({ url }) => url)).toEqual([`${ORIGIN}${forwarded}`]);
+          expect(asked[0]?.headers.get("X-Zelto-Proxy-Secret")).toBe("s3cret");
+        }
+      }
+    }
+    // The purge path itself is answered here and never forwarded.
+    const edge = setup();
+    expect((await edge.purge(["e:1"])).status).toBe(200);
+    expect((await edge.get(PURGE_PATH)).status).toBe(405);
+    expect(edge.requests).toEqual([]);
+  });
+
+  it("keeps a renewed token read only while the origin still allows it", async () => {
+    const token = { Authorization: "Bearer one" };
+    const allowed = {
+      "Cache-Control": "private, max-age=0",
+      "Zelto-Edge-Cache": "s-maxage=60, stale-while-revalidate=0, stale-if-error=60",
+      ETag: '"v1"',
+    };
+    const { "Zelto-Edge-Cache": _allowed, ...withdrawn } = allowed;
+    const edge = setup();
+    edge.origin(new Response("mine", { headers: allowed }));
+    await edge.get("/graphql?query=a", token);
+
+    edge.advance(61);
+    edge.origin(new Response(null, { status: 304, headers: allowed }));
+    expect((await edge.get("/graphql?query=a", token)).headers.get("X-Zelto-Cache")).toBe(
+      "EXPIRED",
+    );
+    const hit = await edge.get("/graphql?query=a", token);
+    expect(hit.headers.get("X-Zelto-Cache")).toBe("HIT");
+    expect(await hit.text()).toBe("mine");
+    expect(edge.requests).toHaveLength(2);
+
+    edge.advance(61);
+    edge.origin(
+      new Response(null, {
+        status: 304,
+        headers: { ...withdrawn, "Cache-Control": "private, no-store" },
+      }),
+    );
+    for (const asked of [3, 4]) {
+      const read = await edge.get("/graphql?query=a", token);
+      expect(await read.text()).toBe("mine");
+      expect(read.headers.get("X-Zelto-Cache")).not.toBe("HIT");
+      expect(read.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(read.headers.get("X-Zelto-Policy")).toBeNull();
+      expect(edge.requests).toHaveLength(asked);
+    }
+  });
+
+  it("keeps a public copy's own lifetime when a 304 leaves out Cache-Control", async () => {
+    const edge = setup();
+    edge.origin(publicRead("v1"));
+    await edge.get("/graphql?query=a");
+    edge.advance(120);
+    edge.origin(new Response(null, { status: 304, headers: { ETag: '"v1"' } }));
+    await edge.get("/graphql?query=a");
+    expect((await edge.get("/graphql?query=a")).headers.get("X-Zelto-Cache")).toBe("HIT");
+    edge.advance(61);
+    const stale = await edge.get("/graphql?query=a");
+    expect(stale.headers.get("X-Zelto-Cache")).toBe("STALE");
+    expect(stale.headers.get("Cache-Control")).toContain("s-maxage=60");
   });
 
   it("never stores private, no-store or errored responses, and passes writes through", async () => {

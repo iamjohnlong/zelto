@@ -10,7 +10,7 @@ import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { requirePermission } from "./lib/access";
-import { actorGuard } from "./lib/contentRules";
+import { actorGuard, assertFieldsVisible } from "./lib/contentRules";
 import { NEUTRAL_LOCALE } from "./lib/entryStore";
 import { describeEntry, localeChain } from "./lib/entryView";
 import { fail } from "./lib/errors";
@@ -49,12 +49,10 @@ export const rows = query({
     // Content permissions: hidden fields can't be filtered or sorted on, and rows the caller
     // can't read are left out like filtered ones (lib/contentRules.ts).
     const guard = await actorGuard(ctx, environment, userId, snapshot);
-    const limited = guard.fields(model.id);
-    const hidden = model.fields.filter((field) => limited[field.apiId] === "hidden");
-    const used = [args.sort.field, ...args.filters.map((filter) => filter.field)];
-    if (used.some((fieldId) => hidden.some((field) => field.id === fieldId))) {
-      fail("VALIDATION_FAILED", "You can't sort or filter on a field that's hidden for you");
-    }
+    assertFieldsVisible(guard, model, [
+      args.sort.field,
+      ...args.filters.map((filter) => filter.field),
+    ]);
     const problems = viewConfigProblems(model, {
       columns: [],
       filters: args.filters,
@@ -125,10 +123,9 @@ export const rows = query({
     const views = await Promise.all(
       result.page.map(async (entryId) => {
         const entry = await ctx.db.get(entryId);
-        const view = entry
-          ? await describeEntry(ctx, { entry, snapshot, stage: args.stage, chain })
+        const shown = entry
+          ? await describeEntry(ctx, { entry, snapshot, stage: args.stage, chain, guard })
           : null;
-        const shown = view && guard.view(view);
         return shown && entry && workflow
           ? { ...shown, workflowStep: (await entryStep(ctx, workflow, entry, args.locale)).id }
           : shown;

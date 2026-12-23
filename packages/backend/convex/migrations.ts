@@ -2,8 +2,10 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { requireAnyOf, tokenCaller } from "./configAsCode";
+import { requireStage } from "./lib/apiTokens";
 import { audit } from "./lib/audit";
 import { contentGuard } from "./lib/contentRules";
+import { DRAFT } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
 import {
   createMigrationEntries,
@@ -19,7 +21,8 @@ import { migrationCountsV } from "./lib/migrationsSchema";
  * migrations recorded in the token's environment, starting, checkpointing and finishing a run,
  * reading a model's entries a page at a time and writing a batch of changes. Reading needs
  * content:read; running a migration content:update (plus content:create to create entries and
- * content:publish to republish them).
+ * content:publish to republish them). Migrations work on drafts, so reading and writing entries
+ * takes a token that reads DRAFT.
  */
 
 const runView = (run: Doc<"migrationRuns">) => ({
@@ -157,12 +160,14 @@ export const entries = internalQuery({
   handler: async (ctx, args) => {
     const { token, environment } = await tokenCaller(ctx, args.token);
     requireAnyOf(token, ["content:read"], "read content");
+    requireStage(token, DRAFT);
     const guard = await contentGuard(ctx, {
       environment,
       principal: { kind: "token", tokenId: token._id },
     });
     return await migrationPage(ctx, {
       environment,
+      stages: token.stages,
       guard,
       modelApiId: args.model,
       cursor: args.cursor,
@@ -177,6 +182,7 @@ export const write = internalMutation({
   handler: async (ctx, args) => {
     const { token, environment } = await tokenCaller(ctx, args.token);
     requireAnyOf(token, ["content:update"], "change drafts");
+    requireStage(token, DRAFT);
     if (args.writes.some((write) => write.republish)) {
       requireAnyOf(token, ["content:publish"], "republish");
     }
@@ -196,6 +202,7 @@ export const create = internalMutation({
   handler: async (ctx, args) => {
     const { token, environment } = await tokenCaller(ctx, args.token);
     requireAnyOf(token, ["content:create"], "create entries");
+    requireStage(token, DRAFT);
     if (args.creates.some((create) => (create.publish ?? []).length > 0)) {
       requireAnyOf(token, ["content:publish"], "publish");
     }

@@ -389,8 +389,10 @@ export function EntryEditor(props: {
     );
   };
   /** A localized field (or a shared one with localized inner fields): it can be copied. */
+  // Copying a field reads and writes it, so not one the role limits (contentAccess.ts).
   const copiable = (field: FieldDef) =>
-    field.localized || hasLocalizedInner(workspace().snapshot, field);
+    access.field(field.apiId) === undefined &&
+    (field.localized || hasLocalizedInner(workspace().snapshot, field));
   const [localeMode, setLocaleMode] = createSignal<"publish" | "unpublish">("publish");
   const [localeOpen, setLocaleOpen] = createSignal(false);
   const [translateFields, setTranslateFields] = createSignal<string[]>([]);
@@ -986,7 +988,11 @@ export function EntryEditor(props: {
       try {
         await remove({ entryId });
         // Deleting moves the entry to the trash; the toast offers Undo (components/trash).
-        toastMovedToTrash([entryId], restoreTrashed);
+        toastMovedToTrash(
+          [entryId],
+          restoreTrashed,
+          workspace().permissions.includes("content:publish"),
+        );
         await props.onDeleted();
       } catch (error) {
         reportError(error);

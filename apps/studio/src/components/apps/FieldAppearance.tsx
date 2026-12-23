@@ -46,41 +46,43 @@ export function FieldAppearance(props: { model: ModelDef; field: FieldDef }) {
         title={t("common.appearance")}
         description={t("fieldAppearance.howEditorsFillInThisField")}
       >
-        <SelectField
-          label={t("fieldAppearance.editor")}
-          options={options()}
-          value={current() ?? BUILT_IN}
-          disabled={saving() || !workspace().permissions.includes("schema:write")}
-          onValueChange={(value) => {
-            const installation = candidates().find((app) => app._id === value);
-            if ((installation?._id ?? null) === current()) return;
-            setSaving(true);
-            assign({
-              environmentId: workspace().environment._id,
-              modelId: props.model.id,
-              fieldId: props.field.id,
-              installationId: installation?._id ?? null,
-            })
-              .then(() =>
-                toast(
-                  installation
-                    ? t("fieldAppearance.isEditedWith", {
-                        displayName: props.field.displayName,
-                        name: installation.manifest.name,
-                      })
-                    : t("fieldAppearance.usesItsBuiltInEditor", {
-                        displayName: props.field.displayName,
-                      }),
-                ),
-              )
-              .catch((error: unknown) =>
-                toast(t("fieldAppearance.couldntChangeTheEditor"), {
-                  description: toAppError(error).message,
-                }),
-              )
-              .finally(() => setSaving(false));
-          }}
-        />
+        <div data-agent-confirm={t("fieldAppearance.changesHowEveryoneEditsThisField")}>
+          <SelectField
+            label={t("fieldAppearance.editor")}
+            options={options()}
+            value={current() ?? BUILT_IN}
+            disabled={saving() || !workspace().permissions.includes("schema:write")}
+            onValueChange={(value) => {
+              const installation = candidates().find((app) => app._id === value);
+              if ((installation?._id ?? null) === current()) return;
+              setSaving(true);
+              assign({
+                environmentId: workspace().environment._id,
+                modelId: props.model.id,
+                fieldId: props.field.id,
+                installationId: installation?._id ?? null,
+              })
+                .then(() =>
+                  toast(
+                    installation
+                      ? t("fieldAppearance.isEditedWith", {
+                          displayName: props.field.displayName,
+                          name: installation.manifest.name,
+                        })
+                      : t("fieldAppearance.usesItsBuiltInEditor", {
+                          displayName: props.field.displayName,
+                        }),
+                  ),
+                )
+                .catch((error: unknown) =>
+                  toast(t("fieldAppearance.couldntChangeTheEditor"), {
+                    description: toAppError(error).message,
+                  }),
+                )
+                .finally(() => setSaving(false));
+            }}
+          />
+        </div>
       </FormSection>
     </Show>
   );

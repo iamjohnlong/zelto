@@ -75,6 +75,13 @@ crons.interval(
   {},
 );
 
+// Upgrades (convex/maintenance.ts, docs/SELF-HOSTING.md): data earlier versions wrote.
+crons.interval(
+  "bring older data in line after an upgrade",
+  { hours: 24 },
+  internal.maintenance.upgrade,
+  {},
+);
 // Health (convex/health.ts, docs/OBSERVABILITY.md): proves scheduled jobs run.
 crons.interval("health heartbeat", { minutes: 1 }, internal.health.heartbeat, {});
 // Warehouse export (convex/warehouseExports.ts, docs/DATA-EXPORT.md): starts due runs.

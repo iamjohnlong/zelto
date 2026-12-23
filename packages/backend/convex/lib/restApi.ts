@@ -344,7 +344,9 @@ export async function entryJson(
     updatedAt: iso(view.updatedAt),
     publishedAt: iso(view.publishedAt),
     localizations: view.localizations,
-    documentInStages: view.documentInStages,
+    documentInStages: view.documentInStages.filter(
+      (stage) => scope.readable?.(view.modelApiId, stage) ?? true,
+    ),
     fields: model
       ? await populateFields(
           scope,

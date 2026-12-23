@@ -189,6 +189,10 @@ function MembersTable() {
                       fallback={<span class="text-[0.8125rem]">{roleText(member().roleName)}</span>}
                     >
                       <Select<string>
+                        items={grantable().map((role) => ({
+                          value: role._id,
+                          label: roleText(role.name),
+                        }))}
                         value={member().roleId}
                         onValueChange={(value) => {
                           const roleId = grantable().find((role) => role._id === value)?._id;

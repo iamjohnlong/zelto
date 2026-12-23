@@ -1,16 +1,15 @@
 "use node";
 
+import { blockedHostReason, isIpLiteral } from "@zelto/core";
 import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { storedFileV, storeFile } from "./lib/assetStorage";
 import { resolveHost, send } from "./lib/outboundNet";
 import {
   allowPrivateTargets,
-  blockedHostReason,
+  CONNECTION_HEADERS,
   checkRemoteUrl,
-  isIpLiteral,
   RemoteFetchError,
-  refused,
 } from "./lib/remoteFetch";
 
 /**
@@ -20,6 +19,12 @@ import {
  */
 
 const MAX_REDIRECTS = 3;
+
+/**
+ * All that a redirect to another origin gets of the caller's headers: any other one can be a
+ * credential. (Content-Type isn't here since a body never crosses origins.)
+ */
+const CROSS_ORIGIN_HEADERS = ["accept", "accept-language", "user-agent"];
 
 export interface GuardedRequest {
   url: string;
@@ -39,26 +44,24 @@ export interface GuardedResponse {
   body: Uint8Array<ArrayBuffer>;
 }
 
-/** The address to connect to for `hostname`: itself when it's an address, else its checked lookup. */
+/**
+ * The address to connect to for `hostname`: itself when it's an address, else its checked lookup.
+ * A name that leads to a private address fails exactly like one that doesn't exist, so the
+ * answer (which people see, and logs keep) says nothing about names inside the network.
+ */
 async function vettedAddress(hostname: string) {
   const host = hostname.replace(/^\[|\]$/g, "");
   if (isIpLiteral(host)) return { address: host, family: host.includes(":") ? 6 : 4 };
-  let answers: { address: string; family: number }[];
-  try {
-    answers = await resolveHost(host);
-  } catch (error) {
+  const allowPrivate = allowPrivateTargets();
+  const answers = await resolveHost(host).catch(() => []);
+  const [first] = answers;
+  if (!first || (!allowPrivate && answers.some(({ address }) => blockedHostReason(address)))) {
     throw new RemoteFetchError(
       "REMOTE_UNREACHABLE",
-      `Couldn't resolve ${host}: ${error instanceof Error ? error.message : String(error)}`,
+      allowPrivate
+        ? `${host} doesn't lead to an address`
+        : `${host} doesn't lead to a public address. For local development, set ZELTO_REMOTE_ALLOW_PRIVATE=1 on the deployment`,
     );
-  }
-  const [first] = answers;
-  if (!first) throw new RemoteFetchError("REMOTE_UNREACHABLE", `${host} has no address`);
-  if (!allowPrivateTargets()) {
-    for (const { address } of answers) {
-      if (blockedHostReason(address))
-        throw refused(`${host} resolves to ${address}, a private address`);
-    }
   }
   return first;
 }
@@ -100,12 +103,17 @@ async function readCapped(
 }
 
 /**
- * Makes the request with the checks; redirects (when followed) are re-checked hop by hop. Throws
+ * Makes the request with the checks; redirects (when followed) are re-checked hop by hop, and
+ * one to another origin gets neither the caller's credentials nor a body. Throws
  * RemoteFetchError for every refusal, timeout, network failure or oversized body.
  */
 export async function guardedFetch(request: GuardedRequest): Promise<GuardedResponse> {
   const signal = AbortSignal.timeout(request.timeoutMs);
-  const headers = Object.fromEntries(request.headers.map(({ name, value }) => [name, value]));
+  let headers = Object.fromEntries(
+    request.headers
+      .filter(({ name }) => !CONNECTION_HEADERS.includes(name.toLowerCase()))
+      .map(({ name, value }) => [name, value]),
+  );
   let target = checkRemoteUrl(request.url);
   let method = request.method;
   let body = request.body;
@@ -123,11 +131,25 @@ export async function guardedFetch(request: GuardedRequest): Promise<GuardedResp
         if (hop >= MAX_REDIRECTS) {
           throw new RemoteFetchError("REMOTE_UNREACHABLE", "Too many redirects");
         }
+        const from = target.origin;
         target = checkRemoteUrl(new URL(location, target).toString());
         // 303 (and 301/302 for POST, as browsers do) turn into a GET without a body.
         if (response.status === 303 || (method === "POST" && response.status < 307)) {
           method = "GET";
           body = undefined;
+        }
+        if (target.origin !== from) {
+          if (body !== undefined) {
+            throw new RemoteFetchError(
+              "REMOTE_URL_REFUSED",
+              `The address redirects to ${target.origin}, and what's sent to it can't go elsewhere: use that address instead`,
+            );
+          }
+          headers = Object.fromEntries(
+            Object.entries(headers).filter(([name]) =>
+              CROSS_ORIGIN_HEADERS.includes(name.toLowerCase()),
+            ),
+          );
         }
         continue;
       }
@@ -181,7 +203,7 @@ export const request = internalAction({
     url: v.string(),
     method: v.string(),
     headers: v.array(v.object({ name: v.string(), value: v.string() })),
-    body: v.optional(v.string()),
+    body: v.optional(v.union(v.string(), v.bytes())),
     timeoutMs: v.number(),
     maxBytes: v.number(),
     followRedirects: v.boolean(),
@@ -198,24 +220,6 @@ export const request = internalAction({
     failureV,
   ),
   handler: (_ctx, args) => guardedText(args),
-});
-
-/**
- * Checks a URL and the addresses its host resolves to now, without requesting it: for callers
- * that send through their own signed client (warehouse exports, lib/sigv4.ts), right before
- * each request.
- */
-export const vet = internalAction({
-  args: { url: v.string() },
-  returns: v.union(v.object({ ok: v.literal(true) }), failureV),
-  handler: async (_ctx, { url }) => {
-    try {
-      await vettedAddress(checkRemoteUrl(url).hostname);
-      return { ok: true as const };
-    } catch (error) {
-      return failure(error);
-    }
-  },
 });
 
 /**

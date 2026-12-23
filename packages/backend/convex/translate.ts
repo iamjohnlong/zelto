@@ -130,15 +130,8 @@ export const sourceFor = internalQuery({
     // Content permissions: only what the member can read is translated (lib/contentRules.ts).
     const guard = await actorGuard(ctx, environment, userId, snapshot);
     // Only a locale's own values: a fallback would be another language.
-    const ownView = async (locale: string) => {
-      const described = await describeEntry(ctx, {
-        entry,
-        snapshot,
-        stage: DRAFT,
-        chain: [locale],
-      });
-      return described && guard.view(described);
-    };
+    const ownView = (locale: string) =>
+      describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain: [locale], guard });
     const view = await ownView(args.sourceLocale);
     if (!view) fail("NOT_FOUND", "The entry has no draft");
     let target: ApiData | null = null;
@@ -447,7 +440,8 @@ export const fields = action({
       const found: { id: string; target: InlineToken[] }[] = await ctx.runQuery(
         internal.translations.memoryLookup,
         {
-          projectId: source.projectId,
+          environmentId: source.environmentId,
+          userId: source.userId,
           sourceLocale: args.sourceLocale,
           targetLocale: args.targetLocale,
           segments: lookup,

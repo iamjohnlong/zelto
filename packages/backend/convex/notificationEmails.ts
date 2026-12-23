@@ -1,7 +1,13 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { siteUrl } from "./lib/assetUrls";
 import { requireUserId } from "./lib/auth";
 import {
@@ -24,7 +30,9 @@ import {
 import { renderConfirmAddress, renderDigest, renderNotification } from "./lib/emailTemplates";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
-import { channelOf, DEFAULT_CHANNELS, preferencesOf } from "./lib/notify";
+import { errorMessage, logEvent } from "./lib/log";
+import { channelOf, DEFAULT_CHANNELS, mayHear, preferencesOf } from "./lib/notify";
+import { limitConfirmationEmail } from "./lib/rateLimits";
 import { usernamesOf } from "./lib/users";
 
 /**
@@ -33,7 +41,8 @@ import { usernamesOf } from "./lib/users";
  * - at once, unless they were emailed about the same kind and entry in the last 10 minutes;
  *   then it waits and goes out with the others when the window ends, as one email;
  * - or, with the daily digest on, in one email a day (`sendDigests`, a cron).
- * Every email links to the notification settings and to signed unsubscribe links.
+ * Every email links to the notification settings and to signed unsubscribe links. Whether the
+ * recipient may still read what an email says is checked when it goes out (`mayHear`).
  */
 
 /** At most one email per kind and entry (or task, or project) per person in this window. */
@@ -52,6 +61,7 @@ const UNSIGNED: Partial<Record<NotificationKind, true>> = {
   taskDue: true,
   taskOverdue: true,
   publishFailed: true,
+  scheduleChanged: true,
 };
 
 /** Verified email addresses of a person's sign-ins (stored lowercased; schema.ts). */
@@ -148,7 +158,7 @@ export const updatePreferences = mutation({
 
 /**
  * Sets where the caller's notification emails go. A sign-in's verified address applies at once;
- * another gets a confirmation link first. `null` goes back to the sign-in's address.
+ * another gets a confirmation link first, a few an hour. `null` goes back to the sign-in's address.
  */
 export const setAddress = mutation({
   args: { email: v.union(v.string(), v.null()) },
@@ -180,6 +190,14 @@ export const setAddress = mutation({
     }
     if (row?.email === email && row.confirmSentAt && now - row.confirmSentAt < CONFIRM_RESEND_MS) {
       fail("CONFLICT", "A confirmation link was just sent; wait a minute before asking again");
+    }
+    const limited = await limitConfirmationEmail(ctx, userId);
+    if (limited) {
+      const minutes = Math.ceil(limited.retryAfterMs / 60_000);
+      fail(
+        "RATE_LIMITED",
+        `Too many confirmation emails: try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`,
+      );
     }
     const fields = { email, verifiedAt: undefined, confirmSentAt: now };
     if (row) await ctx.db.patch(row._id, fields);
@@ -256,7 +274,9 @@ async function itemOf(ctx: QueryCtx, row: Doc<"notifications">): Promise<EmailIt
       ? `${base}/tasks${env}`
       : row.kind === "publishFailed"
         ? `${base}/scheduled${env}`
-        : `${base}/settings${env ? `${env}&` : "?"}section=ai`;
+        : row.kind === "scheduleChanged"
+          ? `${base}/releases${env}`
+          : `${base}/settings${env ? `${env}&` : "?"}section=ai`;
   }
   return {
     kind: row.kind,
@@ -331,7 +351,7 @@ export const dispatch = internalMutation({
   returns: v.null(),
   handler: async (ctx, { notificationId }) => {
     const row = await ctx.db.get(notificationId);
-    if (!row || !emailSettings()) return null;
+    if (!row || !emailSettings() || !(await mayHear(ctx, row))) return null;
     const preferences = await preferencesOf(ctx, row.userId);
     if (channelOf(preferences, row.kind) !== "email") return null;
     const to = await addressOf(ctx, row.userId);
@@ -339,7 +359,7 @@ export const dispatch = internalMutation({
     const item = await itemOf(ctx, row);
     if (!item) return null;
     const key = `${row.kind}:${row.entryId ?? row.taskId ?? row.projectId}`;
-    const queued = { userId: row.userId, projectId: row.projectId, key, item };
+    const queued = { userId: row.userId, projectId: row.projectId, key, item, notificationId };
     if (preferences?.digest) {
       await ctx.db.insert("emailQueue", { ...queued, digest: true });
       return null;
@@ -371,6 +391,23 @@ export const dispatch = internalMutation({
   },
 });
 
+/**
+ * The waiting emails to send, without those whose notification is gone (its comment or task was
+ * deleted) or whose recipient may no longer read what it's about.
+ */
+async function sendable(ctx: QueryCtx, rows: Doc<"emailQueue">[]): Promise<Doc<"emailQueue">[]> {
+  const kept: Doc<"emailQueue">[] = [];
+  for (const row of rows) {
+    const notification = row.notificationId ? await ctx.db.get(row.notificationId) : null;
+    if (notification && (await mayHear(ctx, notification))) kept.push(row);
+  }
+  return kept;
+}
+
+/** What waiting emails say, oldest first. */
+const itemsOf = (rows: Doc<"emailQueue">[]): EmailItem[] =>
+  rows.map((row) => row.item).sort((a, b) => a.at - b.at);
+
 /** Sends what waited out a batching window as one email. */
 export const flush = internalMutation({
   args: { userId: v.string(), key: v.string() },
@@ -391,45 +428,127 @@ export const flush = internalMutation({
     for (const row of rows) await ctx.db.delete(row._id);
     const to = await addressOf(ctx, userId);
     if (!to || !emailSettings() || channelOf(preferences, first.item.kind) !== "email") return null;
-    const items = rows.map((row) => row.item).sort((a, b) => a.at - b.at);
+    const items = itemsOf(await sendable(ctx, rows));
     await sendNow(ctx, { userId, to, key, projectId: first.projectId }, items);
     return null;
   },
 });
 
+/** People whose digests one run starts; the most items one digest email holds. */
+const DIGEST_PEOPLE = 100;
+const DIGEST_ITEMS = 200;
+/** Items judged per transaction: each may read an entry's whole draft. */
+const DIGEST_CHECKS = 10;
+
 /**
- * The daily digest (a cron): one email per person with everything kept for it, a person per
- * run; then it drops batching windows that have ended.
+ * The daily digest (a cron): starts one email per person with everything kept for it, each on its
+ * own so nobody's holds up the others'; then it drops batching windows that have ended.
  */
 export const sendDigests = internalMutation({
-  args: {},
+  args: { after: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx) => {
-    const next = await ctx.db
-      .query("emailQueue")
-      .withIndex("by_digest_user", (q) => q.eq("digest", true))
-      .first();
-    if (!next) {
-      const ended = await ctx.db
-        .query("emailThrottles")
-        .withIndex("by_sentAt", (q) => q.lt("sentAt", Date.now() - BATCH_WINDOW_MS))
-        .take(500);
-      for (const row of ended) await ctx.db.delete(row._id);
-      return null;
+  handler: async (ctx, { after = "" }) => {
+    let last = after;
+    for (let started = 0; started < DIGEST_PEOPLE; started += 1) {
+      const next = await ctx.db
+        .query("emailQueue")
+        .withIndex("by_digest_user", (q) => q.eq("digest", true).gt("userId", last))
+        .first();
+      if (!next) {
+        const ended = await ctx.db
+          .query("emailThrottles")
+          .withIndex("by_sentAt", (q) => q.lt("sentAt", Date.now() - BATCH_WINDOW_MS))
+          .take(500);
+        for (const row of ended) await ctx.db.delete(row._id);
+        return null;
+      }
+      last = next.userId;
+      await ctx.scheduler.runAfter(0, internal.notificationEmails.sendDigest, { userId: last });
     }
+    await ctx.scheduler.runAfter(0, internal.notificationEmails.sendDigests, { after: last });
+    return null;
+  },
+});
+
+/** The items kept for a person's digest, oldest first. */
+export const digestItems = internalQuery({
+  args: { userId: v.string() },
+  returns: v.array(v.id("emailQueue")),
+  handler: async (ctx, { userId }) => {
     const rows = await ctx.db
       .query("emailQueue")
-      .withIndex("by_digest_user", (q) => q.eq("digest", true).eq("userId", next.userId))
-      .take(200);
+      .withIndex("by_digest_user", (q) => q.eq("digest", true).eq("userId", userId))
+      .take(DIGEST_ITEMS);
+    return rows.map((row) => row._id);
+  },
+});
+
+/** Which of these items their recipient may still read. */
+export const sendableDigestItems = internalQuery({
+  args: { ids: v.array(v.id("emailQueue")) },
+  returns: v.array(v.id("emailQueue")),
+  handler: async (ctx, { ids }) => {
+    const rows = await Promise.all(ids.map((id) => ctx.db.get(id)));
+    const kept = await sendable(
+      ctx,
+      rows.filter((row) => row !== null),
+    );
+    return kept.map((row) => row._id);
+  },
+});
+
+/** One person's digest: judges its items a few per transaction, then sends them as one email. */
+export const sendDigest = internalAction({
+  args: { userId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { userId }): Promise<null> => {
+    const ids: Id<"emailQueue">[] = await ctx.runQuery(internal.notificationEmails.digestItems, {
+      userId,
+    });
+    const judge = (some: Id<"emailQueue">[]): Promise<Id<"emailQueue">[]> =>
+      ctx.runQuery(internal.notificationEmails.sendableDigestItems, { ids: some });
+    const send: Id<"emailQueue">[] = [];
+    for (let at = 0; at < ids.length; at += DIGEST_CHECKS) {
+      const some = ids.slice(at, at + DIGEST_CHECKS);
+      try {
+        send.push(...(await judge(some)));
+      } catch {
+        // Too much to read at once: one by one, leaving out what can't be judged at all.
+        for (const id of some) {
+          try {
+            send.push(...(await judge([id])));
+          } catch (error) {
+            logEvent("error", "email.digest", { item: id, error: errorMessage(error) });
+          }
+        }
+      }
+    }
+    await ctx.runMutation(internal.notificationEmails.deliverDigest, { userId, ids, send });
+    return null;
+  },
+});
+
+/** Takes a digest's items off the queue and emails those in `send`; goes on when more wait. */
+export const deliverDigest = internalMutation({
+  args: {
+    userId: v.string(),
+    ids: v.array(v.id("emailQueue")),
+    send: v.array(v.id("emailQueue")),
+  },
+  returns: v.null(),
+  handler: async (ctx, { userId, ids, send }) => {
+    const rows = (await Promise.all(ids.map((id) => ctx.db.get(id)))).filter((row) => row !== null);
     for (const row of rows) await ctx.db.delete(row._id);
-    const to = await addressOf(ctx, next.userId);
-    if (to && emailSettings()) {
-      const links = await linksFor(ctx, next.userId, "all");
-      const items = rows.map((row) => row.item).sort((a, b) => a.at - b.at);
+    const to = await addressOf(ctx, userId);
+    const items = itemsOf(rows.filter((row) => send.includes(row._id)));
+    if (to && emailSettings() && items.length > 0) {
+      const links = await linksFor(ctx, userId, "all");
       const brand = await emailBrand(ctx, undefined);
       await deliver(ctx, to, renderDigest(items, { brand, links }), links.unsubscribeUrl);
     }
-    await ctx.scheduler.runAfter(0, internal.notificationEmails.sendDigests, {});
+    if (ids.length === DIGEST_ITEMS) {
+      await ctx.scheduler.runAfter(0, internal.notificationEmails.sendDigest, { userId });
+    }
     return null;
   },
 });

@@ -11,7 +11,7 @@ Settings → **Apps** → **Install app**:
 3. Choose the environments it's available in, and fill in its settings.
 4. Install. The app's own API token is shown once, for apps that have a server.
 
-After installing, from the row's menu you can **Configure** the app (its settings and environments), **Issue new token** (the old token and every session stop working), or **Uninstall** it. Uninstalling returns its fields to their built-in editors and revokes its tokens; content isn't changed.
+After installing, from the row's menu you can **Configure** the app (its settings and environments), **Issue new token** (the old token and every session stop working; you need every permission, content rule and publish stage the old token had), or **Uninstall** it. Uninstalling returns its fields to their built-in editors and revokes its tokens; content isn't changed.
 
 ### Field apps
 
@@ -69,15 +69,17 @@ To edit a field with an app, open the field in **Schema** and pick the app under
 
 ### Locations
 
-| Type          | Where                                                                                                                             | Context the app gets                                                 |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `field`       | Replaces the editor of fields assigned to the app. `fieldTypes` lists the types it takes; `lists: true` lets it edit list fields. | The field (value, errors, disabled, required, locale) and the entry. |
-| `fieldCell`   | Content list cells of the same fields, read-only. Needs a `field` location.                                                       | The field's value and the row's entry.                               |
-| `sidebar`     | A card beside the entry editor.                                                                                                   | The entry, live as it's edited.                                      |
-| `page`        | A page under **Apps** in the navigation (the group only shows when an app has a page).                                            | Project, environment, locale.                                        |
-| `dashboard`   | A card on the project's home.                                                                                                     | Project, environment.                                                |
-| `entryAction` | An item in the entry's ⋯ menu that opens the app in a dialog.                                                                     | The entry.                                                           |
-| `bulkAction`  | A button in the content list's selection bar that opens the app in a dialog.                                                      | The selected entry ids and model.                                    |
+| Type          | Where                                                                                                                             | Context the app gets                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `field`       | Replaces the editor of fields assigned to the app. `fieldTypes` lists the types it takes; `lists: true` lets it edit list fields. | The field (value, errors, disabled, required, locale) and the entry\*. |
+| `fieldCell`   | Content list cells of the same fields, read-only. Needs a `field` location.                                                       | The field's value and the row's entry\*.                               |
+| `sidebar`     | A card beside the entry editor.                                                                                                   | The entry\*, live as it's edited.                                      |
+| `page`        | A page under **Apps** in the navigation (the group only shows when an app has a page).                                            | Project, environment, locale.                                          |
+| `dashboard`   | A card on the project's home.                                                                                                     | Project, environment.                                                  |
+| `entryAction` | An item in the entry's ⋯ menu that opens the app in a dialog.                                                                     | The entry\*.                                                           |
+| `bulkAction`  | A button in the content list's selection bar that opens the app in a dialog.                                                      | The selected entry ids and model.                                      |
+
+\* The entry's id and model. Its data comes too when the app has the `content:read` scope and the person may read content; a field's own value needs no scope.
 
 ### Scopes
 
@@ -86,8 +88,10 @@ To edit a field with an app, open the field in **Schema** and pick the app under
 | `content:read`                                        | Entry data and the entry picker; Content API reads.        | `content:read`           |
 | `content:create`, `content:delete`, `content:publish` | The same Content API writes.                               | the same permission      |
 | `content:update`                                      | Setting the open entry's fields; Content API draft writes. | `content:update`         |
-| `assets:read`                                         | The asset picker; asset reads.                             | `content:read`           |
+| `assets:read`                                         | The asset picker. Nothing in the API: see below.           | `content:read`           |
 | `schema:read`                                         | The Management API's schema.                               | `content:read`           |
+
+The Content API has assets and entries under one permission. An app that reads assets there, by their ids from the picker for example, asks for `content:read`.
 
 ## SDK
 
@@ -110,7 +114,7 @@ await sdk.field?.setValue(4); // the editor autosaves the draft
 sdk.on("field.value", ({ value }) => render(value));
 
 // The open entry
-sdk.entry?.data();
+sdk.entry?.data(); // undefined without the content:read scope
 await sdk.entry?.setField("title", "Hello");
 
 // Dialogs, toasts, pickers, navigation
@@ -140,7 +144,7 @@ Every message is `{ source, version: 1, … }`, with `source` either `zelto-app`
 
 - The app sends `ready` with a nonce. The host answers `init` with the context and a session id; a reloaded frame gets a new session.
 - `request` messages carry an id, a method and params. The host answers each with a `response` holding a result, or an error `{ code, message }`. Codes: `INVALID_REQUEST`, `UNSUPPORTED`, `FORBIDDEN`, `NOT_FOUND`, `FAILED`, plus `TIMEOUT` and `CLOSED` on the app side.
-- The host pushes `event`s: `field.value`, `field.errors`, `field.disabled`, `entry.data`, `locale` and `theme`.
+- The host pushes `event`s: `field.value`, `field.errors`, `field.disabled`, `entry.data`, `locale` and `theme`. `entry.data` only goes to apps with `content:read`.
 
 Methods: `frame.resize`, `field.setValue`, `entry.getData`, `entry.setField`, `dialog.open`, `dialog.close`, `toast.show`, `picker.entry`, `picker.asset`, `navigate`, `api.session`. `@zelto/app-sdk/host` implements the host side (the Studio uses it), checking each request's params and scope before a handler runs.
 
@@ -148,8 +152,11 @@ Methods: `frame.resize`, `field.setValue`, `entry.getData`, `entry.setField`, `d
 
 - Frames are sandboxed with `allow-scripts allow-forms allow-popups`, never `allow-same-origin`. The frame's origin is opaque, so it can't read the Studio's storage or session. The host recognises it by its window.
 - Because the origin is opaque, the app's **module scripts are CORS requests from origin `null`**: serve them with `Access-Control-Allow-Origin: null` (or `*`), or use classic scripts. The example's Vite config does this.
+- **Installing and configuring take full access to content.** Everyone who uses an app lends it their own access, and its settings can say where it sends things. So a role with [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up) can use apps but not install them, change their settings or add environments.
 - **What an app can do is an intersection.** An installation is granted only the scopes its installer holds. In the Studio, an app can only do what both its scopes and the signed-in person's permissions allow. Field writes go through the editor, so they also pass content rules, freezes and workflow locks, then autosave through the normal draft write path.
-- **API access uses short-lived session tokens.** On the first API call, the Studio mints a token for the app, the person and the environment. It holds the app's scopes that the person also holds, capped by the installation's own token, follows the person's content-rules role, and expires after an hour. The SDK sends it only in the `Authorization` header of requests to the API's origin, never in URLs. Revoking the installation's token (API tokens, or **Issue new token**) ends every session.
+- **API access uses short-lived session tokens.** On the first API call, the Studio mints a token for the app, the person and the environment. It holds the app's scopes that the person also holds, capped by the installation's own token, follows the person's content-rules role, publishes only to stages both the person and the installation's token may publish to, and expires after an hour. The SDK sends it only in the `Authorization` header of requests to the API's origin, never in URLs, and `sdk.api.fetch` refuses a path that leads to another origin. Revoking the installation's token (API tokens, or **Issue new token**) ends every session, and so does the person leaving the project or [getting another role](./PERMISSIONS.md#when-someone-leaves-a-project). A person has at most 50 sessions in a project; one more ends the oldest.
+- **Entry data needs `content:read`.** Without it, the host sends an empty `data` in the context, sends no `entry.data` events and refuses `entry.getData`, at every location.
+- **What an app opens says whose it is.** Its dialogs always show the app's name and icon beside the title the app chose, its toasts start with the app's name, and its pickers name it. An app in a table cell can't open dialogs (`UNSUPPORTED`).
 - The installation's own token is listed under API tokens as "App: <name>", audited, and revocable. Only its hash is stored.
 - Manifests are fetched by the server through the SSRF guard, with a 200 KB cap, and checked by `parseManifest`. Location paths can't leave the app's origin. Install re-fetches the manifest and refuses if the permissions differ from what you reviewed.
 - Audit log actions: `app.install`, `app.configure`, `app.uninstall`, `app.assignField`, plus `token.create` and `token.revoke` for the app's token.

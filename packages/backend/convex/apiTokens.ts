@@ -11,6 +11,7 @@ import {
   managedToken,
   revokeApiToken,
   setTokenIpAllowlist,
+  tokenOrigin,
 } from "./lib/tokenAdmin";
 
 const tokenV = v.object({
@@ -23,6 +24,14 @@ const tokenV = v.object({
   stages: v.array(v.string()),
   expiresAt: v.optional(v.number()),
   lastUsedAt: v.optional(v.number()),
+  /** The stages it may publish to now; empty when it can't publish. */
+  publishStages: v.array(v.string()),
+  /** The member, or the token, it was made by; `name` is null once they're gone. */
+  createdBy: v.object({
+    kind: v.union(v.literal("user"), v.literal("token")),
+    id: v.string(),
+    name: v.union(v.string(), v.null()),
+  }),
   /** The custom role whose content rules and field access the token follows. */
   roleId: v.optional(v.id("roles")),
   /** The environment alias the token follows (ENV-02); it reads whatever the alias points at. */
@@ -47,37 +56,41 @@ export const list = query({
   returns: v.array(tokenV),
   handler: async (ctx, { projectId }) => {
     await requirePermission(ctx, projectId, "settings:read");
-    const tokens = await ctx.db
+    const rows = await ctx.db
       .query("apiTokens")
       .withIndex("by_project", (q) => q.eq("projectId", projectId))
       .take(500);
     // Preview tokens are listed and revoked from the preview settings.
-    return tokens
-      .filter((token) => token.kind === undefined)
-      .map(
-        ({
-          projectId: _p,
-          hash: _h,
-          createdBy: _c,
-          kind: _k,
-          defaultStage: _d,
-          oauth,
-          ...token
-        }) => ({
-          ...token,
-          // Only what the Studio shows: never the refresh token's hash.
-          ...(oauth
-            ? {
-                oauth: {
-                  clientName: oauth.clientName,
-                  scope: oauth.scope,
-                  userId: oauth.userId,
-                  refreshExpiresAt: oauth.refreshExpiresAt,
-                },
-              }
-            : {}),
+    return await Promise.all(
+      rows
+        .filter((token) => token.kind === undefined)
+        .map(async (row) => {
+          const {
+            projectId: _p,
+            hash: _h,
+            kind: _k,
+            defaultStage: _d,
+            actsFor: _a,
+            oauth,
+            ...token
+          } = row;
+          return {
+            ...token,
+            ...(await tokenOrigin(ctx, row)),
+            // Only what the Studio shows: never the refresh token's hash.
+            ...(oauth
+              ? {
+                  oauth: {
+                    clientName: oauth.clientName,
+                    scope: oauth.scope,
+                    userId: oauth.userId,
+                    refreshExpiresAt: oauth.refreshExpiresAt,
+                  },
+                }
+              : {}),
+          };
         }),
-      );
+    );
   },
 });
 
@@ -154,7 +167,8 @@ export const ipAccess = internalQuery({
   args: { token: v.string(), ip: v.union(v.string(), v.null()) },
   returns: v.union(v.literal("open"), v.literal("restricted"), v.literal("denied")),
   handler: async (ctx, { token: secret, ip }) => {
-    const token = await findToken(ctx.db, secret);
+    // Any kind of token, MCP connections included: this decides the address, not the access.
+    const token = await findToken(ctx.db, secret, "mcp");
     if (!token?.ipAllowlist?.length) return "open";
     return ipAllowed(ip, token.ipAllowlist) ? "restricted" : "denied";
   },

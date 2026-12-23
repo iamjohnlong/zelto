@@ -752,6 +752,37 @@ describe("search sync", () => {
     );
   });
 
+  it("keeps the keys on the same host, and asks for both again on another", async () => {
+    const { configure } = await setupSync();
+    fakeMeilisearch();
+    const paused = { enabled: false };
+    const kept = { ...paused, apiKey: undefined };
+    await configure({ ...paused, searchApiKey: "search-key" });
+    await configure({ ...kept, url: "https://search.example.com/v2" });
+
+    const refusal = (field: string) => ({
+      data: { code: "VALIDATION_FAILED", details: { field } },
+    });
+    const url = "https://other.example.com";
+    await expect(configure({ ...kept, url })).rejects.toMatchObject(refusal("apiKey"));
+    await expect(configure({ ...paused, apiKey: "admin-2", url })).rejects.toMatchObject(
+      refusal("searchApiKey"),
+    );
+    // Algolia's host comes from the application id.
+    const algolia = { provider: "algolia" as const, url: null };
+    await expect(configure({ ...kept, ...algolia, appId: "APPONE1" })).rejects.toMatchObject(
+      refusal("apiKey"),
+    );
+
+    await configure({ ...paused, url, apiKey: "admin-2", searchApiKey: "search-2" });
+    // Removing a key leaves nothing to give again.
+    await configure({ ...paused, ...algolia, appId: "APPONE1", searchApiKey: null });
+    await configure({ ...kept, ...algolia, appId: "APPONE1" });
+    await expect(configure({ ...kept, ...algolia, appId: "APPTWO2" })).rejects.toMatchObject(
+      refusal("apiKey"),
+    );
+  });
+
   it("proxies searches with the search-only key, pinned to what the caller may read", async () => {
     const { t, publish, configure, run } = await setupSync();
     const engine = fakeMeilisearch();

@@ -4,7 +4,7 @@ import { type Infer, v } from "convex/values";
 import { api } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { action, type QueryCtx } from "./_generated/server";
-import { requireInstanceAdmin, SCIM_ACTOR } from "./lib/directory";
+import { COMMAND_LINE_ACTOR, requireInstanceAdmin, SCIM_ACTOR } from "./lib/directory";
 import { query } from "./lib/functions";
 import { usernamesOf } from "./lib/users";
 
@@ -94,6 +94,9 @@ async function namesOf(ctx: QueryCtx, rows: Doc<"instanceAuditLog">[]) {
           kind: "token",
           name: tokenNames.get(actorId) ?? "Revoked SCIM token",
         };
+      }
+      if (actorId === COMMAND_LINE_ACTOR) {
+        return { id: actorId, kind: "system", name: "Command line" };
       }
       const username = usernames.get(actorId);
       return username

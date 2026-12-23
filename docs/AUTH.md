@@ -36,6 +36,7 @@ pnpm exec convex env set AUTH_GITHUB_SECRET <client secret>
 | `AUTH_DISCORD_ID`, `AUTH_DISCORD_SECRET`                                             | A Discord application's OAuth2 client id and secret.                                                                                                                                                                    |
 | `AUTH_APPLE_ID`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID`, `AUTH_APPLE_PRIVATE_KEY` | Sign in with Apple: the Services ID, your team id, the key id, and the key's `.p8` contents (PEM, with its line breaks).                                                                                                |
 | `AUTH_RESEND_KEY`, `AUTH_EMAIL_FROM`                                                 | A [Resend](https://resend.com) API key and the From address, e.g. `Zelto <auth@example.com>`, on a domain verified with Resend.                                                                                         |
+| `ZELTO_SETUP_TOKEN`                                                                  | The code the install's first account must present ([Setup code](#setup-code)). No effect once an account exists.                                                                                                        |
 | `ZELTO_ENCRYPTION_KEY`                                                               | At least 32 random characters. Seals the SSO client secret the Studio stores ([SSO.md](./SSO.md#secrets)); keep it, or re-enter the secret after changing it.                                                           |
 
 **Redeploy after changing an OAuth credential.** Each OAuth component declares its credentials as required component variables, and Convex can't bind a required component variable to an optional deployment variable. So that every provider stays optional, `convex.config.ts` reads the credentials when the deployment is pushed and binds their values (an unset one becomes empty). Changing a credential therefore takes effect on the next push: `pnpm exec convex deploy`, or any change while `convex dev` runs. The other variables (`SITE_URL`, the Resend ones, and what `auth.methods` reports) are read at run time.
@@ -111,26 +112,68 @@ Every sign-in is recorded in `authIdentities` (method, provider account, verifie
 
 Membership doesn't depend on the method: after any sign-in the Studio calls `instance.ensureMember`, which makes the first user of the install its **owner** and everyone after a member. Enterprise SSO creates the membership itself, with the connection's default role (the first user is still the owner), and links a first SSO sign-in by verified email the same way, including to people SCIM provisioned ([SSO.md](./SSO.md)).
 
+When a connection requires SSO for a domain, people with a username or known email in it can sign in no other way, email links included, and the ones it newly covers are signed out ([Requiring SSO](./SSO.md#requiring-sso)). An instance owner can give an account another username on the Organization page, when its username belongs to someone SCIM provisions ([SSO.md](./SSO.md#scim-provisioning)).
+
 **Deactivated users** (by SCIM or on the Organization page) can't sign in with any method: `users.onSignIn` refuses them, and their sessions are revoked when they are deactivated.
 
 ## Sign-up policy
 
 Who may create an account is an instance setting: **Organization → Sign-ups**, for instance owners and admins (audited as `signups.update` in the Organization activity). It is **Invite-only** by default; **Open** lets anyone who reaches the Studio create one. Whatever the setting, a new account may be created when:
 
-1. the install has no user and no member yet: the first account, which becomes the owner;
-2. it is created while accepting a valid project invitation (unexpired, not revoked, and no account was created from it yet: a link creates one account);
+1. the install has no user and no member yet: the first account, which becomes the owner (with the [setup code](#setup-code) when the deployment has one);
+2. it is created while accepting a valid project invitation (unexpired, not revoked, and no account was created from it yet: a link creates one account). The person who sent it must still be able to: once they can't manage the project's members or give the invitation's role any more, the link stops working, for signing up and for joining, and leaving the project or being deactivated deletes the invitations they sent;
 3. sign-ups are open;
 4. it comes from enterprise SSO or SCIM, which the identity provider controls ([SSO.md](./SSO.md)).
 
 The server enforces it in `users.createUser`, the callback every Convex Auth method (password, passkey, email link, GitHub, Google, Discord, Apple, SSO) calls to create a user, so no method gets around it. A refused sign-up fails with `SIGNUPS_CLOSED`. Signing in to an existing account, and connecting a provider to it, are never affected.
 
-The invitation reaches the server with the sign-up: the sign-up mutations (`auth.signUpWithUsernamePassword`, `auth.finishSignUpWithUsernamePasskey`) and the ones that finish an OAuth or email-link sign-in (`auth.completeSignInWith…`, `auth.signInWithEmailMagicLink`) take an optional `invite` (the link's secret), and run the method's own mutation (`auth.raw…`) with that invitation granted, in one transaction. The two sign-up mutations check the policy before the username is looked up, so a refusal reads the same whether or not the username exists. The sign-in page passes the invitation when it was opened from an invitation link (for OAuth it is kept with the flow; for email links with the link's destination).
+The invitation reaches the server with the sign-up: the sign-up mutations (`auth.signUpWithUsernamePassword`, `auth.finishSignUpWithUsernamePasskey`) and the ones that finish an OAuth or email-link sign-in (`auth.completeSignInWith…`, `auth.signInWithEmailMagicLink`) take an optional `invite` (the link's secret), and run the method's own mutation (`auth.raw…`, internal functions that clients can't call) with that invitation granted, in one transaction. The two sign-up mutations and the start of a passkey sign-up (`auth.startSignInWithUsernamePasskey`, which takes `invite` too) check the policy before the username is looked up, so a refusal reads the same whether or not the username exists. The sign-in page passes the invitation when it was opened from an invitation link (for OAuth it is kept with the flow; for email links with the link's destination).
 
-The sign-in page reads `instance.signupPolicy` (the policy, and whether the next account is the first). When sign-ups are invite-only and the page wasn't opened from an invitation, it hides **Create account** and says accounts are created from an invitation; OAuth and email-link buttons stay, for people who already have an account.
+The sign-in page reads `instance.signupPolicy` (the policy, whether the next account is the first, and whether it needs the setup code). When sign-ups are invite-only and the page wasn't opened from an invitation, it hides **Create account** and says accounts are created from an invitation; OAuth and email-link buttons stay, for people who already have an account.
+
+### Setup code
+
+The first account owns the install, so a deployment that others can reach should say who may create it. Set `ZELTO_SETUP_TOKEN` on the deployment to a long random value. While it's set and no account exists, the sign-up form shows a **Setup code** field, and creating the account with a password or a passkey needs that value; without it the sign-up fails with `SETUP_CODE_REQUIRED`. A `ZELTO_SETUP_TOKEN` shorter than 16 characters creates no account at all: the sign-up fails with `SETUP_CODE_TOO_SHORT` until the deployment has a longer one (`openssl rand -hex 16` makes 32). The other methods can't create the first account then, and the page says so.
+
+`./docker/setup.sh` and `pnpm deploy:cloud` make up a code for a new install and print it ([Self-hosting](./SELF-HOSTING.md#quick-start), [Convex Cloud](./DEPLOY.md)). Without the variable, as in local development, the first account needs no code. Once an account exists the variable has no effect.
+
+## Usernames stay private
+
+Someone who isn't signed in can't find out whether a username exists:
+
+- **Password sign-in** gives one answer ("Incorrect username or password") for an unknown username, an account without a password and a wrong password. It does the same work and applies the same limit in each case.
+- **Passkey sign-in** takes no username: the passkey says which account it is.
+- **Creating an account** has to say when a username is taken. Only someone who may create one gets that far: anyone when sign-ups are open, and otherwise the holder of a valid invitation link or, before the first account, of the setup code.
+
+## Too many wrong passwords
+
+Password sign-in allows 5 attempts for a username at once, then one a minute, whoever makes them and whether or not the username exists. So when someone keeps guessing a person's password, password sign-in pauses for that account, for its owner as well, until the guessing stops for a minute or more. The person can still sign in with a passkey, an email link, a connected OAuth account or SSO, and stays signed in where they are. Add a passkey on the Account page to have a second way in. An instance owner can also [reset the password](#password-reset).
+
+## Password reset
+
+An instance owner can let someone set a new password: **Organization → Members → ⋯ → Reset password** makes a link and shows it once. Zelto doesn't send it, so the owner hands it over. The link:
+
+- works once, for an hour, and a new one replaces it;
+- lets whoever opens it choose a new password, and signs nobody in. The person then signs in with their username;
+- ends the person's sessions everywhere once the password is set, and starts their sign-in attempts over (after many wrong passwords it can still take a minute until the next attempt is taken);
+- gives the same answer when it's used, replaced, expired or made up, so it says nothing about who has an account.
+
+It's for accounts with a username that aren't deactivated. People who have to use [single sign-on](./SSO.md#requiring-sso) get no link, and a password never lets them past it. Making a link and using one are both in the Organization activity (`user.passwordResetLink`, `user.passwordReset`).
+
+An instance owner's password, your own included, is reset only on the deployment. This also helps a sole owner who is locked out:
+
+```sh
+cd packages/backend
+npx convex run users:passwordResetLink '{"username":"ada"}'
+```
+
+It prints the link once. Add `--prod` for a production deployment; with Docker Compose, run `docker compose run --rm deploy run users:passwordResetLink '{"username":"ada"}'`. The link starts with `SITE_URL`.
 
 ## Account page
 
 The Account page (account menu → Account, `/account`) shows the username and workspace role, the linked sign-in methods with their last use, buttons to connect the configured providers that aren't linked yet, the passkeys, a change-password form (for accounts with a password), and Sign out.
+
+**Signing out** clears what the browser keeps for you: preview, app and playground tokens, playground drafts and history, recent entries and unfinished uploads. The page then loads anew. The same happens when your session ends on its own (it expired, was revoked, or you signed out in another tab) and when someone else signs in to the same browser. The theme and the interface language stay.
 
 ## Methods not wired
 

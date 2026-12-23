@@ -33,6 +33,16 @@ export const previousFileV = v.object({
   replacedBy: v.string(),
 });
 
+/** Files waiting to move to a new address, because the one they have was public. */
+export const retiringFilesV = v.object({
+  files: v.array(
+    v.union(v.object({ storageId: v.id("_storage") }), v.object({ objectKey: v.string() })),
+  ),
+  since: v.number(),
+  /** Why the last attempt failed. */
+  error: v.optional(v.string()),
+});
+
 /** The filter state of a saved search over the asset library. */
 export const assetFiltersV = v.object({
   /** A folder's id, "root" for files outside folders; absent: every folder. */
@@ -79,12 +89,15 @@ export const assetTables = {
 
   /**
    * Where assets are used: one row per (entry document, asset, field path). Maintained with the
-   * entry's index rows (lib/entryStore.ts `reindexDocument`), inside components too.
+   * entry's index rows (lib/entryStore.ts `reindexDocument`), inside components too. A variant's
+   * documents have rows of their own, for the assets its rich text embeds.
    */
   assetUsages: defineTable({
     environmentId: v.id("environments"),
     assetId: v.id("assets"),
     entryId: v.id("entries"),
+    /** The variant of the entry that uses it; absent for the entry itself. */
+    variantId: v.optional(v.id("entryVariants")),
     modelId: v.string(),
     stage: v.string(),
     locale: v.string(),

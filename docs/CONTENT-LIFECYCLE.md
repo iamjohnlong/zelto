@@ -46,7 +46,7 @@ Things to know:
 - **Drafts only.** Find & replace searches and changes drafts. A published entry shows as _Changed_ afterwards; publish it when you're ready. Nothing is published for you.
 - **Rich text keeps its formatting.** Text is replaced inside text nodes, so headings, lists, links and marks stay as they are. A match that spans formatting (e.g. half of it bold) is listed with a note but isn't replaced: edit it in the entry.
 - **Nothing is overwritten by surprise.** A match is replaced only if the draft still holds it unchanged. If someone edited it since the search, it's skipped.
-- **Freezes and permissions apply.** Replacing needs _Change drafts_. Matches in models whose drafts are frozen are listed with a _Frozen_ badge and aren't replaced.
+- **Freezes and permissions apply.** Replacing needs _Change drafts_. Only entries, locales and fields your role can read are searched, and only there text is replaced. Matches in models whose drafts are frozen are listed with a _Frozen_ badge and aren't replaced.
 - **Validation applies.** An entry whose replacement would make it invalid (e.g. a slug with spaces) is left as it was, and the page lists why.
 - **Limits.** One search lists at most 500 matches; narrow it to see the rest. Patterns are at most 200 characters. Patterns that can take very long to run (nested repetition like `(a+)+`, backreferences, or patterns that match empty text) are refused, and values longer than 200,000 characters are skipped.
 - Each replace is recorded in the audit log (`content.replace`, with the search and the entries changed), and changed entries fire `entry.update` webhooks.
@@ -77,17 +77,17 @@ Deleting an entry, from the editor, the bulk actions, GraphQL (`delete…`, `del
 
 Right after deleting, a toast offers **Undo**. Later, open **Trash** under _Content_ in the project sidebar. It lists deleted entries with their model, who deleted them, when, and when they'll be purged; entries that were published are marked _Was published_.
 
-- **Restore** brings the draft back, and the published state (every stage it was in) exactly as it was. If another entry took one of its unique values meanwhile, publishing it again fails with `UNIQUE_VIOLATION`, and the toast offers **Restore as draft** instead.
+- **Restore** brings the draft back, and the published state (every stage it was in) exactly as it was. Bringing the published state back takes what publishing does: _Publish_, a role that may publish to those stages, and no freeze on publishing. Under a [review workflow](./WORKFLOWS.md), the entry must also be in a step that publishes to those stages (it comes back in the step it was deleted in), or your role must be able to override. When that's refused, or without _Publish_, you can still restore the draft only. If another entry took one of its unique values meanwhile, publishing it again fails with `UNIQUE_VIOLATION`, and the toast offers **Restore as draft** instead.
 - **Restore as draft only** (in the row's ⋯ menu) brings back only the draft. If one of its unique values is now used by a published entry, the toast says which, so you can change it before publishing.
 - **Delete forever** removes the entry, its versions, history and comments for good.
 
 Content for locales removed since the delete is left out when restoring, and fields deleted from the model meanwhile are dropped. A singleton can't be restored while its model has another entry. An entry whose model was deleted is purged with the model.
 
-Entries stay in the trash for **30 days**, then an hourly job deletes them for good. Self-hosters can change the window with the `ZELTO_TRASH_RETENTION_DAYS` environment variable on the Convex deployment. Restoring and deleting forever need _Delete content_; they're recorded in the audit log as `entry.restore` and `entry.purge`. A restore fires `entry.create` (the draft) and `entry.publish` (each restored stage) webhooks.
+Entries stay in the trash for **30 days**, then an hourly job deletes them for good. Self-hosters can change the window with the `ZELTO_TRASH_RETENTION_DAYS` environment variable on the Convex deployment. Restoring and deleting forever need _Delete content_, and a freeze on editing drafts blocks restoring. For a custom role with [content rules](./PERMISSIONS.md#content-rules), the trash lists only the entries it can read, and restoring and deleting forever follow its Delete rules. Both are recorded in the audit log as `entry.restore` and `entry.purge`. A restore fires `entry.create` (the draft) and `entry.publish` (each restored stage) webhooks.
 
 ## Duplicate, copy and templates
 
-**Duplicate** (the editor's ⋯ menu, or the bulk actions bar) creates a new draft with the same values in every locale. The title gets " (copy)", slugs are made again from it (e.g. `hello-copy`, then `hello-copy-2`), other unique text gets " (copy)", and other unique values are cleared. Singletons can't be duplicated.
+**Duplicate** (the editor's ⋯ menu, or the bulk actions bar) creates a new draft with the same values in every locale. The title gets " (copy)", slugs are made again from it (e.g. `hello-copy`, then `hello-copy-2`), other unique text gets " (copy)", and other unique values are cleared. Singletons can't be duplicated. For a custom role, the copy holds only the locales it can read, without the fields hidden from it.
 
 **Copy to…** (the ⋯ menu) creates a draft of the entry in another environment of the project, or in another project where you can create content. The target needs a model with the same API ID; fields are matched by API ID. Whatever the target can't take is left out and listed when the copy is done:
 
@@ -95,6 +95,7 @@ Entries stay in the trash for **30 days**, then an hourly job deletes them for g
 - enum values it doesn't have;
 - references and rich text embeds of entries that don't exist there;
 - assets that aren't in its library (an asset with the same file content is used when there is one);
-- locales it doesn't have (if it has none of the entry's locales, the default locale's content goes into its default locale).
+- locales it doesn't have (if it has none of the entry's locales, the default locale's content goes into its default locale);
+- locales your role can't read, and fields hidden from it, in the environment you copy from.
 
 **Templates** save an entry's values to start new entries from. Choose **Save as template…** in the ⋯ menu, and name it. It saves the draft in the locale you're editing (shared fields included), without slugs and unique values, and is shared with everyone in the project, in every environment. Start an entry from one with the template button next to **New entry** on the content list; **Manage templates…** there lists and deletes them. Values the environment's schema doesn't take are left out. Saving and starting from templates need _Create content_.

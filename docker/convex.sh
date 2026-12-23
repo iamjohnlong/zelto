@@ -21,9 +21,13 @@ backup() {
   dir=${BACKUP_DIR:-/backups}
   keep=${BACKUP_KEEP:-7}
   name="zelto-$(date -u +%Y%m%dT%H%M%SZ).zip"
+  # `set -e` has no effect in backup-loop's `backup || …`, so each step stops the run itself.
+  # A backup holds password and token hashes: only its owner may open the folder and the files.
+  chmod 700 "$dir" || return 1
   # Export to a temporary name so a failed run never looks like a finished backup.
-  "$convex" export --include-file-storage --path "$dir/.partial-$name"
-  mv "$dir/.partial-$name" "$dir/$name"
+  "$convex" export --include-file-storage --path "$dir/.partial-$name" || return 1
+  chmod 600 "$dir/.partial-$name" || return 1
+  mv "$dir/.partial-$name" "$dir/$name" || return 1
   echo "Backup written: $dir/$name"
   # Keep the newest $keep backups (names sort by time).
   ls -1 "$dir" | grep -E '^zelto-.*\.zip$' | sort -r | tail -n +"$((keep + 1))" | while read -r old; do

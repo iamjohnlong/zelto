@@ -1,6 +1,8 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { requirePermission } from "./lib/access";
+import { requireUserId } from "./lib/auth";
+import { actorGuard, canReadEntry } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { usernamesOf } from "./lib/users";
@@ -10,7 +12,10 @@ export const HEARTBEAT_MS = 10_000;
 /** A session that missed this many heartbeats counts as gone. */
 const GONE_AFTER_MS = 3 * HEARTBEAT_MS;
 
-/** Marks an editor session as having the entry open, with the field it's focused on. */
+/**
+ * Marks an editor session as having the entry open, with the field it's focused on. Sessions
+ * are per person: the same id sent by someone else is another session.
+ */
 export const heartbeat = mutation({
   args: { entryId: v.id("entries"), session: v.string(), field: v.optional(v.string()) },
   returns: v.null(),
@@ -20,7 +25,7 @@ export const heartbeat = mutation({
     const { userId } = await requirePermission(ctx, entry.projectId, "content:read");
     const existing = await ctx.db
       .query("presence")
-      .withIndex("by_session", (q) => q.eq("session", session))
+      .withIndex("by_session", (q) => q.eq("session", session).eq("userId", userId))
       .unique();
     const row = { entryId, userId, session, field, lastSeen: Date.now() };
     if (existing) await ctx.db.replace(existing._id, row);
@@ -29,14 +34,15 @@ export const heartbeat = mutation({
   },
 });
 
-/** Ends an editor session: the entry was closed. */
+/** Ends one of the caller's editor sessions: the entry was closed. */
 export const leave = mutation({
   args: { session: v.string() },
   returns: v.null(),
   handler: async (ctx, { session }) => {
+    const userId = await requireUserId(ctx);
     const existing = await ctx.db
       .query("presence")
-      .withIndex("by_session", (q) => q.eq("session", session))
+      .withIndex("by_session", (q) => q.eq("session", session).eq("userId", userId))
       .unique();
     if (existing) await ctx.db.delete(existing._id);
     return null;
@@ -55,8 +61,11 @@ export const list = query({
   ),
   handler: async (ctx, { entryId }) => {
     const entry = await ctx.db.get(entryId);
-    if (!entry) return [];
+    const environment = entry && (await ctx.db.get(entry.environmentId));
+    if (!entry || !environment) return [];
     const { userId } = await requirePermission(ctx, entry.projectId, "content:read");
+    const guard = await actorGuard(ctx, environment, userId);
+    if (!(await canReadEntry(ctx, guard, { entry }))) return [];
     const rows = await ctx.db
       .query("presence")
       .withIndex("by_entry", (q) =>
@@ -71,10 +80,11 @@ export const list = query({
       if (!seen || seen.lastSeen < row.lastSeen) people.set(row.userId, row);
     }
     const names = await usernamesOf(ctx, people.keys());
+    const limited = guard.fields(entry.modelId);
     return [...people.values()].map((row) => ({
       userId: row.userId,
       username: names.get(row.userId) ?? null,
-      field: row.field ?? null,
+      field: row.field && limited[row.field] !== "hidden" ? row.field : null,
     }));
   },
 });

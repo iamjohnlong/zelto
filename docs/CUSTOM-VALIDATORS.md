@@ -54,7 +54,7 @@ In the schema, open a field: **Custom validation** lists the environment's valid
 - **On save**: a draft whose value fails can't be saved (`VALIDATION_FAILED`, with the field's path, like any other validation error). Every save path checks it: the Studio, the Content API's mutations, imports, MCP.
 - **On publish**: the problems join every other reason a publish fails, all reported at once, per locale for localized fields.
 
-A validator that a field uses can't be deleted. Validators belong to an environment, like the schema: cloning an environment copies them, and they're part of [settings as code](./SCHEMA-AS-CODE.md#settings) (`validators`, and fields name them in `validations.custom`). Creating and changing them needs `schema:write`; anyone who can read content can see them.
+A validator that a field uses can't be deleted. Validators belong to an environment, like the schema: cloning an environment copies them, and they're part of [settings as code](./SCHEMA-AS-CODE.md#settings) (`validators`, and fields name them in `validations.custom`). Creating, changing, restoring and deleting them needs `schema:write` and a role without [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up), since a validator runs on whole entries; anyone who can read content can see them.
 
 ## The sandbox
 

@@ -4,13 +4,14 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { clearAssetUsage, insertAssetUsage } from "./lib/assetUsage";
-import { contentGuard } from "./lib/contentRules";
-import { documentValues, fieldLivesIn, mergeLocales } from "./lib/entryStore";
-import { localeChain } from "./lib/entryView";
+import { clearAssetUsage, insertAssetUsage, isShown } from "./lib/assetUsage";
+import { allowedLocales, type ContentGuard, contentGuard } from "./lib/contentRules";
+import { documentValues, fieldLivesIn, NEUTRAL_LOCALE } from "./lib/entryStore";
+import { describeEntry, localeChain } from "./lib/entryView";
 import { fail } from "./lib/errors";
 import { query } from "./lib/functions";
 import { loadSnapshot } from "./lib/snapshot";
+import { trackVariantAssets } from "./lib/variantStore";
 
 /**
  * "Where used" for assets (AST-04, docs/ASSETS.md): the entries whose asset fields (inside
@@ -51,28 +52,53 @@ function pathLabel(model: ModelDef, snapshot: SchemaSnapshot, path: readonly str
   return names.join(" › ");
 }
 
-/** An entry's title in the default locale from its DRAFT (else any) documents, or null. */
-async function titleOf(
+/** Where a field of an entry holds something: the document (stage and locale) and the field. */
+interface Use {
+  stage: string;
+  locale: string;
+  fieldId: string | undefined;
+}
+
+/**
+ * An entry and those of its `uses` that `guard` lets the caller read: in a stage and locale they
+ * can read it in, in a field they see. Null when there are none. Its title is in the default
+ * locale, from the DRAFT or else a stage of those uses.
+ */
+async function readUses<T extends Use>(
   ctx: QueryCtx,
+  read: { environment: Doc<"environments">; snapshot: SchemaSnapshot; guard: ContentGuard },
   entryId: Id<"entries">,
   model: ModelDef,
-  snapshot: SchemaSnapshot,
-  environment: Doc<"environments">,
-) {
-  if (!model.titleFieldId) return null;
-  const docs = await ctx.db
-    .query("entryDocuments")
-    .withIndex("by_entry_stage_locale", (q) => q.eq("entryId", entryId))
-    .collect();
-  const stage = docs.some((doc) => doc.stage === "DRAFT") ? "DRAFT" : docs[0]?.stage;
-  const merged = mergeLocales(
-    model,
-    snapshot,
-    docs.filter((doc) => doc.stage === stage),
-    localeChain(environment, environment.defaultLocale),
-  );
-  const title = merged[model.titleFieldId];
-  return typeof title === "string" && title.trim() ? title : null;
+  uses: readonly T[],
+): Promise<{ ref: Infer<typeof entryRefV>; uses: T[] } | null> {
+  const entry = await ctx.db.get(entryId);
+  if (!entry) return null;
+  const { guard, environment } = read;
+  const limited = guard.fields(model.id);
+  const localesIn = new Map<string, string[] | null>();
+  for (const { stage } of uses) {
+    if (localesIn.has(stage)) continue;
+    localesIn.set(stage, await allowedLocales(ctx, guard, { entry, action: "read", stage }));
+  }
+  const shown = uses.filter(({ stage, locale, fieldId }) => {
+    const field = model.fields.find((candidate) => candidate.id === fieldId);
+    if (field && limited[field.apiId] === "hidden") return false;
+    const locales = localesIn.get(stage);
+    if (!locales) return true;
+    return locale === NEUTRAL_LOCALE ? locales.length > 0 : locales.includes(locale);
+  });
+  if (shown.length === 0) return null;
+  const titleField = model.fields.find((field) => field.id === model.titleFieldId);
+  const chain = localeChain(environment, environment.defaultLocale);
+  let title: string | null = null;
+  for (const stage of new Set(["DRAFT", ...shown.map((use) => use.stage)])) {
+    if (!titleField || title) break;
+    const view = await describeEntry(ctx, { ...read, entry, stage, chain });
+    const value = view?.data[titleField.apiId];
+    if (typeof value === "string" && value.trim()) title = value;
+  }
+  const { apiId: modelApiId, displayName: modelName } = model;
+  return { ref: { entryId, modelApiId, modelName, title }, uses: shown };
 }
 
 export const usage = query({
@@ -108,63 +134,53 @@ export const usage = query({
       .withIndex("by_asset", (q) => q.eq("assetId", asset._id))
       .take(MAX_ROWS);
     const byEntry = new Map<Id<"entries">, Doc<"assetUsages">[]>();
-    for (const row of rows) byEntry.set(row.entryId, [...(byEntry.get(row.entryId) ?? []), row]);
+    for (const row of rows) {
+      if (!(await isShown(ctx, row))) continue;
+      byEntry.set(row.entryId, [...(byEntry.get(row.entryId) ?? []), row]);
+    }
 
+    const read = { environment, snapshot, guard };
     let hidden = 0;
     const entries = [];
-    const refs = new Map<Id<"entries">, Infer<typeof entryRefV>>();
+    const refs: Infer<typeof entryRefV>[] = [];
     for (const [entryId, entryRows] of byEntry) {
       const model = snapshot.models.find((candidate) => candidate.id === entryRows[0]?.modelId);
-      const stages = [...new Set(entryRows.map((row) => row.stage))];
-      if (
-        !model ||
-        entries.length >= MAX_ENTRIES ||
-        !stages.some((stage) => guard.allows("read", { modelId: model.id, stage }))
-      ) {
+      const uses = entryRows.map((row) => ({ ...row, fieldId: row.path[0] }));
+      const found =
+        model && refs.length < MAX_ENTRIES ? await readUses(ctx, read, entryId, model, uses) : null;
+      if (!model || !found) {
         hidden += 1;
         continue;
       }
-      const ref = {
-        entryId,
-        modelApiId: model.apiId,
-        modelName: model.displayName,
-        title: await titleOf(ctx, entryId, model, snapshot, environment),
-      };
-      refs.set(entryId, ref);
+      refs.push(found.ref);
       entries.push({
-        ...ref,
-        stages,
-        locales: [...new Set(entryRows.map((row) => row.locale))].sort(),
-        fields: [...new Set(entryRows.map((row) => pathLabel(model, snapshot, row.path)))],
+        ...found.ref,
+        stages: [...new Set(found.uses.map((use) => use.stage))],
+        locales: [...new Set(found.uses.map((use) => use.locale))].sort(),
+        fields: [...new Set(found.uses.map((use) => pathLabel(model, snapshot, use.path)))],
       });
     }
 
     // Rich text embeds of the entries above: the asset appears where they're embedded.
     const embeddedIn = [];
-    const seen = new Set<string>();
-    for (const via of [...refs.values()].slice(0, MAX_EMBED_SOURCES)) {
+    for (const via of refs.slice(0, MAX_EMBED_SOURCES)) {
       const references = await ctx.db
         .query("entryReferences")
         .withIndex("by_to", (q) => q.eq("toEntryId", via.entryId))
         .take(100);
+      const byField = new Map<string, Doc<"entryReferences">[]>();
       for (const reference of references) {
-        const model = snapshot.models.find((candidate) => candidate.id === reference.fromModelId);
-        const field = model?.fields.find((candidate) => candidate.id === reference.fieldId);
-        const key = `${reference.fromEntryId}:${via.entryId}:${reference.fieldId}`;
-        if (!model || field?.type !== "richText" || seen.has(key)) continue;
-        seen.add(key);
-        if (!guard.allows("read", { modelId: model.id, stage: reference.stage })) {
-          hidden += 1;
-          continue;
-        }
-        embeddedIn.push({
-          entryId: reference.fromEntryId,
-          modelApiId: model.apiId,
-          modelName: model.displayName,
-          title: await titleOf(ctx, reference.fromEntryId, model, snapshot, environment),
-          via,
-          field: field.displayName,
-        });
+        const key = `${reference.fromEntryId}:${reference.fieldId}`;
+        byField.set(key, [...(byField.get(key) ?? []), reference]);
+      }
+      for (const uses of byField.values()) {
+        const [first] = uses;
+        const model = snapshot.models.find((candidate) => candidate.id === first?.fromModelId);
+        const field = model?.fields.find((candidate) => candidate.id === first?.fieldId);
+        if (!first || !model || field?.type !== "richText") continue;
+        const found = await readUses(ctx, read, first.fromEntryId, model, uses);
+        if (found) embeddedIn.push({ ...found.ref, via, field: field.displayName });
+        else hidden += 1;
       }
     }
     return { entries, embeddedIn, hidden };
@@ -172,17 +188,22 @@ export const usage = query({
 });
 
 /**
- * Rebuilds the usage rows of every entry document, 200 per run, rescheduling itself: for
- * documents written before usage tracking existed. Idempotent; run it once after upgrading:
- * `npx convex run assetUsages:backfill`.
+ * Rebuilds the usage rows of every entry document and then every variant's, 200 per run,
+ * rescheduling itself: for documents written before their usage was tracked. Idempotent; one of
+ * the jobs of `maintenance:upgrade`.
  */
 export const backfill = internalMutation({
-  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  args: {
+    cursor: v.optional(v.union(v.string(), v.null())),
+    /** Set once it's at the variants. */
+    variants: v.optional(v.boolean()),
+  },
   returns: v.null(),
-  handler: async (ctx, { cursor }) => {
-    const page = await ctx.db
-      .query("entryDocuments")
-      .paginate({ cursor: cursor ?? null, numItems: 200 });
+  handler: async (ctx, { cursor, variants }) => {
+    const paging = { cursor: cursor ?? null, numItems: 200 };
+    const page = variants
+      ? await ctx.db.query("variantDocuments").paginate(paging)
+      : await ctx.db.query("entryDocuments").paginate(paging);
     const snapshots = new Map<string, SchemaSnapshot>();
     for (const doc of page.page) {
       let snapshot = snapshots.get(doc.environmentId);
@@ -192,6 +213,10 @@ export const backfill = internalMutation({
       }
       const model = snapshot.models.find((candidate) => candidate.id === doc.modelId);
       if (!model) continue;
+      if ("variantId" in doc) {
+        await trackVariantAssets(ctx, doc, model);
+        continue;
+      }
       await clearAssetUsage(ctx, doc);
       // A locale document's overlays are read against its stage's structure (lib/entryStore.ts).
       const data = await documentValues(ctx, doc, model, snapshot);
@@ -199,9 +224,10 @@ export const backfill = internalMutation({
         fieldLivesIn(field, doc.locale),
       );
     }
-    if (!page.isDone) {
+    if (!page.isDone || !variants) {
       await ctx.scheduler.runAfter(0, internal.assetUsages.backfill, {
-        cursor: page.continueCursor,
+        cursor: page.isDone ? null : page.continueCursor,
+        variants: page.isDone || variants === true,
       });
     }
     return null;

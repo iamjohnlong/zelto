@@ -83,6 +83,28 @@ describe("MCP server", () => {
     expect(denied.error.code).toBe(-32003);
   });
 
+  it("answers a batch of up to 20 messages and refuses a larger one", async () => {
+    const t = newBackend();
+    const { token } = await setupMcp(t, ["content:read"]);
+    const batch = async (size: number) => {
+      const response = await t.fetch("/mcp", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          Array.from({ length: size }, (_, id) => ({ jsonrpc: "2.0", id, method: "ping" })),
+        ),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const full = await batch(20);
+    expect(full.status).toBe(200);
+    expect(full.body).toHaveLength(20);
+    expect(await batch(21)).toMatchObject({
+      status: 400,
+      body: { jsonrpc: "2.0", id: null, error: { code: -32600 } },
+    });
+  });
+
   it("reads and writes content through the same rules as the APIs", async () => {
     const t = newBackend();
     const { call } = await setupMcp(t, ALL);
@@ -117,6 +139,53 @@ describe("MCP server", () => {
     expect((await call("delete_entry", { model: "Post", id })).isError).toBe(false);
     const missing = await call("get_entry", { model: "Post", id, stage: "DRAFT" });
     expect(missing).toMatchObject({ isError: true, data: { error: { code: "NOT_FOUND" } } });
+  });
+
+  it("answers writes with ids only, unless the token reads content", async () => {
+    const t = newBackend();
+    const { call, owner, environmentId } = await setupMcp(t, [
+      "content:create",
+      "content:update",
+      "content:publish",
+    ]);
+    const id = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Unreleased" },
+    });
+    expect((await call("update_entry", { model: "Post", id, data: {} })).data).toEqual({
+      data: { id },
+    });
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["a"])));
+    const { assetId } = await owner.mutation(api.assets.create, {
+      environmentId,
+      storageId,
+      fileName: "plan.txt",
+    });
+    expect((await call("update_asset", { id: assetId, title: "Plan" })).data).toEqual({
+      id: assetId,
+    });
+    const release = await call("create_release", { name: "Launch" });
+    expect(release.data).toEqual({ id: expect.any(String), name: "Launch", status: "open" });
+    const added = await call("add_to_release", {
+      release: release.data.id,
+      entries: [id],
+      action: "publish",
+    });
+    expect(added.data.release).not.toHaveProperty("items");
+  });
+
+  it("plans releases only for a token that reads DRAFT", async () => {
+    const t = newBackend();
+    const { call } = await setupMcp(t, ["content:read"]);
+    expect((await call("list_releases")).data).toEqual({ releases: [] });
+    await t.run(async (ctx) => {
+      const token = await ctx.db.query("apiTokens").first();
+      if (token) await ctx.db.patch(token._id, { stages: ["PUBLISHED"] });
+    });
+    const refused = await call("list_releases");
+    expect(refused.isError).toBe(true);
+    expect(refused.data.error.message).toBe("This token can't read the DRAFT stage");
   });
 
   it("only proposes schema changes, for a person to apply", async () => {

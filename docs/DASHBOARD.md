@@ -37,4 +37,4 @@ The widget also counts **values**: how many localized values the sampled entries
 - **Overdue tasks**: open tasks past their due date, leading to the Tasks page's Overdue view.
 - **Not edited for N+ days**: drafts nobody saved for the Content health agent's stale limit (180 days unless the agent is configured otherwise). This check needs no agent run.
 
-Counts stop at 500 and read "500+".
+Counts stop at 500 and read "500+". Entries your content permissions don't let you read, and fields hidden from you, aren't counted; for a role limited that way, each check looks at up to 300 rows.

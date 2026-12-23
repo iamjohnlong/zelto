@@ -92,7 +92,7 @@ runs:
       if: >-
         inputs.command == 'plan' && inputs.comment == 'true' &&
         (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-      uses: actions/github-script@v7
+      uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
       env:
         PLAN_FILE: ${{ steps.run.outputs.output-file }}
         PLAN_EXIT_CODE: ${{ steps.run.outputs.exit-code }}

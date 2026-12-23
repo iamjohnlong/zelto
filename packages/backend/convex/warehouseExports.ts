@@ -12,12 +12,13 @@ import {
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
 import { ChangeFeedError, type ChangePage, listChanges } from "./lib/changes";
+import { assertReadsEverything } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { errorMessage, logEvent } from "./lib/log";
 import { exportKindV } from "./lib/opsSchema";
-import { checkRemoteUrl, RemoteFetchError } from "./lib/remoteFetch";
-import { canSealSecrets, openSecret, sealSecret } from "./lib/secrets";
+import { checkRemoteUrl, type Outbound, RemoteFetchError, safeFetch } from "./lib/remoteFetch";
+import { canSealSecrets, checkKeptSecret, openSecret, sealSecret } from "./lib/secrets";
 import { putObject, type S3Target } from "./lib/sigv4";
 import { loadSnapshot } from "./lib/snapshot";
 import {
@@ -29,7 +30,7 @@ import {
   entryRows,
   exportKey,
   exportSchema,
-  jsonLines,
+  jsonLinesFiles,
   keyStamp,
 } from "./lib/warehouse";
 
@@ -39,7 +40,8 @@ import {
  * run of an environment is a full snapshot (one folder per model); later runs, on the configured
  * interval, write the changes since the last file from the change feed (lib/changes.ts). Rows
  * are flattened by apiId (lib/warehouse.ts). Runs are actions that sign their own PUTs
- * (lib/sigv4.ts) and continue in fresh actions when they run long.
+ * (lib/sigv4.ts), send them through the guarded fetch, and continue in fresh actions when they
+ * run long.
  */
 
 const SECRET_PURPOSE = "warehouse-export";
@@ -141,12 +143,16 @@ export const get = query({
   },
 });
 
-/** Creates or updates the project's export (settings:write). The secret key is sealed. */
+/**
+ * Creates or updates the project's export (settings:write, by someone who may read all of the
+ * project's content). The secret key is sealed.
+ */
 export const save = mutation({
   args: { projectId: v.id("projects"), ...settingsArgs },
   returns: v.id("warehouseExports"),
   handler: async (ctx, { projectId, secretAccessKey, ...args }) => {
     const { userId } = await requirePermission(ctx, projectId, "settings:write");
+    await assertReadsEverything(ctx, projectId, userId, "set up a data export");
     const field = (name: string, message: string) =>
       fail("VALIDATION_FAILED", message, { field: name });
     let endpoint: string;
@@ -200,6 +206,13 @@ export const save = mutation({
     const existing = await configOf(ctx, projectId);
     const secret = secretAccessKey?.trim();
     if (!secret && !existing) field("secretAccessKey", "Give the secret access key");
+    checkKeptSecret({
+      kept: !secret && existing !== null,
+      from: [existing?.endpoint],
+      to: [endpoint],
+      field: "secretAccessKey",
+      label: "The secret access key",
+    });
     if (secret && !canSealSecrets()) {
       field(
         "secretAccessKey",
@@ -395,6 +408,8 @@ export const runContext = internalQuery({
   },
 });
 
+const partName = (index: number) => `part-${String(index).padStart(5, "0")}`;
+
 interface SnapshotPage {
   groups: Record<string, ExportRow[]>;
   continueCursor: string;
@@ -481,6 +496,7 @@ export const changesPage = internalQuery({
       page = await listChanges(ctx, {
         environment,
         stages,
+        guard: null,
         ...(since ? { since } : {}),
         limit: CHANGE_PAGE,
       });
@@ -632,6 +648,40 @@ export const finishRun = internalMutation({
   },
 });
 
+const PUT_TIMEOUT_MS = 60_000;
+/** Enough of an answer for S3's error code and message. */
+const MAX_ANSWER_BYTES = 10_000;
+
+const jsonBytes = (value: unknown, indent?: number) =>
+  new TextEncoder().encode(`${JSON.stringify(value, null, indent)}\n`).buffer;
+
+/**
+ * Writes one object of the export through the guarded fetch: the endpoint's address is checked
+ * on every request, and a redirect is an error (its target isn't what was signed).
+ */
+const write = (
+  ctx: Outbound,
+  target: S3Target,
+  key: string,
+  body: ArrayBuffer,
+  contentType = "application/json",
+) =>
+  putObject(
+    (url, init) =>
+      safeFetch(ctx, url, init, {
+        timeoutMs: PUT_TIMEOUT_MS,
+        maxBytes: MAX_ANSWER_BYTES,
+        followRedirects: false,
+        truncate: true,
+      }),
+    target,
+    key,
+    body,
+    contentType,
+  );
+
+const JSON_LINES = "application/x-ndjson";
+
 /** Opens the export's secret key; a missing or unreadable one fails the run with a reason. */
 async function targetOf(config: Doc<"warehouseExports">): Promise<S3Target> {
   let secretAccessKey: string;
@@ -655,7 +705,7 @@ async function targetOf(config: Doc<"warehouseExports">): Promise<S3Target> {
  * Runs one export run for up to STEP_MS, then continues in a new action. Snapshots write
  * `schema.json`, then each page's rows as `<Model>/part-NNNNN.jsonl`, then `manifest.json`
  * and the environment's `latest.json`. Incrementals write one `changes/<day>/<from>-<to>.jsonl`
- * per page of the change feed.
+ * per page of the change feed, or `<from>-<to>-part-NNNNN.jsonl` files when it's too large.
  */
 export const runStep = internalAction({
   args: { runId: v.id("warehouseExportRuns") },
@@ -668,17 +718,8 @@ export const runStep = internalAction({
     if (!context) return null;
     const { config, environment, projectSlug } = context;
     const base = exportKey(config.prefix, projectSlug, environment.apiId);
-    const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
     try {
-      // The endpoint was checked when saved; its host is resolved and checked again before
-      // every request, so a name that later points at a private address is refused.
-      const target: S3Target = {
-        ...(await targetOf(config)),
-        beforeSend: async (url) => {
-          const vetted = await ctx.runAction(internal.outbound.vet, { url });
-          if (!vetted.ok) throw new Error(`The storage endpoint was refused: ${vetted.message}`);
-        },
-      };
+      const target = await targetOf(config);
       while (context && Date.now() < deadline) {
         const { run } = context;
         if (run.kind === "snapshot") {
@@ -687,7 +728,7 @@ export const runStep = internalAction({
             const schema = await ctx.runQuery(internal.warehouseExports.schemaFile, {
               environmentId: environment._id,
             });
-            await putObject(target, `${folder}/schema.json`, json(schema), "application/json");
+            await write(ctx, target, `${folder}/schema.json`, jsonBytes(schema, 2));
             await ctx.runMutation(internal.warehouseExports.progress, {
               runId,
               phase: "entries",
@@ -703,16 +744,19 @@ export const runStep = internalAction({
               cursor: run.cursor,
             });
             let rows = 0;
-            const files = Object.keys(page.groups).length;
-            // Parts are numbered by the run's file count: a model's numbers may skip some.
-            const partName = `part-${String(run.files).padStart(5, "0")}.jsonl`;
+            let files = 0;
             for (const [model, modelRows] of Object.entries(page.groups)) {
-              await putObject(
-                target,
-                `${folder}/${model}/${partName}`,
-                jsonLines(modelRows),
-                "application/x-ndjson",
-              );
+              for (const body of jsonLinesFiles(modelRows)) {
+                // Parts are numbered by the run's file count: a model's numbers may skip some.
+                await write(
+                  ctx,
+                  target,
+                  `${folder}/${model}/${partName(run.files + files)}.jsonl`,
+                  body,
+                  JSON_LINES,
+                );
+                files += 1;
+              }
               rows += modelRows.length;
             }
             await ctx.runMutation(internal.warehouseExports.progress, {
@@ -737,8 +781,8 @@ export const runStep = internalAction({
               /** Incremental files continue after this change feed cursor. */
               cursor: run.feedCursor ?? null,
             };
-            await putObject(target, `${folder}/manifest.json`, json(manifest), "application/json");
-            await putObject(target, `${base}/latest.json`, json(manifest), "application/json");
+            await write(ctx, target, `${folder}/manifest.json`, jsonBytes(manifest, 2));
+            await write(ctx, target, `${base}/latest.json`, jsonBytes(manifest, 2));
             await ctx.runMutation(internal.warehouseExports.progress, {
               runId,
               files: 2,
@@ -768,14 +812,19 @@ export const runStep = internalAction({
               const from = Number(run.cursor?.split(".")[1] ?? 0) + 1;
               const to = Number(page.cursor.split(".")[1]);
               const day = new Date().toISOString().slice(0, 10);
-              const name = `${String(from).padStart(12, "0")}-${String(to).padStart(12, "0")}.jsonl`;
-              await putObject(
-                target,
-                exportKey(base, "changes", day, name),
-                jsonLines(page.rows),
-                "application/x-ndjson",
-              );
-              files = 1;
+              const range = `${String(from).padStart(12, "0")}-${String(to).padStart(12, "0")}`;
+              const bodies = jsonLinesFiles(page.rows);
+              for (const body of bodies) {
+                const name = bodies.length === 1 ? range : `${range}-${partName(files)}`;
+                await write(
+                  ctx,
+                  target,
+                  exportKey(base, "changes", day, `${name}.jsonl`),
+                  body,
+                  JSON_LINES,
+                );
+                files += 1;
+              }
             }
             await ctx.runMutation(internal.warehouseExports.progress, {
               runId,
@@ -835,12 +884,7 @@ export const testConnection = action({
     });
     const key = exportKey(config.prefix, slug, "_zelto", "connection-test.json");
     try {
-      await putObject(
-        await targetOf(config),
-        key,
-        `${JSON.stringify({ at: new Date().toISOString() })}\n`,
-        "application/json",
-      );
+      await write(ctx, await targetOf(config), key, jsonBytes({ at: new Date().toISOString() }));
       return { ok: true, message: `Wrote ${config.bucket}/${key}` };
     } catch (error) {
       return { ok: false, message: errorMessage(error) };

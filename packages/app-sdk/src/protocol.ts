@@ -80,7 +80,10 @@ export interface AppContext {
   scopes: AppScope[];
   /** field and fieldCell. */
   field?: FieldContext;
-  /** The entry open in the editor (field, sidebar, entryAction), or a cell's row. */
+  /**
+   * The entry open in the editor (field, sidebar, entryAction), or a cell's row. `data` is
+   * empty without the `content:read` scope.
+   */
   entry?: { id: string | null; modelApiId: string; data: JsonObject };
   /** bulkAction: the selected entries. */
   selection?: { modelApiId: string; entryIds: string[] };
@@ -149,10 +152,13 @@ export interface Events {
 }
 export type EventName = keyof Events;
 
+/** The scope the open entry's data needs, in the context, in `entry.data` events and on request. */
+export const ENTRY_DATA_SCOPE: AppScope = "content:read";
+
 /** The scope a method needs; methods not listed need none. */
 export const METHOD_SCOPES: Partial<Record<Method, AppScope>> = {
   "field.setValue": "content:update",
-  "entry.getData": "content:read",
+  "entry.getData": ENTRY_DATA_SCOPE,
   "entry.setField": "content:update",
   "picker.entry": "content:read",
   "picker.asset": "assets:read",
@@ -397,7 +403,11 @@ export function parseContext(value: unknown): AppContext | null {
     ) {
       return null;
     }
-    context.entry = { id: entry.id, modelApiId: entry.modelApiId, data: entry.data };
+    context.entry = {
+      id: entry.id,
+      modelApiId: entry.modelApiId,
+      data: entry.data,
+    };
   }
   if (value.selection !== undefined) {
     const selection = value.selection;

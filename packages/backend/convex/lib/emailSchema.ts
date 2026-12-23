@@ -20,6 +20,7 @@ export const notificationKindV = v.union(
   v.literal("taskOverdue"),
   v.literal("taskCompleted"),
   v.literal("publishFailed"),
+  v.literal("scheduleChanged"),
   v.literal("aiBudget"),
 );
 export type NotificationKind = Infer<typeof notificationKindV>;
@@ -34,6 +35,7 @@ export const channelsV = v.object({
   taskOverdue: v.optional(channelV),
   taskCompleted: v.optional(channelV),
   publishFailed: v.optional(channelV),
+  scheduleChanged: v.optional(channelV),
   aiBudget: v.optional(channelV),
 });
 
@@ -93,6 +95,11 @@ export const emailTables = {
     key: v.string(),
     digest: v.boolean(),
     item: emailItemV,
+    /**
+     * What it says, checked again when it goes out. Absent only on rows queued before this was
+     * stored, which aren't sent.
+     */
+    notificationId: v.optional(v.id("notifications")),
   })
     .index("by_user_key", ["userId", "digest", "key"])
     .index("by_digest_user", ["digest", "userId"]),

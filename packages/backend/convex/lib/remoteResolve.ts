@@ -116,6 +116,7 @@ async function accessToken(
   if (canSealSecrets()) {
     await ctx.runMutation(internal.remoteSources.storeAccessToken, {
       sourceRowId: source._id,
+      sourceUpdatedAt: source.updatedAt,
       sealed: await sealSecret(token, purpose),
       expiresAt,
     });
@@ -177,7 +178,11 @@ async function fetchCall(
   prepared: Prepared,
   call: RemoteCall,
 ): Promise<Fetched> {
-  const headers: Record<string, string> = { Accept: "application/json", ...prepared.headers };
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "User-Agent": "Zelto-Remote/1",
+    ...prepared.headers,
+  };
   if (call.body !== undefined) headers["Content-Type"] = "application/json";
   const response = await safeFetch(
     ctx,
@@ -444,15 +449,18 @@ export function resultsText(results: Record<string, RemoteOutcome>): string {
  * fields resolve"): the first run records the calls its remote fields need, this action makes
  * them, and the query runs again with their results (each run reads one consistent snapshot).
  * A third run covers content that changed in between; whatever is still missing then resolves
- * to null with an error.
+ * to null with an error. `publicRequest` is the request when it came without a token: its
+ * semantic lookups have a limit of their own (lib/rateLimits.ts).
  */
 export async function withRemoteData<T extends { status: number; remote?: RemoteNeeds | null }>(
   ctx: ActionCtx,
   origin: string,
   run: (remoteResults: string | undefined) => Promise<T>,
+  publicRequest?: Request,
 ): Promise<T> {
   let result = await run(undefined);
   const results: Record<string, RemoteOutcome> = {};
+  let lookups = 0;
   for (let round = 0; round < 2; round++) {
     const needs = result.remote;
     if (!needs || needs.calls.length === 0) break;
@@ -462,8 +470,12 @@ export async function withRemoteData<T extends { status: number; remote?: Remote
     Object.assign(
       results,
       await resolveCalls(ctx, needs.environmentId, fetches, origin),
-      await resolveSimilarCalls(ctx, needs.environmentId, similar),
+      await resolveSimilarCalls(ctx, needs.environmentId, similar, {
+        before: lookups,
+        publicRequest,
+      }),
     );
+    lookups += similar.length;
     result = await run(resultsText(results));
   }
   return result;

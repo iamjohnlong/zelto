@@ -35,6 +35,7 @@ export interface RemoteRole {
 export interface RemoteWebhook {
   id: string;
   name: string;
+  /** Only the URL's origin for tokens that may not change settings. */
   url: string;
   enabled: boolean;
   events: string[];

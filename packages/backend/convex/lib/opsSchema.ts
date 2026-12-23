@@ -3,9 +3,9 @@ import { type Infer, v } from "convex/values";
 
 /**
  * Tables of operations (OPS-04, OPS-05): the cron heartbeat and OpenTelemetry buffer behind the
- * Health page (convex/health.ts, convex/telemetry.ts, docs/OBSERVABILITY.md), and data
- * warehouse exports (convex/warehouseExports.ts, docs/DATA-EXPORT.md). `schema.ts` spreads them
- * in.
+ * Health page (convex/health.ts, convex/telemetry.ts, docs/OBSERVABILITY.md), the upgrade jobs
+ * that have run (convex/maintenance.ts, docs/SELF-HOSTING.md), and data warehouse exports
+ * (convex/warehouseExports.ts, docs/DATA-EXPORT.md). `schema.ts` spreads them in.
  */
 
 export const exportKindV = v.union(v.literal("snapshot"), v.literal("incremental"));
@@ -22,6 +22,12 @@ export const opsTables = {
   cronHeartbeats: defineTable({
     name: v.string(),
     lastRunAt: v.number(),
+  }).index("by_name", ["name"]),
+
+  /** The one-time upgrade jobs this deployment has started (convex/maintenance.ts). */
+  upgradeJobs: defineTable({
+    name: v.string(),
+    startedAt: v.number(),
   }).index("by_name", ["name"]),
 
   /** Content API request spans waiting to be sent to the OTLP endpoint (convex/telemetry.ts). */

@@ -9,7 +9,12 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 
-import { authenticateToken, isLastUseStale, type TokenAudience } from "./lib/apiTokens";
+import {
+  authenticateToken,
+  isLastUseStale,
+  requireStage,
+  type TokenAudience,
+} from "./lib/apiTokens";
 import { countEntries, findPage } from "./lib/contentPages";
 import {
   ContentQueryError,
@@ -76,8 +81,9 @@ const STATUS: Record<string, number> = {
   CONTENT_FROZEN: 423,
   WORKFLOW_LOCKED: 423,
   WORKFLOW_REQUIRED: 409,
-  // Semantic search (docs/SEMANTIC-SEARCH.md): not set up or off; the provider failed.
+  // Semantic search (docs/SEMANTIC-SEARCH.md): not set up or off; too many; the provider failed.
   SEMANTIC_SEARCH_DISABLED: 409,
+  SEMANTIC_SEARCH_LIMITED: 429,
   SEMANTIC_SEARCH_FAILED: 502,
 };
 
@@ -206,9 +212,7 @@ function assertCan(caller: Caller, permission: Permission, stage: string) {
       `This token can't ${PERMISSION_ACTIONS[permission] ?? permission}`,
     );
   }
-  if (!caller.token.stages.includes(stage)) {
-    throw new RestError("FORBIDDEN", `This token can't read the ${stage} stage`);
-  }
+  requireStage(caller.token, stage);
 }
 
 const paramsV = v.record(v.string(), v.string());
@@ -330,15 +334,13 @@ async function scopeOf(
         ? caller.token.stages.includes(readStage)
         : (caller.publicModels[modelApiId]?.includes(readStage) ?? false),
     // Content permissions of the token (lib/contentRules.ts); public reads have none.
-    ...(caller.token
-      ? {
-          guard: await contentGuard(ctx, {
-            environment: caller.environment,
-            principal: { kind: "token", tokenId: caller.token._id },
-            snapshot,
-          }),
-        }
-      : {}),
+    guard: caller.token
+      ? await contentGuard(ctx, {
+          environment: caller.environment,
+          principal: { kind: "token", tokenId: caller.token._id },
+          snapshot,
+        })
+      : null,
   };
 }
 
@@ -595,8 +597,14 @@ export const write = internalMutation({
       const locale = params.locale ?? environment.defaultLocale;
       const singleton = model.kind === "singleton";
       const target = { environment, userId };
-      // The entry a write returns, read fresh from `stage`, with `extra` fields beside `data`.
+      // Every write works on the draft: changes it, publishes it or answers it.
+      requireStage(caller.token, DRAFT);
+      // The entry a write returns, read fresh from `stage`, with `extra` fields beside `data`;
+      // a token that can't read content gets its id only.
       const result = async (status: number, entryId: string, stage: string, extra = {}) => {
+        if (!caller.token.permissions.includes("content:read")) {
+          return ok(status, { data: { id: entryId }, ...extra });
+        }
         const scope = await scopeOf(ctx, caller, stage, localeChain(environment, locale));
         const view = await findEntries(scope, model, whereKeys(model, snapshot), {
           where: { id: entryId },
@@ -628,7 +636,7 @@ export const write = internalMutation({
           return await result(200, entry._id, to, { unchanged: revision === entry.revision });
         }
         const from = typeof options.from === "string" ? options.from : PUBLISHED;
-        assertCan(caller, "content:publish", DRAFT);
+        assertCan(caller, "content:publish", from);
         const entry = await existing(from);
         await unpublishEntry(ctx, { ...target, entry, fromStage: from, locales });
         return await result(200, entry._id, DRAFT);

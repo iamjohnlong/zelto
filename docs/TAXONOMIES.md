@@ -22,7 +22,7 @@ Entries store term ids, so renaming or moving a term keeps every tag. Deleting a
 
 A taxonomy field must be `filterable`, because its terms are indexed (see below). Writes accept a term's apiId or its id; apiIds are stored as ids.
 
-**Deleting a term** also deletes every term below it. The delete is refused while any entry is tagged with one of those terms, or while a field's subtree starts at one of them. `taxonomies.usage` reports what's using a term.
+**Deleting a term** also deletes every term below it. The delete is refused while any entry is tagged with one of those terms, or while a field's subtree starts at one of them. `taxonomies.usage` reports what's using a term; how many entries are tagged is `null` for a role that can't read all of them.
 
 **API.**
 
@@ -49,11 +49,11 @@ Mark a model `hierarchical` (models only, not singletons or components) and its 
 
 On a hierarchical model, `parent`, `children`, `ancestors` and `path` are reserved field names.
 
-- **Structure isn't staged.** `hierarchy.move({ entryId, parentId, index })` takes effect in every stage at once. A move is refused when it would put an entry under itself or one of its descendants, or nest it deeper than 32 levels.
+- **Structure isn't staged.** `hierarchy.move({ entryId, parentId, index })` takes effect in every stage at once. It takes `content:update`: a role with [content rules](./PERMISSIONS.md#content-rules) must be allowed to update the entry in every locale and to read the new parent, and a workflow step that locks the entry keeps it in place. The entries below it move along without checks of their own. A move is refused when it would put an entry under itself or one of its descendants, or nest it deeper than 32 levels.
 - **Deleting.** An entry that has children can't be deleted or trashed until they've been moved or deleted.
 - **Turning a hierarchy off** is destructive: every entry goes back to the top level.
 
-**Paths.** The model's first single `slug` field builds paths. An entry's path is `/` followed by the slugs of its ancestors and its own slug (`/docs/guides/install`), read in the same stage (and locale, for a localized slug). An entry has a path in a stage only when it and every ancestor are in that stage and have a slug. So an unpublished parent hides its children's published paths.
+**Paths.** The model's first single `slug` field builds paths. An entry's path is `/` followed by the slugs of its ancestors and its own slug (`/docs/guides/install`), read in the same stage (and locale, for a localized slug). An entry has a path in a stage only when it and every ancestor are in that stage and have a slug. So an unpublished parent hides its children's published paths. A limited role sees a path only when it can read the entry and every ancestor, with their slugs; the tree, breadcrumbs and child counts leave out entries it can't read.
 
 **Consistency.** Hierarchy data is indexed per document in `fieldIndex` under the reserved field ids `sys:parent`, `sys:ancestor` and `sys:path`. The entry's own rows change in the same transaction as the write. When an entry's path changes (a slug edit, a publish or unpublish, a move), its descendants are rebuilt by a batched background job (`hierarchy.rebuildSubtree`), so their paths catch up within moments rather than atomically.
 

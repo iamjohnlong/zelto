@@ -1,11 +1,12 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
-import { requirePermission } from "./lib/access";
+import { actingFor, requirePermission } from "./lib/access";
 import { listAliases } from "./lib/environments";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { isLockedDown } from "./lib/persistedQueries";
+import { publishableStages } from "./lib/stages";
 import { createApiToken, revokeApiToken, TOKEN_PERMISSIONS } from "./lib/tokenAdmin";
 
 /**
@@ -53,7 +54,7 @@ const SCOPE_LABEL: Record<keyof typeof PLAYGROUND_SCOPES, string> = {
 
 export const MIN_TOKEN_MINUTES = 5;
 export const MAX_TOKEN_MINUTES = 24 * 60;
-/** Live temporary tokens one member may hold in a project. */
+/** Live temporary tokens one member may hold in a project: one more ends the oldest. */
 export const MAX_LIVE_TOKENS = 10;
 const PURGE_BATCH = 100;
 
@@ -232,14 +233,25 @@ export const createToken = mutation({
       .query("playgroundTokens")
       .withIndex("by_user_project", (q) => q.eq("userId", userId).eq("projectId", projectId))
       .take(MAX_LIVE_TOKENS * 2);
-    if (mine.filter((row) => row.expiresAt > now).length >= MAX_LIVE_TOKENS) {
-      fail("CONFLICT", `You have ${MAX_LIVE_TOKENS} temporary tokens here: revoke one first`);
+    const live = mine.filter((row) => row.expiresAt > now);
+    for (const row of live.slice(0, Math.max(0, live.length - MAX_LIVE_TOKENS + 1))) {
+      const token = await ctx.db.get(row.tokenId);
+      if (token) {
+        await revokeApiToken(ctx, { kind: "user", userId, permissions: held }, token, "limit");
+      }
+      await ctx.db.delete(row._id);
     }
     const preset = PLAYGROUND_SCOPES[scope];
     // The read-only scopes are exactly what they say; the wider ones stop at the creator's own.
+    // Publishing is one of them only where they may publish to some stage here.
+    const publishes = (await publishableStages(ctx, environment, userId)).length > 0;
     const permissions =
       scope === "write" || scope === "manage"
-        ? preset.permissions.filter((permission) => held.some((own) => own === permission))
+        ? preset.permissions.filter(
+            (permission) =>
+              held.some((own) => own === permission) &&
+              (permission !== "content:publish" || publishes),
+          )
         : [...preset.permissions];
     const stages =
       preset.stages === "published"
@@ -252,7 +264,13 @@ export const createToken = mutation({
       { kind: "user", userId, permissions: held },
       environment,
       alias ?? null,
-      { name, permissions, stages, expiresAt },
+      {
+        name,
+        permissions,
+        stages,
+        expiresAt,
+        actsFor: await actingFor(ctx, projectId, userId),
+      },
     );
     await ctx.db.insert("playgroundTokens", {
       projectId,

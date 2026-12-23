@@ -13,7 +13,12 @@ import { generateText, jsonSchema, Output } from "ai";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, type MutationCtx } from "./_generated/server";
+import {
+  internalAction,
+  internalMutation,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { permissionsOf, requirePermission } from "./lib/access";
 import { agentFields, PRESETS } from "./lib/agentPresets";
 import {
@@ -22,6 +27,7 @@ import {
   rescheduleAgent,
   scheduledEntries,
   startAgentRun,
+  suggestionAccess,
 } from "./lib/agentRuns";
 import {
   type AgentRunStatus,
@@ -44,7 +50,7 @@ import {
 import { aiModel, meteredModel, modelFor } from "./lib/ai";
 import { audit } from "./lib/audit";
 import { brandInstructionsFor, loadBrandKit } from "./lib/brandKit";
-import { actorGuard } from "./lib/contentRules";
+import { actorGuard, assertFieldsVisible, withoutHiddenFields } from "./lib/contentRules";
 import { describeEntry, localeChain } from "./lib/entryView";
 import { DRAFT } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
@@ -52,6 +58,7 @@ import { mutation, query } from "./lib/functions";
 import { EMPTY_GLOSSARY } from "./lib/glossary";
 import { locateInner, withInnerValues } from "./lib/itemPaths";
 import { logEvent } from "./lib/log";
+import { actorPermissions } from "./lib/publishing";
 import { getModelByApiId, loadSnapshot } from "./lib/snapshot";
 import { fieldTermChoices, getTerm, subtreeTerms } from "./lib/taxonomies";
 import { usernamesOf } from "./lib/users";
@@ -103,6 +110,8 @@ export const start = mutation({
     const { userId } = await requirePermission(ctx, environment.projectId, "content:update");
     const agent = await loadAgent(ctx, environment, args.preset);
     const snapshot = await loadSnapshot(ctx, environment._id);
+    // Content permissions: agents only read what the person may read (lib/contentRules.ts).
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
     const { target } = args;
     let entries: Doc<"entries">[] = [];
     let scope: string;
@@ -151,6 +160,11 @@ export const start = mutation({
       entries = rows;
       scope = view ? `View “${view.name}”` : `All ${model.displayName} entries`;
       if (view) {
+        assertFieldsVisible(
+          guard,
+          model,
+          view.config.filters.map((filter) => filter.field),
+        );
         // Taxonomy filters on `@<termId>`: the term and every term below it.
         const within = new Map<string, Set<string>>();
         for (const filter of view.config.filters) {
@@ -163,25 +177,20 @@ export const start = mutation({
         const chain = localeChain(environment, environment.defaultLocale);
         const matching: Doc<"entries">[] = [];
         for (const entry of rows) {
-          const described = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain });
-          if (
-            described &&
-            view.config.filters.every((filter) => matchesFilter(model, described, filter, within))
-          ) {
+          const read = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain, guard });
+          if (read && view.config.filters.every((f) => matchesFilter(model, read, f, within))) {
             matching.push(entry);
           }
         }
         entries = matching;
       }
     }
-    // Content permissions: agents only read what the person may read (lib/contentRules.ts).
-    const guard = await actorGuard(ctx, environment, userId, snapshot);
     if (guard.limitsRead) {
       const chain = localeChain(environment, environment.defaultLocale);
       const readable: Doc<"entries">[] = [];
       for (const entry of entries) {
-        const described = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain });
-        if (described && guard.view(described)) readable.push(entry);
+        const read = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain, guard });
+        if (read) readable.push(entry);
       }
       entries = readable;
     }
@@ -286,15 +295,61 @@ const runV = v.object({
   processed: v.number(),
   suggestions: v.number(),
   findings: v.number(),
-  /** Suggestions and findings still waiting for a decision (at most 1000 counted). */
+  /**
+   * Suggestions and findings still waiting for a decision, of what the caller can read: at most
+   * 1000 counted, and 300 over all the runs returned for a role limited to some content.
+   */
   pending: v.number(),
-  /** Of those, how many "Approve all" would approve: with a value, valid, not failed before. */
+  /** Of those, how many "Approve all" would approve: valid, not held back, the caller's to write. */
   approvable: v.number(),
   usage: tokenUsageV,
   errors: v.array(v.object({ entryId: v.optional(v.id("entries")), message: v.string() })),
+  /** How many more errors there were, about entries the caller can't read. */
+  hiddenErrors: v.number(),
   error: v.optional(v.string()),
   finishedAt: v.optional(v.number()),
 });
+
+/** How many waiting suggestions are counted per run, and in all for a role limited to some content. */
+const COUNTED = 1000;
+const COUNTED_LIMITED = 300;
+
+/**
+ * What a run says about single entries, for `userId`: its waiting suggestions as they may read and
+ * approve them, and its errors, those about entries they can't read only as a number.
+ */
+async function runReader(ctx: QueryCtx, environment: Doc<"environments">, userId: string) {
+  const access = await suggestionAccess(ctx, environment, userId);
+  // Judging a limited role's access reads each suggestion's and error's entry.
+  let left = access.limited ? COUNTED_LIMITED : Number.POSITIVE_INFINITY;
+  return async (run: Doc<"agentRuns">) => {
+    const rows =
+      left > 0
+        ? await ctx.db
+            .query("agentSuggestions")
+            .withIndex("by_run_status", (q) => q.eq("runId", run._id).eq("status", "pending"))
+            .take(Math.min(COUNTED, left))
+        : [];
+    left -= rows.length;
+    let pending = 0;
+    let approvable = 0;
+    for (const row of rows) {
+      if (!(await access.reads(row))) continue;
+      pending += 1;
+      if (isApprovable(row) && (await access.writes(row))) approvable += 1;
+    }
+    const errors: typeof run.errors = [];
+    for (const error of run.errors) {
+      if (error.entryId !== undefined) {
+        if (left <= 0) continue;
+        left -= 1;
+        if (!(await access.readsEntry(error.entryId))) continue;
+      }
+      errors.push(error);
+    }
+    return { pending, approvable, errors, hiddenErrors: run.errors.length - errors.length };
+  };
+}
 
 /** The environment's recent runs, newest first. */
 export const list = query({
@@ -303,7 +358,7 @@ export const list = query({
   handler: async (ctx, args) => {
     const environment = await ctx.db.get(args.environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
     const runs = await ctx.db
       .query("agentRuns")
       .withIndex("by_env", (q) => q.eq("environmentId", environment._id))
@@ -313,35 +368,30 @@ export const list = query({
       ctx,
       runs.map((run) => run.startedBy),
     );
-    return await Promise.all(
-      runs.map(async (run) => {
-        const pending = await ctx.db
-          .query("agentSuggestions")
-          .withIndex("by_run_status", (q) => q.eq("runId", run._id).eq("status", "pending"))
-          .take(1000);
-        return {
-          _id: run._id,
-          _creationTime: run._creationTime,
-          preset: run.preset,
-          agentName: PRESETS[run.preset].name,
-          trigger: run.trigger,
-          startedBy: run.startedBy,
-          startedByName: names.get(run.startedBy) ?? null,
-          scope: run.scope,
-          status: run.status,
-          total: run.entryIds.length,
-          processed: run.processed,
-          suggestions: run.suggestions,
-          findings: run.findings,
-          pending: pending.length,
-          approvable: pending.filter(isApprovable).length,
-          usage: run.usage,
-          errors: run.errors,
-          ...(run.error ? { error: run.error } : {}),
-          ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
-        };
-      }),
-    );
+    const asSeen = await runReader(ctx, environment, userId);
+    const views: (typeof runV.type)[] = [];
+    for (const run of runs) {
+      views.push({
+        _id: run._id,
+        _creationTime: run._creationTime,
+        preset: run.preset,
+        agentName: PRESETS[run.preset].name,
+        trigger: run.trigger,
+        startedBy: run.startedBy,
+        startedByName: names.get(run.startedBy) ?? null,
+        scope: run.scope,
+        status: run.status,
+        total: run.entryIds.length,
+        processed: run.processed,
+        suggestions: run.suggestions,
+        findings: run.findings,
+        ...(await asSeen(run)),
+        usage: run.usage,
+        ...(run.error ? { error: run.error } : {}),
+        ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
+      });
+    }
+    return views;
   },
 });
 
@@ -352,11 +402,10 @@ export const get = query({
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
     if (!run) return null;
-    await requirePermission(ctx, run.projectId, "content:read");
-    const pending = await ctx.db
-      .query("agentSuggestions")
-      .withIndex("by_run_status", (q) => q.eq("runId", run._id).eq("status", "pending"))
-      .take(1000);
+    const { userId } = await requirePermission(ctx, run.projectId, "content:read");
+    const environment = await ctx.db.get(run.environmentId);
+    if (!environment) return null;
+    const asSeen = await runReader(ctx, environment, userId);
     const names = await usernamesOf(ctx, [run.startedBy]);
     return {
       _id: run._id,
@@ -372,10 +421,8 @@ export const get = query({
       processed: run.processed,
       suggestions: run.suggestions,
       findings: run.findings,
-      pending: pending.length,
-      approvable: pending.filter(isApprovable).length,
+      ...(await asSeen(run)),
       usage: run.usage,
-      errors: run.errors,
       ...(run.error ? { error: run.error } : {}),
       ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
     };
@@ -419,8 +466,10 @@ function assetIdsIn(
 
 /**
  * Marks the run running and loads its next batch: the entries (their drafts per locale), the
- * agent's settings and what it needs besides (brand kit, glossary, terms, assets). Null when the
- * run was cancelled or is gone.
+ * agent's settings and what it needs besides (brand kit, glossary, terms, assets). The agent
+ * reads as whoever started the run, with the access they have now: entries, locales and fields
+ * they can't read are left out, and a run whose starter can't edit any more stops. Null when the
+ * run was cancelled, stopped or is gone.
  */
 export const claimBatch = internalMutation({
   args: { runId: v.id("agentRuns") },
@@ -437,34 +486,41 @@ export const claimBatch = internalMutation({
       });
       return null;
     }
+    const permissions = await actorPermissions(ctx, environment, run.startedBy);
+    if (!permissions?.includes("content:update")) {
+      await ctx.db.patch(run._id, {
+        status: "failed",
+        error: "Whoever started this run can't edit content here any more",
+        finishedAt: Date.now(),
+      });
+      return null;
+    }
     if (run.status === "queued") await ctx.db.patch(run._id, { status: "running" });
-    const snapshot = await loadSnapshot(ctx, environment._id);
+    const full = await loadSnapshot(ctx, environment._id);
+    const guard = await actorGuard(ctx, environment, run.startedBy, full);
+    // What the agent works with; entries are read by the full schema, which rules may test.
+    const snapshot = withoutHiddenFields(guard, full);
     const slice = run.entryIds.slice(run.processed, run.processed + PRESETS[run.preset].batchSize);
     const wanted = new Set([environment.defaultLocale, ...agent.targetLocales]);
     const entries: Batch["entries"] = [];
     for (const entryId of slice) {
       const entry = await ctx.db.get(entryId);
       if (!entry || entry.deletedAt !== undefined) continue;
-      const first = await describeEntry(ctx, {
-        entry,
-        snapshot,
-        stage: DRAFT,
-        chain: [environment.defaultLocale],
-      });
+      const read = (locale: string) =>
+        describeEntry(ctx, { entry, snapshot: full, stage: DRAFT, chain: [locale], guard });
+      const first = await read(environment.defaultLocale);
       if (!first) continue;
       const data: Record<string, ApiData> = { [environment.defaultLocale]: first.data };
-      for (const locale of environment.locales) {
-        const needed = wanted.has(locale.code) || first.localizations.includes(locale.code);
-        if (!needed || data[locale.code]) continue;
-        const view = await describeEntry(ctx, {
-          entry,
-          snapshot,
-          stage: DRAFT,
-          chain: [locale.code],
-        });
-        if (view) data[locale.code] = view.data;
+      const unreadable: string[] = [];
+      for (const { code } of environment.locales) {
+        const needed = wanted.has(code) || first.localizations.includes(code);
+        if (!needed || data[code]) continue;
+        const view = await read(code);
+        if (view) data[code] = view.data;
+        else unreadable.push(code);
       }
-      entries.push({ id: entry._id, modelId: entry.modelId, updatedAt: entry.updatedAt, data });
+      const { _id: id, modelId, updatedAt } = entry;
+      entries.push({ id, modelId, updatedAt, data, unreadable });
     }
 
     const terms: AgentContext["terms"] = {};
@@ -706,6 +762,7 @@ export const recordBatch = internalMutation({
               snapshot,
               stage: DRAFT,
               chain: [draft.locale],
+              guard: null,
             });
             current = view?.data ?? {};
             drafted.set(draft.locale, current);

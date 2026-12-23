@@ -107,6 +107,12 @@ export const ssoTables = {
     emails: v.array(scimEmailV),
     /** The primary email, lowercased: SSO links a first sign-in to this user by it. */
     email: v.optional(v.string()),
+    /**
+     * The IdP hasn't sent its `userName` for the account yet (an instance owner linked it, or the
+     * IdP only patched other attributes): until then SCIM also finds it by a verified email
+     * (convex/scim.ts).
+     */
+    awaitingSync: v.optional(v.literal(true)),
     active: v.boolean(),
     /** Set by DELETE: the resource is gone for SCIM, the user stays deactivated. */
     deletedAt: v.optional(v.number()),

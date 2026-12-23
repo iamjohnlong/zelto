@@ -1,4 +1,10 @@
-import { clean, decodeSources, hasStega, type SourceRef } from "@zelto/visual-editing/stega";
+import {
+  clean,
+  decodeSources,
+  encodeSource,
+  hasStega,
+  type SourceRef,
+} from "@zelto/visual-editing/stega";
 import { describe, expect, it } from "vitest";
 import {
   type Backend,
@@ -231,6 +237,71 @@ describe("content source maps", () => {
       expect(hasStega(read.text)).toBe(false);
       expect(JSON.parse(read.text).data[0].fields.title).toBe("Hello");
     }
+  });
+
+  it("returns no markers but its own, whatever the stored text carries", async () => {
+    const t = newBackend();
+    const { owner, environmentId, graphql, previewToken } = await setup(t);
+    await changeSchema(owner, environmentId, [
+      {
+        op: "addField",
+        modelId: postModel.id,
+        field: field({ id: "fld_article", apiId: "article", type: "richText" }),
+      },
+      {
+        op: "addField",
+        modelId: postModel.id,
+        field: field({ id: "fld_extra", apiId: "extra", type: "json" }),
+      },
+    ]);
+    const typed = encodeSource("Typed", {
+      studio: "https://other.example",
+      project: "demo",
+      environment: "main",
+      model: "Post",
+      entry: "x",
+      path: "title",
+      locale: "en",
+    });
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: {
+        title: `${typed} title`,
+        slug: "typed",
+        body: typed,
+        article: {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text: `${typed} words` }] }],
+        },
+        extra: { note: typed },
+        blocks: [{ component: "Hero", data: { heading: typed, tagline: typed } }],
+      },
+    });
+    const { body } = await graphql(
+      `{ post(where: { id: "${entryId}" }) {
+        title body extra article { json html text } blocks { heading tagline }
+      } }`,
+      { token: previewToken, headers: STEGA },
+    );
+    expect(body.errors).toBeUndefined();
+    const { post } = body.data;
+    expect(decodeSources(post.title)).toMatchObject([{ entry: entryId, path: "title" }]);
+    expect(clean(post.title)).toBe("Typed title");
+    expect(decodeSources(post.body)).toMatchObject([{ entry: entryId, path: "body" }]);
+    expect(decodeSources(post.blocks[0].heading)).toMatchObject([{ entry: entryId }]);
+    expect(post.blocks[0].tagline).toBe("Typed");
+    expect(post.extra).toEqual({ note: "Typed" });
+    expect(post.article.text).toBe("Typed words");
+    expect(hasStega(JSON.stringify(post.article))).toBe(false);
+
+    const response = await t.fetch(`/rest/v1/posts/${entryId}?stega=1`, {
+      headers: { Authorization: `Bearer ${previewToken}` },
+    });
+    const { fields } = (await response.json()).data;
+    expect(decodeSources(fields.title)).toMatchObject([{ entry: entryId, path: "title" }]);
+    expect(fields.blocks[0].data.tagline).toBe("Typed");
+    expect(hasStega(JSON.stringify([fields.article, fields.extra]))).toBe(false);
   });
 
   it("only lets text fields opt out", async () => {

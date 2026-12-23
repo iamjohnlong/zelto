@@ -63,7 +63,10 @@ export function createFieldState(sdk: AppSdk): {
   };
 }
 
-/** The open entry's data (API values by apiId), live as it's edited; empty elsewhere. */
+/**
+ * The open entry's data (API values by apiId), live as it's edited. Empty without an open entry
+ * or the `content:read` scope.
+ */
 export function createEntryData(sdk: AppSdk): Accessor<JsonObject> {
   return fromEvent(sdk, "entry.data", () => sdk.entry?.data() ?? {});
 }

@@ -118,6 +118,8 @@ const es: Messages = {
   "activityFeed.variant.unpublish":
     "retiró {hasVariant, select, yes {la variante {variant}} other {una variante}} de {stage}",
   "activitySection.aUser": "un usuario",
+  "activitySection.accountLinkedToScim": "Cuenta vinculada a SCIM",
+  "activitySection.accountUnlinkedFromScim": "Cuenta desvinculada de SCIM",
   "activitySection.activityFilters": "Filtros de actividad",
   "activitySection.actor": "Autor",
   "activitySection.added": "añadió {added}",
@@ -125,6 +127,8 @@ const es: Messages = {
   "activitySection.changedTheGroup": "cambió el grupo{displayName}{value}",
   "activitySection.changedTheStudiosTheme": "cambió el tema de Studio",
   "activitySection.couldntExportTheActivity": "No se pudo exportar la actividad",
+  "activitySection.createdAPasswordResetLink":
+    "creó un enlace para restablecer la contraseña de {target}",
   "activitySection.createdTheGroup": "creó el grupo{displayName}{value}",
   "activitySection.createdTheScimToken": "creó el token SCIM{name}",
   "activitySection.deactivated": "desactivó a {target}{value}",
@@ -140,14 +144,19 @@ const es: Messages = {
   "activitySection.identityProvider": " (proveedor de identidad)",
   "activitySection.joinedWithSso": "se unió con SSO{value}",
   "activitySection.jsonLines": "JSON Lines",
+  "activitySection.freedTheUsername":
+    "liberó el nombre de usuario {from}; esa cuenta ahora es {to}",
   "activitySection.last24Hours": "Últimas 24 horas",
   "activitySection.last30Days": "Últimos 30 días",
   "activitySection.last7Days": "Últimos 7 días",
+  "activitySection.linkedToScim": "vinculó a {target} con SCIM",
   "activitySection.madeSignUpsInviteOnly": "limitó los registros a invitaciones",
   "activitySection.nothingMatchesTheseFilters": "Nada coincide con estos filtros",
   "activitySection.nothingRecordedYet": "Aún no hay nada registrado",
   "activitySection.openedSignUpsToAnyone": "abrió los registros a cualquiera",
   "activitySection.organizationPage": " (página Organización)",
+  "activitySection.passwordReset": "Contraseña restablecida",
+  "activitySection.passwordResetLinkCreated": "Enlace para restablecer la contraseña creado",
   "activitySection.provisioned": "aprovisionó a {userName}",
   "activitySection.reactivated": "reactivó a {target}",
   "activitySection.removed": "quitó {removed}",
@@ -159,6 +168,7 @@ const es: Messages = {
   "activitySection.scimToken2": "{name} (token SCIM)",
   "activitySection.scimTokenCreated": "Token SCIM creado",
   "activitySection.scimTokenRevoked": "Token SCIM revocado",
+  "activitySection.setANewPasswordWithAResetLink": "estableció una contraseña nueva con un enlace",
   "activitySection.showDetails": "Mostrar detalles",
   "activitySection.signUpsChanged": "Registros cambiados",
   "activitySection.signedInWithSso": "Inicio de sesión con SSO",
@@ -177,6 +187,7 @@ const es: Messages = {
   "activitySection.time": "Hora",
   "activitySection.tryAnotherActionPersonOrTime":
     "Prueba con otra acción, persona o intervalo de tiempo.",
+  "activitySection.unlinkedFromScim": "desvinculó a {target} de SCIM",
   "activitySection.updated": "actualizó a {target}",
   "activitySection.user": "Usuario",
   "activitySection.userDeactivated": "Usuario desactivado",
@@ -184,6 +195,7 @@ const es: Messages = {
   "activitySection.userProvisioned": "Usuario aprovisionado",
   "activitySection.userReactivated": "Usuario reactivado",
   "activitySection.userUpdated": "Usuario actualizado",
+  "activitySection.usernameFreed": "Nombre de usuario liberado",
   "activitySection.what": "Qué",
   "activitySection.with": " con {members, plural, one {# miembro} other {# miembros}}",
   "addToReleaseDialog.aReleasePublishesAndUnpublishesIts":
@@ -452,9 +464,12 @@ const es: Messages = {
   "apiTokensSection.createOneForEachSiteOr":
     "Crea uno por cada sitio o aplicación que lea contenido de {displayName}, para poder revocarlos uno a uno.",
   "apiTokensSection.createToken": "Crear token",
+  "apiTokensSection.createdBy": "Creado por {name}",
+  "apiTokensSection.createdWithToken": "Creado con el token {name}",
   "apiTokensSection.editCustomRolesForTheCli": "Editar roles personalizados (para la CLI)",
   "apiTokensSection.endpointCopied": "Endpoint copiado",
   "apiTokensSection.endpoints": "Endpoints",
+  "apiTokensSection.everyStage": "Todas las etapas",
   "apiTokensSection.expired": "Caducado",
   "apiTokensSection.follows": "Sigue a {alias}",
   "apiTokensSection.forTheCli": "{label} (para la CLI)",
@@ -467,6 +482,7 @@ const es: Messages = {
   "apiTokensSection.mcp": "MCP · {value}",
   "apiTokensSection.noApiTokensYet": "Aún no hay tokens de API",
   "apiTokensSection.nothingReadOnly": "Nada (solo lectura)",
+  "apiTokensSection.publishTo": "Publicar en {stages}",
   "apiTokensSection.publishedAndDraftContentPreview":
     "Contenido publicado y borradores (vista previa)",
   "apiTokensSection.publishedContent": "Contenido publicado",
@@ -492,12 +508,34 @@ const es: Messages = {
   "apiTokensSection.writes": "Escrituras",
   "appFrame.chooseFor": "Elegir para {name}",
   "appFrame.hasNoPageHere": "{name} no tiene página aquí",
+  "appFrame.tableCellsCantOpenDialogs": "Una app en una celda de tabla no puede abrir diálogos",
   "appFrame.theContentApiUrlIsntConfigured": "La URL de la Content API no está configurada",
   "appFrame.theresNoModel": "No existe el modelo {apiId}",
   "appFrame.theresNoModel2": "No existe el modelo {modelApiId}",
+  "appFrame.toastFrom": "{name}: {message}",
+  "appOverlays.fromTheApp": "De la app {name}",
   "appPage.appNotFound": "Aplicación no encontrada",
   "appPage.itMayHaveBeenUninstalledOr":
     "Puede que se haya desinstalado o que no esté disponible en este entorno.",
+  "appScope.description.assets:read":
+    "Elegir recursos en el selector de recursos del Studio. No da acceso mediante la API.",
+  "appScope.description.content:create": "Borradores nuevos, mediante la API de contenido.",
+  "appScope.description.content:delete":
+    "Mover entradas a la papelera, mediante la API de contenido.",
+  "appScope.description.content:publish":
+    "Publicar y despublicar entradas, mediante la API de contenido.",
+  "appScope.description.content:read":
+    "Entradas en todas las etapas y recursos, mediante la API de contenido.",
+  "appScope.description.content:update":
+    "Los campos de la entrada abierta y los borradores mediante la API de contenido.",
+  "appScope.description.schema:read": "Modelos, campos y enumeraciones.",
+  "appScope.label.assets:read": "Elegir recursos",
+  "appScope.label.content:create": "Crear entradas",
+  "appScope.label.content:delete": "Eliminar entradas",
+  "appScope.label.content:publish": "Publicar",
+  "appScope.label.content:read": "Leer contenido",
+  "appScope.label.content:update": "Cambiar borradores",
+  "appScope.label.schema:read": "Leer el esquema",
   "appShell.account": "Cuenta: {name}",
   "appShell.allProjects": "Todos los proyectos",
   "appShell.currentTheme": "Tema actual",
@@ -558,6 +596,8 @@ const es: Messages = {
     "El token de API de la aplicación, para su propio servidor. Cópialo ahora: no se vuelve a mostrar.",
   "appsSection.theAppsManifestJsonItsFetched":
     "El manifest.json de la aplicación. Lo obtiene el servidor, que rechaza direcciones privadas salvo que el despliegue las permita (desarrollo local).",
+  "appsSection.theCurrentTokenStopsWorking":
+    "El token actual y las sesiones de la app dejan de funcionar.",
   "appsSection.uninstall": "¿Desinstalar {name}?",
   "appsSection.uninstall2": "Desinstalar",
   "appsSection.uninstall3": "Desinstalar {name}",
@@ -572,6 +612,7 @@ const es: Messages = {
     "Cualquiera con su URL puede abrir el archivo. La URL no cambia al reemplazarlo.",
   "assetDetail.assetNotFound": "Recurso no encontrado",
   "assetDetail.assetSaved": "Recurso guardado",
+  "assetDetail.changesWhoCanOpenThisFile": "Esto cambia quién puede abrir el archivo.",
   "assetDetail.clickTheImageToMoveIt": "Haz clic en la imagen para moverlo.",
   "assetDetail.clickTheImageToSetA":
     "Haz clic en la imagen para fijar un punto focal para los recortes.",
@@ -909,6 +950,7 @@ const es: Messages = {
   "auditSection.removedADeletedEntryFromThe":
     "quitó una entrada eliminada del lanzamiento{name}{value}",
   "auditSection.removedAMember": "quitó a un miembro",
+  "auditSection.removedAnEntryFromTheRelease": "quitó una entrada del lanzamiento{name}",
   "auditSection.removedThePreviewUrl": "quitó la URL de vista previa{name}",
   "auditSection.reorderedTheStages": "reordenó las etapas",
   "auditSection.replacedTheFileOf": "reemplazó el archivo de{fileName}",
@@ -1101,8 +1143,6 @@ const es: Messages = {
   "authProviders.emailLink": "Enlace por correo",
   "authProviders.enterAValidEmailAddress": "Escribe una dirección de correo válida.",
   "authProviders.incorrectUsernameOrPassword": "Nombre de usuario o contraseña incorrectos.",
-  "authProviders.noAccountExistsWithThatUsername":
-    "No existe ninguna cuenta con ese nombre de usuario.",
   "authProviders.openTheSignInLinkIn":
     "Abre el enlace de inicio de sesión en el navegador donde lo pediste.",
   "authProviders.passkey": "Llave de acceso",
@@ -1130,6 +1170,8 @@ const es: Messages = {
     "Esta cuenta está desactivada. Pide a un administrador que la reactive.",
   "authProviders.thisIsYourOnlyPasskeyAdd":
     "Es tu única llave de acceso; añade otra antes de quitarla.",
+  "authProviders.thisResetLinkNoLongerWorks":
+    "Este enlace ya no funciona. Quizá ya se usó, se sustituyó o caducó: pide uno nuevo a un propietario de la instancia.",
   "authProviders.tooManyAttemptsTryAgainIn":
     "Demasiados intentos. Inténtalo de nuevo en un minuto.",
   "authProviders.usernameAndPassword": "Nombre de usuario y contraseña",
@@ -1375,6 +1417,8 @@ const es: Messages = {
   "commandMenu.semantic": "Semántica",
   "commandMenu.semanticSearchFailed": "Falló la búsqueda semántica: {message}",
   "commandMenu.starred": "Destacados",
+  "commandMenu.theTextIsSentToTheEmbeddingProvider":
+    "Con la búsqueda semántica activada, lo que se escribe se envía al proveedor de embeddings.",
   "commandMenu.toNavigate": "<kbd>↑</kbd><kbd2>↓</kbd2>para navegar",
   "commandMenu.toOpen": "<kbd>↵</kbd>para abrir",
   "commandMenu.tryAnEntryTitleAModel":
@@ -1468,6 +1512,8 @@ const es: Messages = {
   "common.empty": "Vacío",
   "common.endpoint": "Endpoint",
   "common.enterAName": "Escribe un nombre",
+  "common.enterItAgainForTheNew":
+    "El valor guardado pertenece a otra dirección. Vuelve a escribirlo para usarlo con la nueva.",
   "common.entries": "Entradas",
   "common.entry": "entrada",
   "common.entry2": "Entrada",
@@ -1890,6 +1936,10 @@ const es: Messages = {
     "Un espacio a pantalla completa: la conversación junto a una vista previa en vivo de la entrada abierta.",
   "copilotLayout.writingShort": "Escritura",
   "copilotModels.modelShown": "Modelo: {model}",
+  "copilotModels.notAllowedNextUses":
+    "Este proyecto ya no permite el modelo de este chat. Tu próximo mensaje usará {model}.",
+  "copilotModels.notAllowedPickAnother":
+    "Este proyecto ya no permite el modelo de este chat. Elige otro modelo o empieza un chat nuevo.",
   "copilotModels.startANewChatForOther":
     "Esta conversación es con {provider}. Empieza un chat nuevo para usar otro proveedor.",
   "copilotWriting.addOneToSeeTheEntry":
@@ -2091,6 +2141,8 @@ const es: Messages = {
   "dataExportSection.scheduledExportsAreOffStartThe":
     "Las exportaciones programadas están desactivadas: inicia la primera ejecución, una instantánea completa, con Exportar cambios ahora.",
   "dataExportSection.secretAccessKey": "Clave de acceso secreta",
+  "dataExportSection.sendsContentToTheStorage":
+    "Esto envía contenido al almacenamiento de la exportación.",
   "dataExportSection.setTheZeltoEncryptionKeyDeployment":
     "Define la variable de despliegue <mono>ZELTO_ENCRYPTION_KEY</mono> (más de 32 caracteres aleatorios) antes de guardar la clave secreta.",
   "dataExportSection.snapshot": "Instantánea {relativeTime}",
@@ -2549,6 +2601,10 @@ const es: Messages = {
   "error.LOCALE_IN_USE": "Este idioma todavía tiene contenido.",
   "error.NOT_FOUND": "No se encontró. Puede que se haya eliminado.",
   "error.RATE_LIMITED": "Demasiadas solicitudes. Inténtalo de nuevo en un momento.",
+  "error.SETUP_CODE_REQUIRED":
+    "La primera cuenta necesita el código de configuración de esta instalación: introduce el valor de ZELTO_SETUP_TOKEN y regístrate con una contraseña o una llave de acceso.",
+  "error.SETUP_CODE_TOO_SHORT":
+    "ZELTO_SETUP_TOKEN es demasiado corto: configura al menos 16 caracteres aleatorios en el despliegue y crea con ellos la primera cuenta.",
   "error.SIGNUPS_CLOSED":
     "Las cuentas nuevas se crean desde una invitación. Pide a un administrador del proyecto que te invite.",
   "error.SINGLETON_EXISTS": "Este modelo solo puede tener una entrada, y ya existe.",
@@ -2667,6 +2723,8 @@ const es: Messages = {
   "favoriteButton.starredItShowsFirstInThe": "Destacada: aparece primero en el menú de comandos",
   "favoriteButton.unstarThisEntry": "Dejar de destacar esta entrada",
   "fieldAppearance.builtInEditor": "Editor integrado",
+  "fieldAppearance.changesHowEveryoneEditsThisField":
+    "Esto cambia cómo todos editan el campo, en todos los entornos.",
   "fieldAppearance.couldntChangeTheEditor": "No se pudo cambiar el editor",
   "fieldAppearance.editor": "Editor",
   "fieldAppearance.howEditorsFillInThisField":
@@ -2968,6 +3026,7 @@ const es: Messages = {
   "freezeSection.rolesThatCanOverride": "Roles que pueden omitirla",
   "freezeSection.saveFreeze": "Guardar congelación",
   "freezeSection.starts": "Empieza",
+  "freezeSection.theFreezeNoLongerBlocksChanges": "La congelación deja de bloquear los cambios.",
   "freezeSection.to": "En {stageNames}",
   "freezeSection.untilEnded": "hasta que se finalice",
   "freezeSection.whileItsInForceTheBlocked":
@@ -3134,26 +3193,64 @@ const es: Messages = {
   "importSchema.theseNamesAreTakenHereRename":
     "Estos nombres ya están en uso aquí. Renombra la copia o fusiónala con el existente (solo añade los campos o valores que le faltan).",
   "importSchema.values": "{count} valores",
+  "instanceMembersSection.accountLinkedToScim": "Cuenta vinculada a SCIM",
+  "instanceMembersSection.accountUnlinkedFromScim": "Cuenta desvinculada de SCIM",
   "instanceMembersSection.actionsFor": "Acciones de {name}",
+  "instanceMembersSection.checkOwner": "Comprobar dueño",
+  "instanceMembersSection.checkOwnerHint":
+    "Esta cuenta no ha verificado el userName ni ningún correo que SCIM tiene para ella. Comprueba que pertenece a esa persona.",
   "instanceMembersSection.couldntDeactivate": "No se pudo desactivar",
+  "instanceMembersSection.couldntFreeUsername": "No se pudo liberar el nombre de usuario",
   "instanceMembersSection.couldntReactivate": "No se pudo reactivar",
+  "instanceMembersSection.couldntResetPassword": "No se pudo crear el enlace",
+  "instanceMembersSection.couldntUnlinkFromScim": "No se pudo desvincular de SCIM",
+  "instanceMembersSection.createResetLink": "Crear enlace",
   "instanceMembersSection.deactivate": "¿Desactivar a {name}?",
   "instanceMembersSection.deactivate2": "Desactivar",
   "instanceMembersSection.deactivate3": "Desactivar a {name}",
   "instanceMembersSection.deactivated": "Desactivado",
   "instanceMembersSection.everyoneWhoHasJoinedThisZelto":
     "Todas las personas que se han unido a esta instalación de Zelto. Las desactivadas no pueden iniciar sesión ni tienen roles en proyectos; su historial se conserva.",
+  "instanceMembersSection.freeTheUsername": "Liberar el nombre de usuario {name}",
+  "instanceMembersSection.freeUsername": "Liberar nombre de usuario",
+  "instanceMembersSection.freeUsernameCheck":
+    "Hazlo cuando {name} pertenezca a otra persona. Esta cuenta recibe otro nombre de usuario e inicia sesión con él, así que avisa a su dueño. Después, tu proveedor de identidad puede crear una cuenta llamada {name}. Si no sabes de quién es esta cuenta, desactívala también.",
+  "instanceMembersSection.freeUsernameTitle": "¿Liberar el nombre de usuario {name}?",
+  "instanceMembersSection.giveThisLinkTo": "Entrega este enlace a {name}",
   "instanceMembersSection.instanceMembers": "Miembros de la instancia",
   "instanceMembersSection.lastSignIn": "Último inicio de sesión",
+  "instanceMembersSection.letsThemSignInAgain": "Esto le permite volver a iniciar sesión.",
+  "instanceMembersSection.linkNameToScim": "Vincular a {name} con SCIM",
+  "instanceMembersSection.linkToScim": "Vincular a SCIM",
+  "instanceMembersSection.linkToScimCheck":
+    "Primero confirma con la persona que esta cuenta es realmente suya: cualquiera puede elegir un nombre de usuario. Tu proveedor de identidad se hace cargo de la cuenta en la próxima sincronización, y quien inicie sesión en ella obtiene los roles en proyectos de {name}.",
+  "instanceMembersSection.linkToScimTitle": "¿Vincular a {name} con SCIM?",
   "instanceMembersSection.memberDeactivated": "Miembro desactivado",
   "instanceMembersSection.memberReactivated": "Miembro reactivado",
   "instanceMembersSection.noMembersYet": "Aún no hay miembros",
   "instanceMembersSection.provisioning": "Aprovisionamiento",
+  "instanceMembersSection.providerUserName": "userName en tu proveedor de identidad",
+  "instanceMembersSection.providerUserNameHint":
+    "Tal como lo tiene el proveedor, normalmente el correo de trabajo. Con él encuentra la cuenta.",
   "instanceMembersSection.reactivate": "Reactivar a {name}",
   "instanceMembersSection.reactivate2": "Reactivar",
+  "instanceMembersSection.resetPassword": "Restablecer contraseña",
+  "instanceMembersSection.resetPasswordCheck":
+    "Obtendrás un enlace para {name}. Funciona una sola vez, durante una hora, y sustituye al anterior. La contraseña antigua sirve hasta que se establezca una nueva.",
+  "instanceMembersSection.resetPasswordTitle": "¿Restablecer la contraseña de {name}?",
+  "instanceMembersSection.resetThePasswordOf": "Restablecer la contraseña de {name}",
+  "instanceMembersSection.theirUsernameIsNow": "Su nombre de usuario ahora es {username}",
   "instanceMembersSection.theyAreSignedOutEverywhereCant":
     "Se cierra su sesión en todas partes, no puede volver a iniciarla y pierde todos sus roles en proyectos. Puedes reactivarla más adelante; los roles de grupos SCIM vuelven, los demás hay que concederlos de nuevo.",
+  "instanceMembersSection.unlinkFromScim": "Desvincular de SCIM",
+  "instanceMembersSection.unlinkFromScimCheck":
+    "Hazlo cuando la cuenta pertenezca a otra persona que la que cree tu proveedor de identidad. Se cierra su sesión en todas partes y pierde sus grupos SCIM, los roles en proyectos que le daban y su vínculo de SSO. La cuenta se conserva. Una cuenta creada por SCIM puede quedarse sin otra forma de iniciar sesión.",
+  "instanceMembersSection.unlinkFromScimTitle": "¿Desvincular a {name} de SCIM?",
+  "instanceMembersSection.unlinkNameFromScim": "Desvincular a {name} de SCIM",
   "instanceMembersSection.unnamedUser": "Usuario sin nombre",
+  "instanceMembersSection.usernameFreed": "Nombre de usuario liberado",
+  "instanceMembersSection.whoeverOpensItSetsThePassword":
+    "Quien lo abra puede establecer la contraseña de la cuenta, así que envíaselo solo a esa persona. Funciona una sola vez, durante una hora, y no se vuelve a mostrar.",
   "instanceMembersSection.you": "(tú)",
   "inverseReferenceField.becomesThisEntry": " pasa a ser esta entrada",
   "inverseReferenceField.chooseAEntry": "Elegir una entrada de {owners}",
@@ -3208,6 +3305,8 @@ const es: Messages = {
   "invite.youveBeenInvited": "Te han invitado",
   "issue.componentType": "Este componente no está permitido aquí",
   "issue.enumValue": "No es uno de los valores permitidos",
+  "issue.hidden":
+    "Un valor que no puedes ver no es válido: pide a alguien que pueda verlo que lo corrija",
   "issue.max": "Es demasiado grande",
   "issue.maxItems": "Demasiados elementos",
   "issue.maxLength": "Es demasiado largo",
@@ -3300,6 +3399,8 @@ const es: Messages = {
   "localesSection.addsALocaleToTheEnvironment": "Añade un idioma al entorno {displayName}.",
   "localesSection.aiTranslationUsesEachTermsApproved":
     "La traducción con IA usa la traducción aprobada de cada término y mantiene los términos listados tal como están escritos. Escribe con la voz del <link>kit de marca</link>.",
+  "localesSection.changesTheDefaultLocale":
+    "Esto cambia el idioma predeterminado para los editores y las API.",
   "localesSection.code": "Código",
   "localesSection.couldntUpdateTheLocales": "No se pudieron actualizar los idiomas",
   "localesSection.default": "Predeterminado",
@@ -3522,6 +3623,7 @@ const es: Messages = {
     "Elige cómo te llega cada tipo de notificación: en la campana de la aplicación, también por correo o de ninguna forma.",
   "notificationSettings.collectNotificationEmailsIntoOneEmail":
     "Reúne los correos de notificación en uno al día (08:00 UTC) en lugar de enviar cada uno cuando ocurre.",
+  "notificationSettings.changedSchedules": "Programaciones modificadas",
   "notificationSettings.completedTasks": "Tareas completadas",
   "notificationSettings.confirmed": "Confirmado",
   "notificationSettings.couldntSaveYourNotificationSettings":
@@ -3543,6 +3645,8 @@ const es: Messages = {
   "notificationSettings.notifications": "Notificaciones",
   "notificationSettings.overdueTasks": "Tareas vencidas",
   "notificationSettings.replies": "Respuestas",
+  "notificationSettings.someoneChangesWhatYouScheduled":
+    "Otra persona cambia, mueve, cancela o ejecuta algo que programaste.",
   "notificationSettings.someoneMentionsYouInAComment":
     "Alguien te @menciona en un comentario o una tarea.",
   "notificationSettings.someoneRepliesInACommentThread":
@@ -3571,8 +3675,15 @@ const es: Messages = {
   "notifications.notifications": "Notificaciones",
   "notifications.repliedToYourComment": "respondió a tu comentario",
   "notifications.scheduledPublishing": "Publicación programada",
+  "notifications.somethingYouScheduled": "Algo que programaste",
   "notifications.unread": "Sin leer",
+  "notifications.wasChanged": "se ha modificado",
   "notifications.youreAllCaughtUp": "Estás al día",
+  "oauthAuthorize.accessGoesTo": "Si lo permites, el acceso se entrega a <strong>{host}</strong>.",
+  "oauthAuthorize.accessGoesToTheAppThatOpens":
+    "Si lo permites, el acceso se entrega a la app de este dispositivo que abre los enlaces <strong>{scheme}</strong>.",
+  "oauthAuthorize.accessGoesToThisComputer":
+    "Si lo permites, el acceso se entrega a <strong>una app de este ordenador</strong>.",
   "oauthAuthorize.allowAccess": "Permitir acceso",
   "oauthAuthorize.alsoCreateChangePublishAndDelete":
     "También crear, cambiar, publicar y eliminar entradas, recursos y lanzamientos.",
@@ -3606,10 +3717,22 @@ const es: Messages = {
   "organization.signInProvisioningAndPeopleFor":
     "Inicio de sesión, aprovisionamiento y personas de toda esta instalación de Zelto.",
   "pageAgent.aBrowserAgent": "Un agente de navegador",
+  "pageAgent.buttonOf": "{button} ({name})",
   "pageAgent.noPageTool": 'No hay herramienta de página "{name}"',
+  "pageAgent.noSuchButton":
+    "No hay ningún botón «{button}» en «{name}». Pulsa uno por su texto completo: {buttons}.",
+  "pageAgent.openItFirst":
+    "Abre primero «{name}» (setOpen con true) y luego pulsa uno de sus botones por su texto completo.",
   "pageAgent.theCopilot": "Copilot",
   "pageAgent.thisButton": "este botón",
+  "pageAgent.thisControl": "este control",
+  "pageAgent.wantsToAnswer": "{who} quiere responder a «{name}» con «{value}».",
+  "pageAgent.wantsToChange": "{who} quiere cambiar «{name}».",
+  "pageAgent.wantsToClear": "{who} quiere vaciar «{name}».",
   "pageAgent.wantsToPress": "{who} quiere pulsar «{name}».",
+  "pageAgent.wantsToSet": "{who} quiere cambiar «{name}» a «{value}».",
+  "pageAgent.wantsToTurnOff": "{who} quiere desactivar «{name}».",
+  "pageAgent.wantsToTurnOn": "{who} quiere activar «{name}».",
   "permission.description.audit:read": "Quién cambió qué en el proyecto, y exportarlo.",
   "permission.description.content:create": "Y subir recursos.",
   "permission.description.content:delete": "Y eliminar recursos.",
@@ -3931,8 +4054,11 @@ const es: Messages = {
     "{count, plural, one {# problema impide publicar} other {# problemas impiden publicar}}",
   "publishIssues.problemsThatBlockPublishing": "Problemas que impiden publicar",
   "publishingShared.cancelled": "Cancelada",
+  "publishingShared.isOffTheSchedule": "{name} ya no está programado",
   "publishingShared.partlyFailed": "Falló en parte",
   "publishingShared.publishTo": "Publicar en {stage}",
+  "publishingShared.someoneElseHadScheduledIt":
+    "Lo había programado otra persona, y solo se ejecuta con las entradas que ella eligió. Se lo hemos comunicado; vuelve a programarlo cuando esté listo.",
   "publishingShared.unpublishFrom": "Retirar de {stage}",
   "referenceField.addExisting": "Añadir existente",
   "referenceField.choose": "Elegir {label}",
@@ -3982,6 +4108,10 @@ const es: Messages = {
   "releaseDetail.itsTooBigForOneTransaction": "Es demasiado grande para una transacción.",
   "releaseDetail.mergeInto": "Fusionar con…",
   "releaseDetail.moreReleaseActions": "Más acciones del lanzamiento",
+  "releaseDetail.moreThanShown":
+    "Este lanzamiento es demasiado grande para mostrarlo entero: {more, plural, one {falta # entrada más} other {faltan # entradas más}}. Se ejecutan con las demás.",
+  "releaseDetail.moreYouCantOpen":
+    "Este lanzamiento tiene {hidden, plural, one {# entrada más} other {# entradas más}} que no puedes abrir.",
   "releaseDetail.needsAttention": "Requiere atención",
   "releaseDetail.noEntriesYet": "Aún no hay entradas",
   "releaseDetail.noProblems": "sin problemas",
@@ -4085,6 +4215,8 @@ const es: Messages = {
   "remoteEntryFields.searchRecords": "Buscar registros",
   "remoteEntryFields.theSourceReturnedNoRecords": "La fuente no devolvió registros.",
   "remoteEntryFields.tryAnotherSearch": "Prueba con otra búsqueda.",
+  "remoteEntryFields.whatsTypedIsSentToTheSource":
+    "Lo que se escribe aquí se envía al servidor de la fuente.",
   "remoteFieldConfig.chooseASource": "Elige una fuente",
   "remoteFieldConfig.editorsSearchRecordsOfThisType":
     "Los editores buscan registros de este tipo con la solicitud de búsqueda de la fuente; la API obtiene por id el registro elegido.",
@@ -4131,6 +4263,8 @@ const es: Messages = {
   "remoteSourceDrawer.clientId": "ID de cliente",
   "remoteSourceDrawer.clientSecret": "Secreto de cliente",
   "remoteSourceDrawer.connection": "Conexión",
+  "remoteSourceDrawer.contentHidden":
+    "Oculto: las solicitudes y respuestas solo se muestran a los roles que pueden leer todo el contenido del proyecto.",
   "remoteSourceDrawer.copyThePlaceholderOf": "Copiar el marcador de {name}",
   "remoteSourceDrawer.copyTheSourceId": "Copiar el id de la fuente",
   "remoteSourceDrawer.couldntChangeDebugLogging": "No se pudo cambiar el registro de depuración",
@@ -4274,6 +4408,8 @@ const es: Messages = {
   "remoteSourcesSection.delete": "¿Eliminar {name}?",
   "remoteSourcesSection.deleteRemoteSource": "Eliminar la fuente remota {name}",
   "remoteSourcesSection.deleteSource": "Eliminar fuente",
+  "remoteSourcesSection.dropsEveryCachedAnswer":
+    "Esto descarta todas las respuestas en caché de la fuente.",
   "remoteSourcesSection.editRemoteSource": "Editar la fuente remota {name}",
   "remoteSourcesSection.editSource": "Editar fuente",
   "remoteSourcesSection.graphqlSource": "Fuente GraphQL",
@@ -4310,6 +4446,14 @@ const es: Messages = {
   "remoteUi.resultPath": "Ruta del resultado",
   "remoteUi.theWholeResponse": "Toda la respuesta",
   "remoteUi.variables": "Variables",
+  "resetPassword.chooseANewPassword": "Elige una contraseña nueva",
+  "resetPassword.passwordChanged": "Contraseña cambiada",
+  "resetPassword.saving": "Guardando…",
+  "resetPassword.setPassword": "Establecer contraseña",
+  "resetPassword.signInWithIt":
+    "Inicia sesión con tu nombre de usuario y la contraseña nueva. Si se te pide esperar, inténtalo de nuevo en un minuto.",
+  "resetPassword.youAreSignedOutElsewhere":
+    "Al establecerla se cierra tu sesión en todas partes. Después inicias sesión con la contraseña nueva.",
   "response.browsersShowScriptsOnlyTheHeaders":
     "Los navegadores solo muestran a los scripts las cabeceras que la API expone entre orígenes; cURL las muestra todas.",
   "response.collapseAll": "Contraer todo",
@@ -4894,6 +5038,8 @@ const es: Messages = {
   "signIn.mitLicensedBuiltOnConvex": "Licencia MIT · Construido sobre Convex",
   "signIn.modelAnything": "Modela lo que sea",
   "signIn.or": "{span}o{span}",
+  "signIn.otherMethodsWorkOnceTheFirst":
+    "La primera cuenta necesita una contraseña o una llave de acceso. Después funcionan las demás formas de iniciar sesión.",
   "signIn.password": "Contraseña",
   "signIn.pickAUsernameAndPasswordTo":
     "Elige un nombre de usuario y una contraseña para unirte a este espacio de trabajo.",
@@ -4904,6 +5050,7 @@ const es: Messages = {
   "signIn.schemaChangesAreReviewableChangesetsFrom":
     "Los cambios de esquema son conjuntos de cambios revisables, desde la interfaz, el código o Copilot.",
   "signIn.sending": "Enviando…",
+  "signIn.setupCode": "Código de configuración",
   "signIn.signIn": "Iniciar sesión",
   "signIn.signInOrCreateAnAccount": "Inicia sesión, o crea una cuenta, para aceptar tu invitación.",
   "signIn.signInToYourWorkspaceTo":
@@ -4917,6 +5064,8 @@ const es: Messages = {
     "Zelto es de código abierto y autoalojado. Tu contenido se queda en tu propio despliegue.",
   "signIn.theOpenSourceHeadlessCmsOn":
     "El CMS headless de código abierto sobre Convex: nativo de GraphQL, en tiempo real y alojado por ti.",
+  "signIn.theFirstAccountNeedsTheSetupCode":
+    "La primera cuenta es la propietaria de esta instalación, así que necesita el código que se mostró al configurar Zelto (ZELTO_SETUP_TOKEN).",
   "signIn.unlimitedLocalesStagesEnvironmentsAndRoles":
     "Idiomas, etapas, entornos y roles ilimitados.",
   "signIn.useAtLeast3Characters": "Usa al menos 3 caracteres",
@@ -4944,6 +5093,8 @@ const es: Messages = {
   "singleSignOnSection.anOpenidConnectApplicationAtYour":
     "Una aplicación OpenID Connect en tu proveedor de identidad.",
   "singleSignOnSection.authorize": "Authorize: {authorizationEndpoint}",
+  "singleSignOnSection.changingTheIssuerUnlinksAccounts":
+    "Si lo cambias, se desvinculan las cuentas de todos en el proveedor de identidad. Las personas se conservan y se vuelven a vincular por su correo verificado la próxima vez que inicien sesión.",
   "singleSignOnSection.clientId": "ID de cliente",
   "singleSignOnSection.clientSecret": "Secreto de cliente",
   "singleSignOnSection.connectionWorks": "La conexión funciona",
@@ -4959,6 +5110,8 @@ const es: Messages = {
   "singleSignOnSection.enabled": "Activado",
   "singleSignOnSection.encryptedBeforeItIsStoredNever":
     "Se cifra antes de guardarse; no se vuelve a mostrar.",
+  "singleSignOnSection.enterTheNewProvidersSecret":
+    "Introduce el secreto del nuevo proveedor. El guardado no se envía a otra dirección.",
   "singleSignOnSection.forMicrosoftEntraIdWhichSends":
     "Para Microsoft Entra ID, que no envía el claim email_verified. Solo para un proveedor que sea dueño de las direcciones de sus usuarios.",
   "singleSignOnSection.foundWithSigning":
@@ -4985,7 +5138,7 @@ const es: Messages = {
   "singleSignOnSection.redirectUri": "Redirect URI",
   "singleSignOnSection.redirectUriCopied": "Redirect URI copiado",
   "singleSignOnSection.refusePasswordsPasskeysAndOtherProviders":
-    "Rechaza contraseñas, llaves de acceso y otros proveedores para estas personas. Los propietarios de la instancia conservan sus otros métodos.",
+    "Rechaza contraseñas, llaves de acceso y otros proveedores para estas personas, y cierra sus sesiones al activarse. Los propietarios de la instancia conservan sus otros métodos.",
   "singleSignOnSection.registerThisCallbackWithYourIdentity":
     "Registra esta URL de retorno en tu proveedor de identidad.",
   "singleSignOnSection.removeConnection": "Quitar conexión",
@@ -5048,6 +5201,8 @@ const es: Messages = {
   "stagesSection.editStage": "Editar la etapa {displayName}",
   "stagesSection.editsAlwaysGoToDraftPublishing":
     "Las ediciones van siempre a Draft. Publicar copia el borrador a una etapa: Published, o una etapa personalizada como QA o Staging que los frontends y los tokens de API pueden leer por separado.",
+  "stagesSection.entriesInItAreTakenOut":
+    "Las entradas que aún estén en ella se sacan; los borradores y las demás etapas se conservan. Los tokens de API, los webhooks y el acceso público ya no pueden usar la etapa.",
   "stagesSection.green": "Verde",
   "stagesSection.hexColor": "Color hexadecimal",
   "stagesSection.howTheApisNameTheStage":
@@ -5139,6 +5294,8 @@ const es: Messages = {
   "suggestionRun.nothingLeftToReview": "No queda nada por revisar",
   "suggestionRun.nothingToSuggest": "Nada que sugerir",
   "suggestionRun.of": "{processed} de {total, plural, one {# entrada} other {# entradas}}",
+  "suggestionRun.onEntriesYouCantRead":
+    "{count, plural, one {# más en una entrada} other {# más en entradas}} que tu rol no puede leer",
   "suggestionRun.progress": "Progreso",
   "suggestionRun.runActions": "Acciones de la ejecución",
   "suggestionRun.runDeleted": "Ejecución eliminada",
@@ -5247,6 +5404,8 @@ const es: Messages = {
   "taxonomyPanel.editTaxonomy": "Editar taxonomía",
   "taxonomyPanel.enterAddsEscCloses": "Intro añade · Esc cierra",
   "taxonomyPanel.fieldsUsingThisTaxonomy": "Campos que usan esta taxonomía",
+  "taxonomyPanel.itCantBeDeletedWhileTagged":
+    "No se puede eliminar mientras haya una entrada etiquetada con él o con un término inferior.",
   "taxonomyPanel.moveOutALevel": "Subir un nivel",
   "taxonomyPanel.moveUnderTheTermAbove": "Mover bajo el término anterior",
   "taxonomyPanel.name": "Nombre ({defaultLanguage})",
@@ -5469,6 +5628,8 @@ const es: Messages = {
   "translationReview.suggestion": "{language} · sugerencia",
   "translationReview.suggestionsFollowTheGlossarySettingsLocales":
     "Las sugerencias siguen el glosario (Ajustes → Idiomas) y el kit de marca (Ajustes → Kit de marca). Acepta las que quieras usar; nada cambia hasta que las apliques. Las traducciones aprobadas de la memoria de traducción se usan primero.",
+  "translationReview.theTextIsSentToTheProvider":
+    "El texto de la entrada se envía al proveedor elegido.",
   "translationReview.theTranslationsWerentRemembered": "Las traducciones no se memorizaron",
   "translationReview.translateFromInto": "Traducir de {language} a {language2}",
   "translationReview.translateWith": "Traducir con",
@@ -5496,6 +5657,7 @@ const es: Messages = {
   "translationsSection.deleteConnector": "Eliminar conector",
   "translationsSection.deletesTheRememberedTranslationsOfThis":
     "Elimina las traducciones memorizadas de este par de idiomas",
+  "translationsSection.deletesThisRememberedTranslation": "Esto elimina la traducción recordada.",
   "translationsSection.deletesThisTranslationConnector": "Elimina este conector de traducción",
   "translationsSection.exportForTranslation": "Exportar para traducir",
   "translationsSection.forget": "Olvidar",
@@ -5544,6 +5706,9 @@ const es: Messages = {
   "trashPage.itsDraftsPublishedVersionsHistoryAnd":
     "Se eliminan sus borradores, versiones publicadas, historial y comentarios. No se puede deshacer.",
   "trashPage.moreActionsFor": "Más acciones de {title}",
+  "trashPage.noneYouCanRead": "No puedes leer ninguna de las últimas entradas eliminadas",
+  "trashPage.olderEntriesMayBeMissing":
+    "La lista termina aquí, pero la papelera puede contener entradas más antiguas.",
   "trashPage.purged": "Purgado",
   "trashPage.restore": "Restaurar {title}",
   "trashPage.restoreAsDraft": "Restaurar como borrador",
@@ -5883,7 +6048,7 @@ const es: Messages = {
     "Añade uno para reconstruir tu sitio, sincronizar un índice de búsqueda o avisar a un canal cuando se publique contenido.",
   "webhooksSection.addWebhook": "Añadir webhook",
   "webhooksSection.addsTheEntrysFieldsInThe":
-    "Añade los campos de la entrada (en la etapa del evento) al evento, como data.",
+    "Añade los campos de la entrada (en la etapa del evento) al evento, como data, y los textos que escriben las personas: títulos de tareas, comentarios de movimientos, nombres de variantes y nombres de archivos.",
   "webhooksSection.anyEvent": "Cualquier evento",
   "webhooksSection.anySource": "Cualquier origen",
   "webhooksSection.anyStatus": "Cualquier estado",
@@ -5892,6 +6057,8 @@ const es: Messages = {
   "webhooksSection.bearer": "Bearer …",
   "webhooksSection.causedBy": "Causado por",
   "webhooksSection.cliListener": "Listener de la CLI",
+  "webhooksSection.contentHidden":
+    "Oculto: lo enviado y las respuestas solo se muestran a los roles que pueden leer todo el contenido del proyecto.",
   "webhooksSection.copyTheSecret": "Copiar el secreto",
   "webhooksSection.couldntDeleteTheWebhook": "No se pudo eliminar el webhook",
   "webhooksSection.customPayloadTemplate": "Plantilla de payload personalizada",

@@ -5,6 +5,7 @@ import { validate } from "convex-helpers/validators";
 import { components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { themeImageUrl } from "./assetUrls";
 import type { EmailBrand } from "./emailSchema";
 import { notificationKindV } from "./emailSchema";
 
@@ -96,12 +97,11 @@ export async function emailBrand(
     rowOf(undefined),
     projectId ? rowOf(projectId) : null,
   ]);
-  const logo = project?.logoStorageId ?? instance?.logoStorageId;
   const accent = accentTheme(project?.accentColor ?? instance?.accentColor ?? DEFAULT_ACCENT);
   return {
     productName: project?.productName ?? instance?.productName ?? "Zelto",
     accent: { light: accent.light.primary, dark: accent.dark.primary },
-    logoUrl: logo ? await ctx.storage.getUrl(logo) : null,
+    logoUrl: await themeImageUrl(ctx, project?.logoStorageId ? project : instance, "logo"),
   };
 }
 

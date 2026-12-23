@@ -1,5 +1,5 @@
 import type { ModelDef, SchemaOp, SchemaSnapshot } from "@zelto/core";
-import { ASSET_KINDS, DRAFT_STAGE, pairsOfOwner, schemaOpV } from "@zelto/core";
+import { ASSET_KINDS, pairsOfOwner, schemaOpV } from "@zelto/core";
 import { ConvexError, v } from "convex/values";
 import { validate } from "convex-helpers/validators";
 import { internal } from "../_generated/api";
@@ -15,6 +15,8 @@ import { collectionOf } from "./restApi";
  */
 
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/** Messages in one JSON-RPC batch, which only 2025-03-26 of these versions defines. */
+export const MAX_BATCH_MESSAGES = 20;
 const SERVER_INFO = { name: "zelto", version: "0.1.0" };
 
 interface Message {
@@ -29,8 +31,10 @@ interface Session {
   token: string;
   permissions: readonly string[];
   environment: string;
-  /** The stages the token may read and publish to. */
+  /** The stages the token may read. */
   stages: readonly string[];
+  /** The stages it may publish to and unpublish from. */
+  publishStages: readonly string[];
   snapshot: SchemaSnapshot;
   /** Each taxonomy's first terms (`list_terms` has them all); see management.context. */
   taxonomies: readonly {
@@ -487,7 +491,7 @@ const TOOLS: Tool[] = [
   {
     name: "list_releases",
     description:
-      "The environment's releases (groups of publishes and unpublishes that run together, now or at a set time), newest first, with their items, status and errors.",
+      "The environment's releases (groups of publishes and unpublishes that run together, now or at a set time), newest first, with their items (at most 500 each), status and errors. `hidden` counts items you can't read; `truncated` means a release has more items than were looked at: pass `status` to list fewer releases.",
     permission: "content:read",
     inputSchema: {
       type: "object",
@@ -536,7 +540,7 @@ const TOOLS: Tool[] = [
   {
     name: "add_to_release",
     description:
-      "Adds entries (by id, up to 100) to a release with one action: publish them to a stage, or unpublish them from it (PUBLISHED by default), in every locale or the ones given. An entry already in the release has its action replaced.",
+      "Adds entries (by id, up to 100) to a release with one action: publish them to a stage, or unpublish them from it (PUBLISHED by default), in every locale or the ones given. An entry already in the release has its action replaced. You must be allowed to do that action yourself. Adding to a release someone else scheduled takes it off the schedule (`unscheduled: true`) and tells them.",
     permission: "content:publish",
     inputSchema: {
       type: "object",
@@ -765,32 +769,35 @@ async function handle(
     case "tools/list": {
       const session = await open();
       if ("status" in session) return failure(id, -32001, JSON.parse(session.body).error.message);
-      // Stage arguments list the environment's stages this token may use, custom ones included.
-      const published = session.stages.filter((stage) => stage !== DRAFT_STAGE);
-      const stageChoices: Record<string, readonly string[]> = {
-        stage: session.stages,
-        to: published,
-        from: published,
-      };
+      // A token that can't publish to any stage has no use for the tools that publish.
+      const usable = TOOLS.filter(
+        ({ permission }) =>
+          session.permissions.includes(permission) &&
+          (permission !== "content:publish" || session.publishStages.length > 0),
+      );
       return result(id, {
-        tools: TOOLS.filter((tool) => session.permissions.includes(tool.permission)).map(
-          ({ name, description, inputSchema }) => {
-            const { properties } = inputSchema;
-            return {
-              name,
-              description,
-              inputSchema: {
-                ...inputSchema,
-                properties: Object.fromEntries(
-                  Object.entries(properties).map(([key, schema]) => {
-                    const choices = stageChoices[key];
-                    return [key, choices ? { ...schema, enum: choices } : schema];
-                  }),
-                ),
-              },
-            };
-          },
-        ),
+        tools: usable.map(({ name, description, permission, inputSchema }) => {
+          const { properties } = inputSchema;
+          // Stage arguments list the stages this token may use, custom ones included.
+          const stageChoices: Record<string, readonly string[]> = {
+            stage: permission === "content:publish" ? session.publishStages : session.stages,
+            to: session.publishStages,
+            from: session.publishStages,
+          };
+          return {
+            name,
+            description,
+            inputSchema: {
+              ...inputSchema,
+              properties: Object.fromEntries(
+                Object.entries(properties).map(([key, schema]) => {
+                  const choices = stageChoices[key];
+                  return [key, choices ? { ...schema, enum: choices } : schema];
+                }),
+              ),
+            },
+          };
+        }),
       });
     }
     case "tools/call": {

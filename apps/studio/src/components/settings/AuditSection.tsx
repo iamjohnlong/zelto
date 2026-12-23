@@ -284,6 +284,7 @@ export function FilterSelect(props: {
 }) {
   return (
     <Select<string>
+      items={props.options}
       value={props.value}
       onValueChange={(value) => {
         if (typeof value === "string") props.onChange(value);

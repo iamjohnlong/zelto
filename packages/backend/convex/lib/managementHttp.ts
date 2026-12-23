@@ -4,8 +4,13 @@ import { ConvexError, v } from "convex/values";
 import { getOperationAST, parse } from "graphql";
 import { internal } from "../_generated/api";
 import { type ActionCtx, httpAction } from "../_generated/server";
-import { executeManagement, managementSdl } from "./managementGraphql";
-import { managementLimited, maxRequestBytes } from "./rateLimits";
+import {
+  executeManagement,
+  MAX_ROOT_FIELDS,
+  managementSdl,
+  rootFieldCount,
+} from "./managementGraphql";
+import { limitManagement, managementLimited, maxRequestBytes } from "./rateLimits";
 import { type ApiRefusal, tokenIpGuarded } from "./tokenIp";
 import { bodyOf, handler, type Run } from "./transferHttp";
 
@@ -30,6 +35,10 @@ const graphqlJson = (status: number, body: unknown) =>
 
 const graphqlError = (status: number, code: string, message: string) =>
   graphqlJson(status, { errors: [{ message, extensions: { code } }] });
+
+const graphqlRefusal: ApiRefusal = (code, message) => ({
+  errors: [{ message, extensions: { code } }],
+});
 
 /** `/management/graphql`: POST `{ query, variables?, operationName? }`, or GET for queries. */
 async function handleGraphql(ctx: ActionCtx, request: Request): Promise<Response> {
@@ -82,14 +91,23 @@ async function handleGraphql(ctx: ActionCtx, request: Request): Promise<Response
     return graphqlError(400, "BAD_REQUEST", "variables must be an object");
   }
   const name = typeof operationName === "string" && operationName ? operationName : undefined;
-  if (request.method === "GET") {
-    try {
-      if (getOperationAST(parse(query), name)?.operation === "mutation") {
-        return graphqlError(405, "METHOD_NOT_ALLOWED", "Send mutations as POST requests");
-      }
-    } catch {
-      // A document that doesn't parse: execution reports the syntax error.
+  let rootFields = 1;
+  try {
+    const document = parse(query);
+    const operation = getOperationAST(document, name);
+    if (request.method === "GET" && operation?.operation === "mutation") {
+      return graphqlError(405, "METHOD_NOT_ALLOWED", "Send mutations as POST requests");
     }
+    if (operation) rootFields = rootFieldCount(document, operation);
+  } catch {
+    // A document that doesn't parse: execution reports the syntax error.
+  }
+  if (rootFields > MAX_ROOT_FIELDS) {
+    return graphqlError(
+      400,
+      "BAD_REQUEST",
+      `A request runs at most ${MAX_ROOT_FIELDS} root fields; this one has ${rootFields}`,
+    );
   }
   // An invalid token is refused before anything runs, introspection included.
   try {
@@ -101,6 +119,11 @@ async function handleGraphql(ctx: ActionCtx, request: Request): Promise<Response
       return graphqlError(code === "UNAUTHENTICATED" ? 401 : 404, code, String(data.message));
     }
     throw error;
+  }
+  // Each root field is a call of its own; the request already counted as the first.
+  if (rootFields > 1) {
+    const limited = await limitManagement(ctx, request, rootFields - 1, graphqlRefusal);
+    if (limited) return limited;
   }
   const result = await executeManagement(ctx, token, {
     query,
@@ -181,9 +204,6 @@ export function registerManagementRoutes(http: HttpRouter): void {
     return await ctx.runMutation(internal.managementApi.discard, { token, id: body.id });
   });
 
-  const graphqlRefusal: ApiRefusal = (code, message) => ({
-    errors: [{ message, extensions: { code } }],
-  });
   const graphqlHandler = httpAction(
     tokenIpGuarded(managementLimited(handleGraphql, graphqlRefusal), graphqlRefusal),
   );

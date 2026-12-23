@@ -161,6 +161,68 @@ describe("content rules", () => {
     );
   });
 
+  it("judge every list of locales to publish or unpublish", async () => {
+    const t = newBackend();
+    const { owner, projectId, post, role } = await setup(t);
+    const entryId = await post({ title: "Hello" }, { title: "Hallo" });
+    const stages = () =>
+      t.run(async (ctx) =>
+        (
+          await ctx.db
+            .query("entryDocuments")
+            .withIndex("by_entry_stage_locale", (q) =>
+              q.eq("entryId", entryId).eq("stage", "PUBLISHED"),
+            )
+            .collect()
+        )
+          .map((doc) => doc.locale)
+          .sort(),
+      );
+    const pages = await member(
+      t,
+      projectId,
+      await role("Pages", READ_WRITE, [
+        { actions: ["publish", "unpublish"], modelIds: ["mdl_page"] },
+      ]),
+      "pages",
+    );
+    const german = await member(
+      t,
+      projectId,
+      await role("German", READ_WRITE, [{ actions: ["publish", "unpublish"], locales: ["de"] }]),
+      "german",
+    );
+    // A list names at least one configured locale, for everyone.
+    for (const client of [owner, pages, german]) {
+      for (const locales of [[], ["*"], ["fr"], ["de", "*"]]) {
+        expect(await errorCode(client.mutation(api.entries.publish, { entryId, locales }))).toBe(
+          "VALIDATION_FAILED",
+        );
+        expect(await errorCode(client.mutation(api.entries.unpublish, { entryId, locales }))).toBe(
+          "VALIDATION_FAILED",
+        );
+      }
+    }
+    expect(await stages()).toEqual([]);
+
+    await german.mutation(api.entries.publish, { entryId, locales: ["de"] });
+    expect(await stages()).toEqual(["*", "de"]);
+    // English isn't in the stage: the entry as it is there is judged.
+    expect(
+      await errorCode(pages.mutation(api.entries.unpublish, { entryId, locales: ["en"] })),
+    ).toBe("FORBIDDEN");
+    await owner.mutation(api.entries.publish, { entryId, locales: ["en", "de"] });
+    expect(await errorCode(german.mutation(api.entries.unpublish, { entryId }))).toBe("FORBIDDEN");
+    await german.mutation(api.entries.unpublish, { entryId, locales: ["de"] });
+    await owner.mutation(api.entries.unpublish, { entryId, locales: ["en"] });
+    // Only the shared values are left, which belong to no single locale.
+    expect(await stages()).toEqual(["*"]);
+    expect(await errorCode(german.mutation(api.entries.unpublish, { entryId }))).toBe("FORBIDDEN");
+    expect(await errorCode(pages.mutation(api.entries.unpublish, { entryId }))).toBe("FORBIDDEN");
+    await owner.mutation(api.entries.unpublish, { entryId });
+    expect(await stages()).toEqual([]);
+  });
+
   it("evaluate where conditions on localized fields in the locale acted on", async () => {
     const t = newBackend();
     const { environmentId, projectId, post, role } = await setup(t);
@@ -303,6 +365,50 @@ describe("content rules", () => {
     );
   });
 
+  it("keep a hidden field's value out of restored versions and merged saves", async () => {
+    const t = newBackend();
+    const { owner, projectId, post, role } = await setup(t);
+    const roleId = await role(
+      "No body",
+      ["content:read", "content:update"],
+      [],
+      [{ modelId: POST, fieldId: "fld_body", access: "hidden" }],
+    );
+    const editor = await member(t, projectId, roleId, "nobody");
+    const entryId = await post({ title: "First", body: "Secret" }, { title: "Erste" });
+    await owner.mutation(api.entries.publish, { entryId });
+    await owner.mutation(api.entries.update, {
+      entryId,
+      locale: "en",
+      data: { title: "Second", body: "Secret too" },
+    });
+    const restore = (fields?: string[]) =>
+      editor.mutation(api.versions.restore, {
+        entryId,
+        locale: "en",
+        ref: { kind: "revision", stage: "PUBLISHED", revision: 1 },
+        ...(fields ? { fields } : {}),
+      });
+    expect(await errorCode(restore(["body"]))).toBe("VALIDATION_FAILED");
+    expect(await restore(["title"])).toEqual({ title: "First" });
+    expect(await restore()).not.toHaveProperty("body");
+
+    // Naming the value it holds is refused like any other, so nobody finds it by guessing.
+    const save = (body: unknown) =>
+      editor.mutation(api.entries.update, {
+        entryId,
+        locale: "en",
+        data: { title: "Third", body },
+        bases: { title: "First", body },
+      });
+    expect(await errorCode(save("Secret too"))).toBe("FORBIDDEN");
+    expect(await errorCode(save("Anything"))).toBe("FORBIDDEN");
+    // A form that sends the field empty saves the rest, and gets no body back.
+    expect(JSON.stringify(await save(null))).not.toContain("Secret");
+    const draft = await owner.query(api.entries.get, { entryId, stage: "DRAFT", locale: "en" });
+    expect(draft?.data).toMatchObject({ title: "Third", body: "Secret too" });
+  });
+
   it("report a changed draft only to those who can read the whole draft", async () => {
     const t = newBackend();
     const { owner, projectId, post, role } = await setup(t);
@@ -389,6 +495,81 @@ describe("content rules", () => {
     });
   });
 
+  it("let a limited manager change or remove only members as limited as they are", async () => {
+    const t = newBackend();
+    const { owner, projectId, role } = await setup(t);
+    const permissions = ["content:read", "content:update", "content:publish", "members:manage"];
+    const german: ContentRule[] = [{ actions: ["update"], locales: ["de"] }];
+    const hiddenBody: FieldAccess[] = [{ modelId: POST, fieldId: "fld_body", access: "hidden" }];
+    const managers = [
+      await member(t, projectId, await role("By rules", permissions, german), "by-rules"),
+      await member(t, projectId, await role("By field", permissions, [], hiddenBody), "by-field"),
+      await member(
+        t,
+        projectId,
+        await owner.mutation(api.roles.create, {
+          projectId,
+          name: "By stage",
+          permissions,
+          publishStages: ["QA"],
+        }),
+        "by-stage",
+      ),
+    ];
+    const plain = await role("Plain", ["content:read", "content:update", "content:publish"]);
+    const reader = await role("Reader", ["content:read"], german, hiddenBody);
+    const free = await member(t, projectId, plain, "free");
+    for (const manager of managers) {
+      expect(
+        await errorCode(
+          manager.mutation(api.members.changeRole, {
+            projectId,
+            userId: free.userId,
+            roleId: reader,
+          }),
+        ),
+      ).toBe("FORBIDDEN");
+      expect(
+        await errorCode(manager.mutation(api.members.remove, { projectId, userId: free.userId })),
+      ).toBe("FORBIDDEN");
+    }
+    // Someone as limited as the manager, they may remove; and anyone may leave.
+    const limited = await member(t, projectId, reader, "limited");
+    await managers[0]?.mutation(api.members.remove, { projectId, userId: limited.userId });
+    await free.mutation(api.members.remove, { projectId, userId: free.userId });
+    expect((await owner.query(api.members.list, { projectId })).map((row) => row.username)).toEqual(
+      ["by-field", "by-rules", "by-stage", "owner"],
+    );
+  });
+
+  it("let a manager limited to some publish stages edit only roles as limited", async () => {
+    const t = newBackend();
+    const { owner, projectId } = await setup(t);
+    const permissions = ["content:read", "content:update", "content:publish"];
+    const create = (name: string, more: string[], publishStages?: string[]) =>
+      owner.mutation(api.roles.create, {
+        projectId,
+        name,
+        permissions: [...permissions, ...more],
+        ...(publishStages ? { publishStages } : {}),
+      });
+    const manager = await member(
+      t,
+      projectId,
+      await create("QA lead", ["members:manage"], ["QA"]),
+      "qa-lead",
+    );
+    const everywhere = await create("Everywhere", []);
+    const qaOnly = await create("QA only", [], ["QA"]);
+    const strip = (role: typeof qaOnly, name: string) =>
+      manager.mutation(api.roles.update, { roleId: role, name, permissions: ["content:read"] });
+    expect(await errorCode(strip(everywhere, "Everywhere"))).toBe("FORBIDDEN");
+    expect(await errorCode(manager.mutation(api.roles.remove, { roleId: everywhere }))).toBe(
+      "FORBIDDEN",
+    );
+    await strip(qaOnly, "QA only");
+  });
+
   it("let a member duplicate, leaving fields they can't change at their initial value", async () => {
     const t = newBackend();
     const { projectId, post, role } = await setup(t);
@@ -448,6 +629,185 @@ describe("content rules", () => {
     expect(overview.recent.map((item) => item.title)).toEqual(["Election"]);
   });
 
+  it("keep a limited role from copying content past them or changing what they name", async () => {
+    vi.stubEnv("ZELTO_ENCRYPTION_KEY", "test-encryption-key-0123456789abcdef");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const t = newBackend();
+    const { owner, environmentId, projectId, role } = await setup(t);
+    const permissions = ["content:read", "settings:read", "settings:write"];
+    const rules: ContentRule[] = [{ actions: ["read"], modelIds: [POST] }];
+    const limited = await member(t, projectId, await role("Posts", permissions, rules), "limited");
+    const manager = await member(t, projectId, await role("Settings", permissions), "manager");
+    const [staging, scratch] = [
+      await owner.mutation(api.environments.create, {
+        projectId,
+        apiId: "staging",
+        displayName: "Staging",
+      }),
+      await owner.mutation(api.environments.create, {
+        projectId,
+        apiId: "scratch",
+        displayName: "Scratch",
+      }),
+    ];
+    const url = { environmentId, modelId: POST, name: "Site" };
+    const actions: ((client: SessionClient) => Promise<unknown>)[] = [
+      (client) =>
+        client.mutation(api.environments.update, {
+          environmentId: staging,
+          displayName: "Staging",
+          apiId: "renamed",
+        }),
+      (client) =>
+        client.mutation(api.environments.clone, {
+          sourceEnvironmentId: staging,
+          apiId: "copy",
+          displayName: "Copy",
+          includeContent: false,
+          includeVersions: false,
+          includeFreezes: false,
+        }),
+      (client) => client.mutation(api.environments.remove, { environmentId: scratch }),
+      (client) =>
+        client.mutation(api.publicAccess.update, {
+          environmentId,
+          models: [{ modelId: POST, stages: ["PUBLISHED"] }],
+        }),
+      (client) =>
+        client.mutation(api.previews.createUrl, {
+          ...url,
+          template: "https://site.example.com/?preview={token}",
+        }),
+      (client) =>
+        client.mutation(api.previews.createUrl, {
+          ...url,
+          template: "https://site.example.com/{title}",
+        }),
+      (client) =>
+        client.mutation(api.translations.createConnector, {
+          environmentId,
+          name: "Agency",
+          url: "https://agency.example.com/translate",
+        }),
+      (client) =>
+        client.mutation(api.warehouseExports.save, {
+          projectId,
+          enabled: true,
+          endpoint: "https://s3.example.com",
+          region: "auto",
+          bucket: "exports",
+          prefix: "",
+          pathStyle: true,
+          accessKeyId: "AKIDTEST",
+          secretAccessKey: "secret-key-for-tests",
+          intervalMinutes: 60,
+          environmentIds: [environmentId],
+          stages: ["PUBLISHED"],
+        }),
+    ];
+    for (const action of actions) {
+      expect(await errorCode(action(limited))).toBe("FORBIDDEN");
+      await action(manager);
+    }
+
+    // What hands out no content stays open to them.
+    await limited.mutation(api.environments.update, {
+      environmentId: staging,
+      displayName: "Try-outs",
+    });
+    await limited.mutation(api.environments.create, {
+      projectId,
+      apiId: "empty",
+      displayName: "Empty",
+    });
+    await limited.mutation(api.previews.createUrl, {
+      ...url,
+      template: "https://site.example.com/posts/{id}",
+    });
+    const withToken = (await owner.query(api.previews.listUrls, { environmentId })).find((row) =>
+      row.template.includes("{token}"),
+    );
+    if (!withToken) throw new Error("no preview URL");
+    const edit = (template: string) =>
+      limited.mutation(api.previews.updateUrl, {
+        previewUrlId: withToken._id,
+        name: "Website",
+        template,
+      });
+    await edit(withToken.template);
+    expect(await errorCode(edit("https://elsewhere.example.com/?preview={token}"))).toBe(
+      "FORBIDDEN",
+    );
+    // Their own previews follow their role.
+    const { token } = await limited.mutation(api.previews.startSession, { environmentId });
+    expect(token).toMatch(/^zlt_/);
+  });
+
+  it("keep a limited role from changing which locales fall back to which", async () => {
+    const t = newBackend();
+    const { environmentId, projectId, role } = await setup(t);
+    const permissions = ["content:read", "settings:read", "settings:write"];
+    const rules: ContentRule[] = [{ actions: ["read"], locales: ["de"] }];
+    const limited = await member(t, projectId, await role("German", permissions, rules), "limited");
+    const manager = await member(t, projectId, await role("Settings", permissions), "manager");
+    const english = { code: "en", displayName: "English", fallbacks: [] as string[] };
+    const german = { code: "de", displayName: "German", fallbacks: [] as string[] };
+    const french = { code: "fr", displayName: "French", fallbacks: [] as string[] };
+    const set = (client: SessionClient, ...locales: (typeof german)[]) =>
+      client.mutation(api.environments.updateLocales, {
+        environmentId,
+        defaultLocale: "en",
+        locales,
+      });
+    const toEnglish = { ...german, fallbacks: ["en"] };
+    // German falls back to English here. Dropping, adding or reordering fallbacks is refused.
+    expect(await errorCode(set(limited, english, german))).toBe("FORBIDDEN");
+    await set(manager, english, german);
+    expect(await errorCode(set(limited, english, toEnglish))).toBe("FORBIDDEN");
+    expect(await errorCode(set(limited, english, german, { ...french, fallbacks: ["en"] }))).toBe(
+      "FORBIDDEN",
+    );
+    // Names, and locales that fall back to nothing, open no content.
+    await set(limited, english, { ...german, displayName: "Deutsch" }, french);
+    await set(manager, english, toEnglish, { ...french, fallbacks: ["en"] });
+  });
+
+  it("limit which role a search engine sync set up by a limited role follows", async () => {
+    vi.stubEnv("ZELTO_ENCRYPTION_KEY", "test-encryption-key-0123456789abcdef");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const t = newBackend();
+    const { environmentId, projectId, role } = await setup(t);
+    const permissions = ["content:read", "settings:read", "settings:write"];
+    const hidden: FieldAccess[] = [{ modelId: POST, fieldId: "fld_body", access: "hidden" }];
+    const own = await role("Limited", permissions, undefined, hidden);
+    const broader = await role("Everything", permissions);
+    const limited = await member(t, projectId, own, "limited");
+    const manager = await member(t, projectId, broader, "manager");
+    const sync = (client: SessionClient, roleId: Id<"roles"> | null) =>
+      client.mutation(api.externalSearch.update, {
+        environmentId,
+        enabled: false,
+        provider: "meilisearch",
+        url: "https://search.example.com",
+        appId: null,
+        apiKey: "admin-key",
+        indexPattern: "zelto_{project}_{environment}_{locale}",
+        stages: ["PUBLISHED"],
+        locales: ["en"],
+        models: [{ modelId: POST, fieldIds: ["fld_title"] }],
+        publicOnly: false,
+        roleId,
+      });
+    expect(await errorCode(sync(limited, null))).toBe("FORBIDDEN");
+    expect(await errorCode(sync(limited, broader))).toBe("FORBIDDEN");
+    await sync(limited, own);
+    await sync(manager, null);
+  });
+
   it("are checked against the schema", async () => {
     const t = newBackend();
     const { role } = await setup(t);
@@ -480,5 +840,230 @@ describe("content rules", () => {
         ),
       ),
     ).toBe("VALIDATION_FAILED");
+  });
+
+  it("copy an entry to another environment only for those who can read it here", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const t = newBackend();
+    const { owner, projectId, environmentId, post, role } = await setup(t);
+    const { environmentId: stagingId } = await owner.mutation(api.environments.clone, {
+      sourceEnvironmentId: environmentId,
+      apiId: "staging",
+      displayName: "Staging",
+      includeContent: false,
+      includeVersions: false,
+      includeFreezes: false,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const entryId = await post({ title: "Main only", body: "Main text" }, { title: "Nur Main" });
+    const copyTo = (client: SessionClient) =>
+      client.mutation(api.entryCopies.copyTo, { entryId, targetEnvironmentId: stagingId });
+    const draft = (client: SessionClient, id: Id<"entries">, locale: string) =>
+      client.query(api.entries.get, { entryId: id, stage: "DRAFT", locale });
+
+    const stagingOnly = await member(
+      t,
+      projectId,
+      await role(
+        "Staging",
+        ["content:read", "content:create"],
+        [{ actions: ["read"], environments: ["staging"] }],
+      ),
+      "staging-only",
+    );
+    expect(await errorCode(copyTo(stagingOnly))).toBe("NOT_FOUND");
+
+    const german = await member(
+      t,
+      projectId,
+      await role(
+        "German here",
+        ["content:read", "content:create", "content:update"],
+        [
+          { actions: ["read"], environments: ["staging"] },
+          { actions: ["read"], environments: ["main"], locales: ["de"] },
+        ],
+        [{ modelId: POST, fieldId: "fld_body", access: "hidden" }],
+      ),
+      "german-here",
+    );
+    const partial = await copyTo(german);
+    expect(partial.notes).toEqual([
+      "Left out the locales your role can't read",
+      "Left out the fields hidden from your role",
+    ]);
+    const copied = await draft(owner, partial.entryId, "de");
+    expect(copied?.localizations).toEqual(["de"]);
+    expect(copied?.data).toMatchObject({ title: "Nur Main" });
+    expect(copied?.data.body ?? null).toBeNull();
+
+    const full = await copyTo(owner);
+    expect(full.notes).toEqual([]);
+    expect((await draft(owner, full.entryId, "en"))?.data).toMatchObject({
+      title: "Main only",
+      body: "Main text",
+    });
+  });
+
+  it("follow a copy into a project where the member isn't limited", async () => {
+    const t = newBackend();
+    const { owner, projectId, post, role } = await setup(t);
+    const otherProject = await owner.mutation(api.projects.create, { name: "B", slug: "b" });
+    const [other] = await owner.query(api.environments.listByProject, { projectId: otherProject });
+    if (!other) throw new Error("no environment");
+    await changeSchema(owner, other._id, [{ op: "createModel", model: postModel }]);
+    const news = await post({ title: "News", body: "Secret", category: "News" }, { title: "Neu" });
+    const sport = await post({ title: "Sport", category: "Sport" }, { title: "Sport" });
+    const editor = await member(
+      t,
+      projectId,
+      await role(
+        "News readers",
+        ["content:read"],
+        [
+          {
+            actions: ["read"],
+            modelIds: [POST],
+            locales: ["en"],
+            where: [{ fieldId: "fld_category", op: "eq", value: "News" }],
+          },
+        ],
+        [{ modelId: POST, fieldId: "fld_body", access: "hidden" }],
+      ),
+      "news-reader",
+    );
+    await t.run(async (ctx) => {
+      const admin = await ctx.db
+        .query("roles")
+        .withIndex("by_project_key", (q) => q.eq("projectId", otherProject).eq("key", "admin"))
+        .unique();
+      if (!admin) throw new Error("no admin role");
+      await ctx.db.insert("projectMembers", {
+        projectId: otherProject,
+        userId: editor.userId,
+        roleId: admin._id,
+      });
+    });
+    const copyTo = (entryId: Id<"entries">) =>
+      editor.mutation(api.entryCopies.copyTo, { entryId, targetEnvironmentId: other._id });
+    expect(await errorCode(copyTo(sport))).toBe("NOT_FOUND");
+    const { entryId } = await copyTo(news);
+    const copy = await editor.query(api.entries.get, { entryId, stage: "DRAFT", locale: "en" });
+    expect(copy?.data).toMatchObject({ title: "News" });
+    expect(copy?.data.body ?? null).toBeNull();
+  });
+
+  it("duplicate only the locales a member can read", async () => {
+    const t = newBackend();
+    const { owner, projectId, post, role } = await setup(t);
+    const roleId = await role("German reader", READ_WRITE, [
+      { actions: ["read"], locales: ["de"] },
+    ]);
+    const german = await member(t, projectId, roleId, "de-copier");
+    const none = await member(
+      t,
+      projectId,
+      await role("No posts", READ_WRITE, [{ actions: ["read"], modelIds: ["mdl_page"] }]),
+      "no-posts",
+    );
+    const entryId = await post({ title: "Hello" }, { title: "Hallo" });
+    const copyId = await german.mutation(api.entryCopies.duplicate, { entryId });
+    const copy = await owner.query(api.entries.get, {
+      entryId: copyId,
+      stage: "DRAFT",
+      locale: "de",
+    });
+    expect(copy?.localizations).toEqual(["de"]);
+    expect(copy?.data.title).toBe("Hallo (copy)");
+
+    expect(await errorCode(none.mutation(api.entryCopies.duplicate, { entryId }))).toBe(
+      "NOT_FOUND",
+    );
+    expect(await none.mutation(api.entryCopies.duplicateMany, { entryIds: [entryId] })).toEqual({
+      succeeded: [],
+      failed: [{ entryId, message: "Entry not found" }],
+    });
+  });
+
+  it("copy the default locale into others only for those who can read it", async () => {
+    const t = newBackend();
+    const { environmentId, owner, projectId, post, role } = await setup(t);
+    const entryId = await post({ title: "Hello", category: "News" }, { title: "Hallo" });
+    const copy = (client: SessionClient, fieldApiIds: string[]) =>
+      client.mutation(api.localization.copyToLocales, {
+        entryId,
+        fieldApiIds,
+        mode: "overwrite",
+        locales: ["de"],
+      });
+    const german = await member(
+      t,
+      projectId,
+      await role("German only", READ_WRITE, [{ actions: ["read", "update"], locales: ["de"] }]),
+      "german-only",
+    );
+    expect(await errorCode(copy(german, ["title"]))).toBe("NOT_FOUND");
+
+    const limited = await member(
+      t,
+      projectId,
+      await role(
+        "No categories",
+        READ_WRITE,
+        [],
+        [{ modelId: POST, fieldId: "fld_category", access: "hidden" }],
+      ),
+      "no-categories",
+    );
+    expect(await errorCode(copy(limited, ["category"]))).toBe("NOT_FOUND");
+    expect(await copy(limited, ["title"])).toEqual([{ locale: "de", fields: ["title"] }]);
+    expect(await copy(owner, ["title", "category"])).toEqual([
+      { locale: "de", fields: ["title", "category"] },
+    ]);
+    const views = await owner.query(api.entries.list, {
+      environmentId,
+      modelApiId: "Post",
+      stage: "DRAFT",
+      locale: "de",
+      paginationOpts: { numItems: 5, cursor: null },
+    });
+    expect(views.page[0]?.data).toMatchObject({ title: "Hello", category: "News" });
+  });
+
+  it("tell a locale changed only for fields the member can see", async () => {
+    const t = newBackend();
+    const { owner, projectId, post, role } = await setup(t);
+    const entryId = await post(
+      { title: "Hello", body: "Text", category: "News" },
+      { title: "Hallo", category: "Neues" },
+    );
+    await owner.mutation(api.entries.publish, { entryId });
+    const limited = await member(
+      t,
+      projectId,
+      await role(
+        "No body or category",
+        READ_WRITE,
+        [],
+        [
+          { modelId: POST, fieldId: "fld_body", access: "hidden" },
+          { modelId: POST, fieldId: "fld_category", access: "hidden" },
+        ],
+      ),
+      "no-body",
+    );
+    const statuses = async (client: SessionClient) =>
+      (await client.query(api.localization.localeStatus, { entryId })).map((row) => row.status);
+    const update = (locale: string, data: Record<string, unknown>) =>
+      owner.mutation(api.entries.update, { entryId, locale, data });
+    await update("de", { category: "Sport" });
+    expect(await statuses(owner)).toEqual(["published", "changed"]);
+    expect(await statuses(limited)).toEqual(["published", "published"]);
+    await update("en", { body: "Other text" });
+    expect(await statuses(owner)).toEqual(["changed", "changed"]);
+    expect(await statuses(limited)).toEqual(["published", "published"]);
+    await update("de", { title: "Guten Tag" });
+    expect(await statuses(limited)).toEqual(["published", "changed"]);
   });
 });

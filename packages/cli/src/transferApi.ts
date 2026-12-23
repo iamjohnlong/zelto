@@ -144,6 +144,7 @@ export async function uploadAsset(
         alt: asset.alt,
         title: asset.title,
         ...(asset.focalPoint ? { focalPoint: asset.focalPoint } : {}),
+        ...(asset.visibility ? { visibility: asset.visibility } : {}),
       },
     }),
   });

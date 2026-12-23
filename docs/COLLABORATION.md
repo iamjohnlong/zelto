@@ -10,8 +10,9 @@ Several people can edit the same entry at once. What they change shows up for th
 
 - About 1.5 seconds after typing pauses, the text is saved into the entry's draft, through the same draft update as any other edit. That save is validated: if it fails (for example an embed the field doesn't allow), the error shows on the field and the draft keeps its last valid text. Saving with ⌘S, publishing or a workflow move saves the shared text first, so they never use an older draft.
 - The draft is the source of truth. If it changes outside the editor (a write through the Content API, a restored version, an approved agent suggestion), the shared document is replaced with the new draft value, and open editors reload it with a notice. Typing that hadn't reached the server yet is dropped. A save from an editor that hasn't reloaded yet is refused, so it can't overwrite the outside change.
+- The shared document counts its versions itself. Edits, snapshots and saves name the version they start from or hold, and one the document hasn't reached is refused.
 - A field that isn't localized has one shared document for every locale. A localized field has one per locale; a locale with no text of its own starts from the text its fallback locale shows.
-- Co-editing needs `content:update` (plus the content rules and field access of your role) to write, and `content:read` to read. Trash, content freezes and workflow locks apply too. People who can only read see the text update as it's saved.
+- Co-editing needs `content:read` to read, and `content:read` and `content:update` to write. The content rules and field access of your role apply to both: to edit a text you must be allowed to read it. Trash, content freezes and workflow locks apply too. People who can only read see the text update as it's saved.
 
 **Other fields merge field by field.** The editor saves only the fields you changed, so two people editing different fields of the same entry both keep their changes. Changes others save come into your form as they land, except in the field you're in: those wait until you leave it. A field someone else just changed shows **Updated by …** for a few seconds.
 
@@ -28,6 +29,7 @@ Several people can edit the same entry at once. What they change shows up for th
 - Only rich text fields at the top level of an entry are co-edited. Rich text inside components and block lists, and every other field type, merges field by field.
 - A new entry is co-edited from its first save on.
 - A shared document can't grow beyond Convex's 1 MiB document limit, which is the same limit as the entry itself (about 900 KB per locale).
+- An editor session (its caret, and who has the entry open) belongs to the person who started it; nobody else can move or end it.
 - Carets show where someone was at their last update. They disappear after 30 seconds without one, or when that person leaves the field.
 - The shared documents of entries deleted for good are cleaned up within an hour.
 

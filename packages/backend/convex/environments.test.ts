@@ -321,6 +321,35 @@ describe("environments", () => {
     expect(await status(manager, "environments/clone", cloneOf("main", "copy2"))).toBe(202);
   });
 
+  it("isn't cloned by a token that follows a role limited to some content", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setup(t);
+    const permissions = ["content:read", "settings:write", "environments:manage"];
+    const { token, tokenId } = await owner.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "CI",
+      permissions,
+      stages: ["PUBLISHED"],
+    });
+    const clone = (apiId: string) =>
+      management(t, token, "POST", "environments/clone", {
+        from: "main",
+        apiId,
+        includeContent: false,
+        includeVersions: false,
+      });
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Main only",
+      permissions,
+      contentRules: [{ actions: ["read"], environments: ["main"] }],
+    });
+    await t.run((ctx) => ctx.db.patch(tokenId, { roleId }));
+    expect((await clone("copy")).status).toBe(403);
+    await t.run((ctx) => ctx.db.patch(tokenId, { roleId: undefined }));
+    expect((await clone("copy")).status).toBe(202);
+  });
+
   it("deletes an environment that no alias points at, with its content", async () => {
     const t = newBackend();
     const { owner, projectId, environmentId } = await setup(t);

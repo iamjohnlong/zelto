@@ -62,7 +62,216 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe("stages in the Management API", () => {
+  const CONTENT = ["content:read", "content:create", "content:update"];
+
+  it("needs a token that reads DRAFT for whatever shows or changes drafts", async () => {
+    const t = newBackend();
+    const { owner, environmentId } = await setup(t, ["content:read"]);
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Unreleased" },
+    });
+    await owner.mutation(api.releases.create, { environmentId, name: "Launch" });
+    const tokenFor = async (stages: string[]) =>
+      (
+        await owner.mutation(api.apiTokens.create, {
+          environmentId,
+          name: stages.join(),
+          permissions: CONTENT,
+          stages,
+        })
+      ).token;
+    const published = await tokenFor(["PUBLISHED"]);
+    const drafts = await tokenFor(["DRAFT", "PUBLISHED"]);
+    const file = {
+      selection: { kind: "entries", entryIds: [entryId] },
+      sourceLocale: "en",
+      targetLocale: "en",
+      format: "csv",
+    };
+    const calls: [string, string, unknown?][] = [
+      ["GET", "migrations/entries?model=Post"],
+      ["POST", "migrations/create", { creates: [{ model: "Post", data: { title: "New" } }] }],
+      [
+        "POST",
+        "migrations/write",
+        {
+          writes: [
+            { entryId, patches: [{ locale: "en", data: { title: "Changed" } }], republish: false },
+          ],
+        },
+      ],
+      [
+        "POST",
+        "import/entries",
+        {
+          source: "x",
+          pass: "create",
+          entries: [{ id: "1", model: "Post", documents: { DRAFT: { "*": { title: "In" } } } }],
+        },
+      ],
+      ["GET", "releases"],
+      ["GET", "schedules"],
+    ];
+    for (const [method, path, body] of calls) {
+      expect([path, await rest(t, published, method, path, body)]).toMatchObject([
+        path,
+        {
+          status: 403,
+          body: { error: { code: "FORBIDDEN", message: "This token can't read the DRAFT stage" } },
+        },
+      ]);
+    }
+    const untouched = await owner.query(api.entries.get, { entryId, stage: "DRAFT", locale: "en" });
+    expect(untouched?.data.title).toBe("Unreleased");
+    for (const [method, path, body] of calls) {
+      expect([path, (await rest(t, drafts, method, path, body)).status]).toEqual([path, 200]);
+    }
+    const changed = await owner.query(api.entries.get, { entryId, stage: "DRAFT", locale: "en" });
+    expect(changed?.data.title).toBe("Changed");
+
+    // Translation files hold the texts of drafts too.
+    const refusal = { status: 403, body: { error: { code: "FORBIDDEN" } } };
+    for (const [path, body] of [
+      ["translations/export", file],
+      ["translations/preview", { content: "" }],
+      ["translations/import", { content: "" }],
+    ] as const) {
+      expect(await rest(t, published, "POST", path, body)).toMatchObject(refusal);
+      expect((await rest(t, drafts, "POST", path, body)).status).not.toBe(403);
+    }
+  });
+
+  it("names only stages the token reads in migrations, releases and schedules", async () => {
+    const t = newBackend();
+    const { owner, environmentId, token } = await setup(t, ["content:read"]);
+    await owner.mutation(api.stages.create, {
+      environmentId,
+      apiId: "QA",
+      displayName: "QA",
+      color: "#D97706",
+    });
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello" },
+    });
+    await owner.mutation(api.entries.publish, { entryId });
+    await owner.mutation(api.entries.publish, { entryId, toStage: "QA" });
+    const page = await rest(t, token, "GET", "migrations/entries?model=Post");
+    expect(page.body.entries).toMatchObject([
+      { stages: ["DRAFT", "PUBLISHED"], unchanged: ["PUBLISHED"] },
+    ]);
+
+    const releaseId = await owner.mutation(api.releases.create, { environmentId, name: "Test" });
+    const add = (stage: string) =>
+      owner.mutation(api.releases.addItems, {
+        releaseId,
+        entryIds: [entryId],
+        action: "unpublish",
+        stage,
+      });
+    await add("QA");
+    expect((await rest(t, token, "GET", "releases")).body.releases).toMatchObject([
+      { items: [], hidden: 1 },
+    ]);
+    await add("PUBLISHED");
+    expect((await rest(t, token, "GET", "releases")).body.releases).toMatchObject([
+      { items: [{ stage: "PUBLISHED" }], hidden: 0 },
+    ]);
+  });
+
+  it("takes content:read to preview and import translations, which answer draft texts", async () => {
+    const t = newBackend();
+    const { token } = await setup(t, ["content:update"]);
+    for (const path of ["translations/preview", "translations/import"]) {
+      const answer = await rest(t, token, "POST", path, { content: "" });
+      expect(answer).toMatchObject({
+        status: 403,
+        body: { error: { message: "This token can't do this: give it content:read" } },
+      });
+    }
+  });
+});
+
+describe("lists of tokens", () => {
+  it("say where each token may publish and who made it", async () => {
+    const t = newBackend();
+    const { token, tokenId, owner, projectId } = await setup(t, [
+      "content:read",
+      "content:publish",
+      "settings:write",
+    ]);
+    const created = await rest(t, token, "POST", "tokens", {
+      name: "Child",
+      permissions: ["content:read"],
+      stages: ["PUBLISHED"],
+    });
+    expect(created.body.apiToken).toMatchObject({
+      publishStages: [],
+      createdBy: { kind: "token", id: tokenId, name: "CI" },
+    });
+    const { body } = await gql(
+      t,
+      token,
+      "{ tokens { name publishStages createdBy { kind id name } } }",
+    );
+    const ci = {
+      name: "CI",
+      publishStages: ["PUBLISHED"],
+      createdBy: { kind: "user", id: owner.userId, name: "owner" },
+    };
+    expect(body.data.tokens).toContainEqual(ci);
+    expect(await owner.query(api.apiTokens.list, { projectId })).toEqual(
+      expect.arrayContaining([expect.objectContaining(ci)]),
+    );
+  });
+
+  it("refuse a publishing token that could publish nowhere", async () => {
+    const t = newBackend();
+    const { token } = await setup(t, ["content:read", "content:publish", "settings:write"]);
+    const create = (permissions: string[], stages: string[]) =>
+      rest(t, token, "POST", "tokens", { name: "New", permissions, stages });
+    for (const stages of [["PUBLISHED"], ["DRAFT"]]) {
+      expect(await create(["content:read", "content:publish"], stages)).toMatchObject({
+        status: 422,
+        body: { error: { code: "VALIDATION_FAILED", details: { field: "stages" } } },
+      });
+      expect((await create(["content:read"], stages)).status).toBe(200);
+    }
+    expect((await create(["content:publish"], ["DRAFT", "PUBLISHED"])).status).toBe(200);
+  });
+});
+
 describe("GraphQL Management API", () => {
+  it("runs at most 20 root fields a request, and counts each as a call", async () => {
+    vi.stubEnv("ZELTO_RATE_LIMIT_MANAGEMENT", "30");
+    const t = newBackend();
+    const { token } = await setup(t, ["content:read"]);
+    const aliases = (count: number, prefix = "a") =>
+      Array.from({ length: count }, (_, i) => `${prefix}${i}: viewer { project }`).join(" ");
+    const refused = await gql(
+      t,
+      token,
+      `query { ${aliases(10)} ...More ...More } fragment More on Query { ${aliases(11, "b")} }`,
+    );
+    expect(refused.status).toBe(400);
+    expect(codeOf(refused.body)).toBe("BAD_REQUEST");
+    // The refused request counted once, this one twenty times.
+    const full = await gql(
+      t,
+      token,
+      `query { ${aliases(10)} ...More ...More } fragment More on Query { ${aliases(10, "b")} }`,
+    );
+    expect(full.status).toBe(200);
+    expect(Object.keys(full.body.data)).toHaveLength(20);
+    const limited = await gql(t, token, `{ ${aliases(12)} }`);
+    expect(limited.status).toBe(429);
+    expect(codeOf(limited.body)).toBe("RATE_LIMITED");
+  });
+
   it("reads the token, schema, settings, tokens and environments", async () => {
     const t = newBackend();
     const { token } = await setup(t, ["content:read", "settings:read"]);

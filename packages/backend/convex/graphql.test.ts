@@ -77,7 +77,7 @@ describe("GraphQL Content API", () => {
     const unique = await request(`{ post(where: { slug: "alpha" }) { title documentInStages } }`);
     expect(unique.body.data.post).toEqual({
       title: "Alpha",
-      documentInStages: ["DRAFT", "PUBLISHED"],
+      documentInStages: ["PUBLISHED"],
     });
   });
 

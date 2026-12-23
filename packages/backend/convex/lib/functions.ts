@@ -59,7 +59,13 @@ export const RLS_EXEMPTIONS: Record<string, string> = {
   "invitations.accept":
     "the invitee isn't a member yet: the invitation's secret lets them read it and join",
   "instance.signupPolicy":
-    "the sign-in page, signed out: whether sign-ups are invite-only and the next account is the first",
+    "the sign-in page, signed out: whether sign-ups are invite-only, and what the first account needs",
+  "auth.signInWithUsernamePassword":
+    "signing in, signed out: limits attempts by username, then runs the password method",
+  "auth.resetPassword":
+    "choosing a new password, signed out: the reset link's secret grants it for one account",
+  "auth.startSignInWithUsernamePasskey":
+    "signing up, signed out: checks the sign-up is allowed, then starts the passkey method's",
   "auth.signUpWithUsernamePassword":
     "signing up, signed out: grants the presented invitation, then runs the password method",
   "auth.finishSignUpWithUsernamePasskey":

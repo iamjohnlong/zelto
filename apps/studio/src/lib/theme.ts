@@ -5,7 +5,7 @@
 
 export type ThemeChoice = "light" | "dark" | "system";
 
-const THEME_KEY = "zelto:theme";
+export const THEME_KEY = "zelto:theme";
 
 export const THEME_SCRIPT = `try{var t=localStorage.getItem("${THEME_KEY}")||"system";document.documentElement.dataset.theme=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light"}catch(e){}`;
 

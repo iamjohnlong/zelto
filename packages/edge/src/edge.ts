@@ -45,6 +45,8 @@ export interface Deps {
 export const PURGE_PATH = "/__zelto/purge";
 /** Header the origin uses for token reads only this Worker may cache (lib/delivery.ts). */
 const EDGE_CACHE_HEADER = "Zelto-Edge-Cache";
+/** The cache key's URL parameter for `KEY_HEADERS`. The Worker's own: a caller's is dropped. */
+const KEY_PARAM = "__zelto_key";
 /** Request headers that change the response besides the URL; they're part of the cache key. */
 const KEY_HEADERS = [
   "X-Zelto-Project",
@@ -130,17 +132,31 @@ export function policyOf(response: Response, withToken: boolean): Policy | null 
   };
 }
 
+/** A caller's URL without `__zelto_key`; every other parameter stays exactly as it was sent. */
+function callerUrl(request: Request): URL {
+  const url = new URL(request.url);
+  if (!url.searchParams.has(KEY_PARAM)) return url;
+  url.search = url.search
+    .slice(1)
+    .split("&")
+    .filter((parameter) => !new URLSearchParams(parameter).has(KEY_PARAM))
+    .join("&");
+  return url;
+}
+
 /**
  * The cache key of a request: its URL, plus a hash of the headers that change the response and
  * of its token, so one token's (or one project's) reads never answer another's.
  */
 export async function cacheKey(request: Request): Promise<Request> {
-  const url = new URL(request.url);
+  const url = callerUrl(request);
   const parts = KEY_HEADERS.map((name) => request.headers.get(name) ?? "");
   const authorization = request.headers.get("Authorization");
   if (authorization) parts.push(await sha256Hex(authorization));
-  if (parts.some(Boolean))
-    url.searchParams.set("__zelto_key", (await sha256Hex(JSON.stringify(parts))).slice(0, 32));
+  if (parts.some(Boolean)) {
+    const hash = (await sha256Hex(JSON.stringify(parts))).slice(0, 32);
+    url.search += `${url.search ? "&" : "?"}${KEY_PARAM}=${hash}`;
+  }
   return new Request(url.toString(), { method: "GET" });
 }
 
@@ -201,8 +217,12 @@ async function toOrigin(
   deps: Deps,
   conditional?: string,
 ): Promise<Response> {
-  const incoming = new URL(request.url);
-  const target = new URL(incoming.pathname + incoming.search, env.ORIGIN_URL);
+  const incoming = callerUrl(request);
+  // Only the path and query are the caller's. They're set on the origin's URL rather than
+  // resolved against it: a path starting with `//` would name another host.
+  const target = new URL(env.ORIGIN_URL);
+  target.pathname = incoming.pathname;
+  target.search = incoming.search;
   const headers = new Headers(request.headers);
   headers.delete("Host");
   headers.set("X-Forwarded-Host", incoming.host);
@@ -284,6 +304,10 @@ async function cachedGet(
     if (response.status === 304 && stored) {
       // Unchanged: keep the body, take the origin's new headers (and so its policy).
       const renewed = copy(stored);
+      // Only this answer says whether the copy may still be kept for its token.
+      renewed.headers.delete(EDGE_CACHE_HEADER);
+      renewed.headers.set("Cache-Control", stored.headers.get(ORIGIN_CACHE_CONTROL) ?? "");
+      for (const name of [STORED_AT, POLICY, ORIGIN_CACHE_CONTROL]) renewed.headers.delete(name);
       for (const [name, value] of response.headers) renewed.headers.set(name, value);
       const policy = policyOf(renewed, withToken);
       return policy ? await store(key, renewed, policy, deps, waitUntil) : renewed;

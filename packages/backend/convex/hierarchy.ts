@@ -5,16 +5,17 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
-import { actorGuard } from "./lib/contentRules";
-import { describeEntry, localeChain } from "./lib/entryView";
+import { actorGuard, allowedLocales, type ContentGuard, canReadEntry } from "./lib/contentRules";
+import { describeEntry, entryReadable, localeChain, readsWholeModel } from "./lib/entryView";
 import { DRAFT } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
-import { assertWritable } from "./lib/freezes";
 import { mutation, query } from "./lib/functions";
 import {
   ANCESTOR_FIELD,
+  assertCanMove,
   childEntries,
   entryAncestors,
+  failParent,
   hasChildren,
   rebuildHierarchyRows,
   scheduleSubtree,
@@ -30,6 +31,8 @@ import { getModelByApiId, loadModel, loadSnapshot } from "./lib/snapshot";
 const ENTRY_BATCH = 50;
 /** Documents per run of a job that rebuilds one document at a time. */
 const DOCUMENT_BATCH = 200;
+/** Children one level of the tree reads to count those a role with conditional rules can see. */
+const COUNT_READS = 500;
 
 const nodeV = v.object({
   id: v.id("entries"),
@@ -37,8 +40,11 @@ const nodeV = v.object({
   documentInStages: v.array(v.string()),
   updatedAt: v.number(),
   hasChildren: v.boolean(),
-  /** How many children it has (counted up to 1000): the tree view's count. */
-  childCount: v.number(),
+  /**
+   * How many children the caller can read (counted up to 1000): the tree view's count. Null when
+   * telling would take reading too many; `hasChildren` is then true, and opening it shows them.
+   */
+  childCount: v.union(v.number(), v.null()),
   /** The path in DRAFT, when the model has a slug field. */
   path: v.union(v.string(), v.null()),
 });
@@ -54,28 +60,57 @@ async function nodesOf(
   const snapshot = await loadSnapshot(ctx, environment._id);
   const guard = await actorGuard(ctx, environment, userId, snapshot);
   const chain = localeChain(environment, locale);
+  const read = { snapshot, stage: DRAFT, chain, guard };
+  let reads = COUNT_READS;
+  const countReadable = async (modelId: string, children: readonly Doc<"entries">[]) => {
+    if (children.length === 0 || readsWholeModel(read, modelId)) return children.length;
+    if (children.length > reads) return null;
+    reads -= children.length;
+    const readable = await Promise.all(
+      children.map((child) => entryReadable(ctx, read, child._id)),
+    );
+    return readable.filter(Boolean).length;
+  };
   const nodes = await Promise.all(
     entries.map(async (entry) => {
-      const described = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain });
-      const view = described && guard.view(described);
+      const view = await describeEntry(ctx, { ...read, entry });
       if (!view) return null;
       const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
       const titleField = model?.fields.find((field) => field.id === model.titleFieldId);
       const title = titleField ? view.data[titleField.apiId] : undefined;
-      const childCount = (await childEntries(ctx, environment._id, entry.modelId, entry._id))
-        .length;
+      const childCount = await countReadable(
+        entry.modelId,
+        await childEntries(ctx, environment._id, entry.modelId, entry._id),
+      );
       return {
         id: view.id,
         title: typeof title === "string" && title !== "" ? title : null,
         documentInStages: view.documentInStages,
         updatedAt: view.updatedAt,
-        hasChildren: childCount > 0,
+        hasChildren: childCount !== 0,
         childCount,
         path: view.hierarchy?.path ?? null,
       };
     }),
   );
   return nodes.filter((node) => node !== null);
+}
+
+/** Those of `ids` (entries of one model) the guard can read in some locale of their draft. */
+async function readableIds(
+  ctx: QueryCtx,
+  guard: ContentGuard,
+  modelId: string,
+  ids: readonly Id<"entries">[],
+): Promise<Id<"entries">[]> {
+  if (!guard.limitsRead) return [...ids];
+  const readable = await Promise.all(
+    ids.map(async (id) => {
+      const entry = { _id: id, modelId };
+      return (await allowedLocales(ctx, guard, { entry, action: "read", stage: DRAFT }))?.length;
+    }),
+  );
+  return ids.filter((_, index) => readable[index] !== 0);
 }
 
 /** The children of an entry (or the roots, for null), in order: one level of the tree view. */
@@ -98,7 +133,10 @@ export const children = query({
   },
 });
 
-/** An entry's ancestors (root first) for breadcrumbs, with its parent's id. */
+/**
+ * An entry's ancestors (root first) for breadcrumbs, with its parent's id. Null for an entry the
+ * caller can't read; ancestors they can't read are left out, a parent's id included.
+ */
 export const breadcrumbs = query({
   args: { entryId: v.id("entries"), locale: v.string() },
   returns: v.union(
@@ -111,17 +149,24 @@ export const breadcrumbs = query({
     const environment = await ctx.db.get(entry.environmentId);
     if (!environment) return null;
     const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
-    const ancestors = await entryAncestors(ctx, entry);
-    return {
-      parentId: entry.parentId ?? null,
-      ancestors: await nodesOf(ctx, environment, userId, ancestors, args.locale),
-    };
+    const guard = await actorGuard(ctx, environment, userId);
+    if (!(await canReadEntry(ctx, guard, { entry }))) return null;
+    const nodes = await nodesOf(
+      ctx,
+      environment,
+      userId,
+      await entryAncestors(ctx, entry),
+      args.locale,
+    );
+    const parent = nodes.find((node) => node.id === entry.parentId);
+    return { parentId: parent?.id ?? null, ancestors: nodes };
   },
 });
 
 /**
- * The ids of every entry below an entry (read from the DRAFT index rows), up to 1000: the
- * Studio's parent picker leaves them out, since an entry can't move under its descendants.
+ * The ids of the entries below an entry (read from the DRAFT index rows) that the caller can
+ * read, up to 1000 looked at: the Studio's parent picker leaves them out, since an entry can't
+ * move under its descendants.
  */
 export const descendants = query({
   args: { entryId: v.id("entries") },
@@ -131,7 +176,9 @@ export const descendants = query({
     if (!entry) return [];
     const environment = await ctx.db.get(entry.environmentId);
     if (!environment) return [];
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
+    const guard = await actorGuard(ctx, environment, userId);
+    if (!(await canReadEntry(ctx, guard, { entry }))) return [];
     const rows = await ctx.db
       .query("fieldIndex")
       .withIndex("by_value", (q) =>
@@ -144,13 +191,17 @@ export const descendants = query({
           .eq("value", entry._id),
       )
       .take(1000);
-    return [...new Set(rows.map((row) => row.entryId))];
+    return await readableIds(ctx, guard, entry.modelId, [
+      ...new Set(rows.map((row) => row.entryId)),
+    ]);
   },
 });
 
 /**
  * Moves an entry under `parentId` (null: to the top level) at `index` among its new siblings.
- * Refused when the parent is the entry itself or one of its descendants, or too deep.
+ * Refused when the parent is the entry itself or one of its descendants, or too deep. Every
+ * locale and stage shares the structure, so the caller must be allowed to update the entry in
+ * every locale, and no workflow step may lock it; the new parent only has to be readable.
  */
 export const move = mutation({
   args: {
@@ -167,13 +218,8 @@ export const move = mutation({
     const { userId } = await requirePermission(ctx, environment.projectId, "content:update");
     const model = await loadModel(ctx, environment._id, entry.modelId);
     if (!model?.hierarchical) fail("VALIDATION_FAILED", "This model isn't hierarchical");
-    await assertWritable(ctx, {
-      environment,
-      modelId: model.id,
-      action: "edit",
-      userId,
-      entryId: entry._id,
-    });
+    const parentId = args.parentId ?? undefined;
+    await assertCanMove(ctx, { entry, environment, userId, model, parentId });
 
     let depth = 0;
     if (args.parentId !== null) {
@@ -184,7 +230,7 @@ export const move = mutation({
         parent.environmentId !== entry.environmentId ||
         parent.modelId !== entry.modelId
       ) {
-        fail("VALIDATION_FAILED", `The parent must be an entry of ${model.displayName}`);
+        failParent(model);
       }
       const ancestors = await entryAncestors(ctx, parent);
       if (parent._id === entry._id || ancestors.some((ancestor) => ancestor._id === entry._id)) {
@@ -197,7 +243,6 @@ export const move = mutation({
     }
 
     // Number the new siblings in order, with the entry at `index`.
-    const parentId = args.parentId ?? undefined;
     const siblings = (await childEntries(ctx, environment._id, model.id, parentId)).filter(
       (sibling) => sibling._id !== entry._id,
     );

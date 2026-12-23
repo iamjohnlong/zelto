@@ -69,8 +69,8 @@ async function settle(t: Backend) {
   }
 }
 
-async function setup() {
-  const t = newBackend();
+async function setup(options?: { limits: boolean }) {
+  const t = newBackend(options);
   resendTest.register(t);
   const project = await setupProject(t);
   const { owner, projectId, environmentId } = project;
@@ -270,6 +270,215 @@ describe("notification emails", () => {
     await t.fetch(`${path}&scope=all`, { method: "POST" });
     const settings = await editor.query(api.notificationEmails.settings, {});
     expect(settings.channels.every((row) => row.channel !== "email")).toBe(true);
+  });
+
+  it("stop for someone who left the project, lost access or was deactivated", async () => {
+    enableWebhookEmail();
+    const { t, owner, editor, projectId, post } = await setup();
+    const entryId = await post("Plan");
+    const parentId = await editor.mutation(api.comments.add, { entryId, body: "When?" });
+    const reply = async (body: string) => {
+      await owner.mutation(api.comments.add, { entryId, parentId, body });
+      await settle(t);
+      // Out of the batching window, so each reply is emailed on its own.
+      vi.advanceTimersByTime(BATCH_WINDOW_MS);
+      await settle(t);
+    };
+    await reply("Friday");
+    expect(sent.map((email) => email.to)).toEqual(["editor@example.com"]);
+    expect(sent[0]?.text).toContain("Friday");
+
+    const setDeactivated = (deactivatedAt: number | undefined) =>
+      t.run(async (ctx) => {
+        const row = await ctx.db
+          .query("instanceMembers")
+          .withIndex("by_user", (q) => q.eq("userId", editor.userId))
+          .unique();
+        if (row) await ctx.db.patch(row._id, { deactivatedAt });
+      });
+    await setDeactivated(Date.now());
+    await reply("Deactivated");
+    await setDeactivated(undefined);
+    await reply("Back");
+    expect(sent).toHaveLength(2);
+
+    await owner.mutation(api.members.remove, { projectId, userId: editor.userId });
+    await reply("Removed");
+    expect(sent).toHaveLength(2);
+    // Nor does the bell count what it no longer shows them.
+    expect(await editor.query(api.notifications.unreadCount, {})).toBe(0);
+  });
+
+  it("follow what the recipient's role lets them read, field included", async () => {
+    enableWebhookEmail();
+    const { t, owner, editor, projectId, post } = await setup();
+    const entryId = await post("Plan");
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "No body",
+      permissions: ["content:read"],
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_body", access: "hidden" }],
+    });
+    await owner.mutation(api.members.changeRole, { projectId, userId: editor.userId, roleId });
+    const mention = async (body: string, field?: string) => {
+      await owner.mutation(api.comments.add, {
+        entryId,
+        body: `@editor ${body}`,
+        ...(field ? { field } : {}),
+      });
+      await settle(t);
+    };
+    await mention("about the body", "body");
+    expect(sent).toEqual([]);
+    expect(await editor.query(api.notifications.unreadCount, {})).toBe(0);
+    await mention("about the title", "title");
+    expect(sent.map((email) => email.text.includes("about the title"))).toEqual([true]);
+
+    await owner.mutation(api.roles.update, {
+      roleId,
+      name: "Other models",
+      permissions: ["content:read"],
+      contentRules: [{ actions: ["read"], stages: ["PUBLISHED"] }],
+    });
+    vi.advanceTimersByTime(BATCH_WINDOW_MS);
+    await mention("about the draft");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("check again when a batch or digest goes out", async () => {
+    enableWebhookEmail();
+    const { t, owner, editor, projectId, post, mention } = await setup();
+    const entryId = await post("Hello");
+    // Held back by the batching window, then for the digest.
+    await mention(entryId, "first");
+    await settle(t);
+    await mention(entryId, "second");
+    await settle(t);
+    const colleague = await addMember(t, projectId, "colleague", "editor");
+    await t.run((ctx) =>
+      ctx.db.insert("authIdentities", {
+        userId: colleague.userId,
+        method: "github",
+        email: "colleague@example.com",
+        lastSignInAt: START,
+      }),
+    );
+    await colleague.mutation(api.notificationEmails.updatePreferences, { digest: true });
+    const kept = await post("Kept");
+    const other = await post("Other");
+    await owner.mutation(api.comments.add, { entryId: kept, body: "@colleague stays" });
+    const deleted = await owner.mutation(api.comments.add, {
+      entryId: other,
+      body: "@colleague taken back",
+    });
+    await settle(t);
+    expect(sent).toHaveLength(1);
+
+    await owner.mutation(api.members.remove, { projectId, userId: editor.userId });
+    await owner.mutation(api.comments.remove, { commentId: deleted });
+    vi.advanceTimersByTime(BATCH_WINDOW_MS);
+    await settle(t);
+    expect(sent).toHaveLength(1);
+    await t.mutation(internal.notificationEmails.sendDigests, {});
+    await settle(t);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.to).toBe("colleague@example.com");
+    expect(sent[1]?.text).toContain("stays");
+    expect(sent[1]?.text).not.toContain("taken back");
+
+    // Nothing left to say: no email.
+    await owner.mutation(api.comments.add, { entryId: kept, body: "@colleague last one" });
+    await settle(t);
+    await owner.mutation(api.members.remove, { projectId, userId: colleague.userId });
+    await t.mutation(internal.notificationEmails.sendDigests, {});
+    await settle(t);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("send every digest, however much one person's takes to check", async () => {
+    enableWebhookEmail();
+    const { t, owner, editor, projectId, environmentId, post } = await setup({ limits: true });
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Posts",
+      permissions: ["content:read"],
+      contentRules: [{ actions: ["read"], modelIds: [postModel.id] }],
+    });
+    await owner.mutation(api.members.changeRole, { projectId, userId: editor.userId, roleId });
+    const colleague = await addMember(t, projectId, "colleague", "editor");
+    await t.run((ctx) =>
+      ctx.db.insert("authIdentities", {
+        userId: colleague.userId,
+        method: "github",
+        email: "colleague@example.com",
+        lastSignInAt: START,
+      }),
+    );
+    const keep = (userId: string, entryId: Id<"entries">, excerpt: string) =>
+      t.run(async (ctx) => {
+        const notificationId = await ctx.db.insert("notifications", {
+          userId,
+          projectId,
+          kind: "workflow",
+          entryId,
+          message: excerpt,
+          actorId: owner.userId,
+        });
+        await ctx.db.insert("emailQueue", {
+          userId,
+          projectId,
+          key: `workflow:${entryId}`,
+          digest: true,
+          notificationId,
+          item: {
+            kind: "workflow",
+            projectName: "Demo",
+            excerpt,
+            url: "https://studio.example.com",
+            at: START,
+          },
+        });
+      });
+    for (let index = 0; index < 190; index += 1) {
+      const entryId = await owner.mutation(api.entries.create, {
+        environmentId,
+        modelApiId: "Post",
+        data: { title: `Long ${index}`, body: "x".repeat(60_000) },
+      });
+      await keep(editor.userId, entryId, `Item ${index}.`);
+    }
+    await keep(colleague.userId, await post("Short"), "Only one.");
+    sent = [];
+    await t.mutation(internal.notificationEmails.sendDigests, {});
+    await settle(t);
+    const byAddress = new Map(sent.map((email) => [email.to, email]));
+    expect(sent).toHaveLength(2);
+    expect(byAddress.get("colleague@example.com")?.text).toContain("Only one.");
+    expect(byAddress.get("editor@example.com")?.subject).toBe(
+      "Your Zelto digest: 190 notifications",
+    );
+    expect(byAddress.get("editor@example.com")?.text).toContain("Item 189.");
+  });
+
+  it("confirm a few addresses an hour, whatever they are", async () => {
+    enableWebhookEmail();
+    const { t, owner, editor } = await setup();
+    const ask = (email: string | null) =>
+      editor.mutation(api.notificationEmails.setAddress, { email });
+    for (let i = 0; i < 5; i += 1) {
+      expect(await ask(`person${i % 2}@example.org`)).toBe("confirmationSent");
+      await ask(null);
+    }
+    expect(await errorCode(ask("another@example.org"))).toBe("RATE_LIMITED");
+    await settle(t);
+    expect(sent).toHaveLength(5);
+    // A sign-in's own address needs no email, and others aren't held up.
+    expect(await ask("editor@example.com")).toBe("set");
+    expect(
+      await owner.mutation(api.notificationEmails.setAddress, { email: "owner@example.org" }),
+    ).toBe("confirmationSent");
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(await ask("another@example.org")).toBe("confirmationSent");
   });
 
   it("confirm another address before using it", async () => {

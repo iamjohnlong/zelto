@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { requirePermission } from "./lib/access";
+import { r2PublicUrl } from "./lib/assetStorage";
 import { hasPurgeTargets } from "./lib/delivery";
 import { fail } from "./lib/errors";
 import { query } from "./lib/functions";
@@ -13,6 +14,7 @@ import {
   STUCK_MS,
   worstStatus,
 } from "./lib/health";
+import { privateBucket } from "./lib/s3Multipart";
 
 /**
  * Health (OPS-04, docs/OBSERVABILITY.md): `GET /health` for uptime checks (convex/http.ts), and
@@ -23,6 +25,8 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Rows looked at per job and environment; the page is about recent trouble, not totals. */
 const RECENT = 200;
+/** Assets looked at per environment and visibility; their rows are large. */
+const ASSET_SAMPLE = 20;
 export const HEARTBEAT = "heartbeat";
 
 /** The heartbeat cron (convex/crons.ts): proves scheduled jobs run. */
@@ -94,6 +98,7 @@ export const details = query({
       schedules: [],
       agents: [],
       exports: [],
+      privateFiles: { hasPrivateBucket: privateBucket() !== null, environments: [] },
       telemetry: { configured: Boolean(process.env.ZELTO_OTEL_ENDPOINT), dropped: 0 },
     };
     const beat = await ctx.db
@@ -117,6 +122,53 @@ export const details = query({
         .withIndex("by_env", (q) => q.eq("environmentId", environment._id))
         .unique();
       const lastSequence = feed?.lastSequence ?? 0;
+
+      const inPublicBucket = r2PublicUrl()
+        ? await Promise.all(
+            (["private", "draft"] as const).map((visibility) =>
+              ctx.db
+                .query("assets")
+                .withIndex("by_env_visibility_object", (q) =>
+                  q
+                    .eq("environmentId", environment._id)
+                    .eq("visibility", visibility)
+                    .gte("objectKey", "assets/")
+                    .lt("objectKey", "assets0"),
+                )
+                .take(ASSET_SAMPLE),
+            ),
+          )
+        : [];
+      const notMoved = await Promise.all(
+        (["private", "draft"] as const).map((visibility) =>
+          ctx.db
+            .query("assets")
+            .withIndex("by_env_visibility_address", (q) =>
+              q
+                .eq("environmentId", environment._id)
+                .eq("visibility", visibility)
+                .eq("ownAddress", undefined),
+            )
+            .take(ASSET_SAMPLE),
+        ),
+      );
+      const atOldAddress = await ctx.db
+        .query("assets")
+        .withIndex("by_env_retiring", (q) =>
+          q
+            .eq("environmentId", environment._id)
+            .gt("retiring.since", 0)
+            .lt("retiring.since", now - STUCK_MS),
+        )
+        .take(ASSET_SAMPLE);
+      const failure = atOldAddress.find((asset) => asset.retiring?.error)?.retiring;
+      facts.privateFiles.environments.push({
+        environment: name,
+        inPublicBucket: inPublicBucket.flat().length,
+        notMoved: notMoved.flat().length,
+        atOldAddress: atOldAddress.length,
+        lastError: failure?.error ? { at: failure.since, message: failure.error } : undefined,
+      });
 
       const webhooks = await ctx.db
         .query("webhooks")

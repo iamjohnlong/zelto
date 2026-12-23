@@ -23,7 +23,7 @@ import { purgeResultV, purgeStatusV } from "./lib/deliverySchema";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { logEvent } from "./lib/log";
-import { canSealSecrets, sealSecret } from "./lib/secrets";
+import { canSealSecrets, checkKeptSecret, sealSecret } from "./lib/secrets";
 
 /**
  * Delivery settings (Settings → Delivery, docs/CACHING.md): how long shared caches keep Content
@@ -124,6 +124,14 @@ export const update = mutation({
     }
 
     const row = await deliverySettings(ctx, environmentId);
+    // (The Cloudflare token always goes to Cloudflare's API.)
+    checkKeptSecret({
+      kept: edgePurgeSecret === undefined && row?.edgePurgeSecret !== undefined,
+      from: [row?.edgePurgeUrl],
+      to: [edgePurgeUrl],
+      field: "edgePurgeSecret",
+      label: "The purge secret",
+    });
     const seal = async (
       value: string | null | undefined,
       current: string | undefined,

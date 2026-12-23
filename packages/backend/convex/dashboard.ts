@@ -137,10 +137,9 @@ export const overview = query({
       Promise.all(
         top.map(async ({ doc }) => {
           const entry = await ctx.db.get(doc.entryId);
-          const view = entry
-            ? await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain })
+          return entry
+            ? await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain, guard })
             : null;
-          return view && guard.view(view);
         }),
       ),
       usernamesOf(

@@ -66,6 +66,7 @@ const CHECK_ICONS: Record<string, IconName> = {
   schedules: "calendar",
   agents: "sparkles",
   exports: "database",
+  privateFiles: "lock",
   telemetry: "terminal",
 };
 

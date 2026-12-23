@@ -1,5 +1,6 @@
-import { MINUTE, RateLimiter } from "@convex-dev/rate-limiter";
+import { HOUR, MINUTE, RateLimiter } from "@convex-dev/rate-limiter";
 import { components, internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
 import type { ActionCtx, MutationCtx } from "../_generated/server";
 import { type ApiRefusal, clientIp } from "./tokenIp";
 import type { ApiKind } from "./usageSchema";
@@ -10,6 +11,8 @@ import type { ApiKind } from "./usageSchema";
  * - `ZELTO_RATE_LIMIT_TOKEN`: requests per minute per API token (default 600);
  * - `ZELTO_RATE_LIMIT_PUBLIC`: requests per minute per client IP without a (valid) token
  *   (default 120); also each of `/email/*`, `/oauth/token` and `/oauth/revoke` per IP;
+ * - `ZELTO_RATE_LIMIT_PUBLIC_SEMANTIC`: semantic lookups (`_similar`, `related`) per minute per
+ *   client IP without a token (default 60), and ten times that per environment;
  * - `ZELTO_RATE_LIMIT_ASSETS`: asset file requests (`/assets/*`) per minute per IP (default 600);
  * - `ZELTO_MAX_REQUEST_BYTES`: the largest GraphQL request, body or query string (default 100 KB);
  * - `ZELTO_GRAPHQL_MAX_DEPTH`: how deeply a GraphQL query may nest fields (default 10);
@@ -35,6 +38,8 @@ export const maxQueryDepth = () => envNumber("ZELTO_GRAPHQL_MAX_DEPTH", 10);
 export interface MeteredRequest {
   kind: ApiKind;
   project?: string | undefined;
+  /** How many requests it stands for (an MCP batch's messages); 1 when absent. */
+  count?: number | undefined;
 }
 
 /**
@@ -55,6 +60,7 @@ export async function limitContentRequest(
 ): Promise<{ retryAfterMs: number } | null> {
   return await ctx.runMutation(internal.usage.admitRequest, {
     ...(metered ? { kind: metered.kind } : {}),
+    ...(metered?.count === undefined ? {} : { count: metered.count }),
     bucket: "contentApiToken",
     perMinute: envNumber("ZELTO_RATE_LIMIT_TOKEN", 600),
     publicPerMinute: publicPerMinute(),
@@ -92,16 +98,59 @@ export function tooMany(retryAfterMs: number): Response {
   });
 }
 
-/** Takes one request from a limiter bucket; from an action or inside a mutation. */
+/**
+ * Counts `count` semantic lookups (`_similar`, `related`) of a request without a token against
+ * its client IP's limit, and against the environment's: ten times that, from all addresses
+ * together. Each lookup may embed text on the project's AI budget (docs/SEMANTIC-SEARCH.md).
+ */
+export async function limitPublicLookups(
+  ctx: ActionCtx,
+  request: Request,
+  environmentId: Id<"environments">,
+  count: number,
+): Promise<{ retryAfterMs: number } | null> {
+  const perMinute = envNumber("ZELTO_RATE_LIMIT_PUBLIC_SEMANTIC", 60);
+  if (perMinute === 0) return null;
+  const ip = (await clientIp(ctx, request)) ?? "unknown";
+  const take = (key: string, rate: number) =>
+    limitBucket(ctx, "contentApiPublic", `semantic:${key}`, rate, count);
+  return (await take(ip, perMinute)) ?? (await take(environmentId, perMinute * 10));
+}
+
+/** Takes `count` requests from a limiter bucket; from an action or inside a mutation. */
 export async function limitBucket(
   ctx: ActionCtx | MutationCtx,
   bucket: "contentApiToken" | "contentApiPublic" | "managementApi",
   key: string,
   perMinute: number,
+  count = 1,
 ): Promise<{ retryAfterMs: number } | null> {
+  // The limiter throws on more than a bucket ever holds.
+  if (count > perMinute) return { retryAfterMs: MINUTE };
   const status = await rateLimiter.limit(ctx, bucket, {
     key,
+    count,
     config: { kind: "token bucket", rate: perMinute, period: MINUTE, capacity: perMinute },
+  });
+  return status.ok ? null : { retryAfterMs: status.retryAfter };
+}
+
+/** Confirmation emails a person may ask for per hour, whatever the addresses. */
+export const CONFIRMATIONS_PER_HOUR = 5;
+
+/** Counts one confirmation email against the person's limit; null when it may be sent. */
+export async function limitConfirmationEmail(
+  ctx: MutationCtx,
+  userId: string,
+): Promise<{ retryAfterMs: number } | null> {
+  const status = await rateLimiter.limit(ctx, "confirmationEmail", {
+    key: userId,
+    config: {
+      kind: "token bucket",
+      rate: CONFIRMATIONS_PER_HOUR,
+      period: HOUR,
+      capacity: CONFIRMATIONS_PER_HOUR,
+    },
   });
   return status.ok ? null : { retryAfterMs: status.retryAfter };
 }
@@ -118,31 +167,45 @@ export function managementLimited(
   refusal: ApiRefusal = (code, message) => ({ error: { code, message } }),
 ): Handler {
   return async (ctx, request) => {
-    const authorization = request.headers.get("Authorization") ?? "";
-    const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
-    if (!token) return await handler(ctx, request);
-    const limited = await ctx.runMutation(internal.usage.admitRequest, {
-      kind: "management",
-      bucket: "managementApi",
-      perMinute: envNumber("ZELTO_RATE_LIMIT_MANAGEMENT", 600),
-      publicPerMinute: publicPerMinute(),
-      ip: (await clientIp(ctx, request)) ?? "unknown",
-      token,
-      touch: true,
-    });
-    if (!limited) return await handler(ctx, request);
-    const seconds = Math.max(1, Math.ceil(limited.retryAfterMs / 1000));
-    return new Response(
-      JSON.stringify(refusal("RATE_LIMITED", `Too many requests: try again in ${seconds} seconds`)),
-      {
-        status: 429,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Expose-Headers": "Retry-After",
-          "Content-Type": "application/json",
-          "Retry-After": String(seconds),
-        },
-      },
-    );
+    return (await limitManagement(ctx, request, 1, refusal)) ?? (await handler(ctx, request));
   };
+}
+
+/**
+ * Counts `count` Management API calls of the request's token (a GraphQL request makes one per
+ * root field); the 429 to answer with once its limit is used up, else null.
+ */
+export async function limitManagement(
+  ctx: ActionCtx,
+  request: Request,
+  count: number,
+  refusal: ApiRefusal,
+): Promise<Response | null> {
+  const authorization = request.headers.get("Authorization") ?? "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (!token) return null;
+  const limited = await ctx.runMutation(internal.usage.admitRequest, {
+    kind: "management",
+    bucket: "managementApi",
+    perMinute: envNumber("ZELTO_RATE_LIMIT_MANAGEMENT", 600),
+    publicPerMinute: publicPerMinute(),
+    ip: (await clientIp(ctx, request)) ?? "unknown",
+    token,
+    touch: true,
+    count,
+  });
+  if (!limited) return null;
+  const seconds = Math.max(1, Math.ceil(limited.retryAfterMs / 1000));
+  return new Response(
+    JSON.stringify(refusal("RATE_LIMITED", `Too many requests: try again in ${seconds} seconds`)),
+    {
+      status: 429,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Retry-After",
+        "Content-Type": "application/json",
+        "Retry-After": String(seconds),
+      },
+    },
+  );
 }

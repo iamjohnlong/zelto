@@ -8,9 +8,9 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { authenticateToken, generateSecret } from "./lib/apiTokens";
+import { authenticateToken, generateSecret, requireStage } from "./lib/apiTokens";
 import { audit } from "./lib/audit";
-import { contentGuard } from "./lib/contentRules";
+import { actorGuard, assertReadsEverything } from "./lib/contentRules";
 import { tokenEnvironment } from "./lib/environments";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
@@ -22,7 +22,7 @@ import {
   exportTranslations,
   previewTranslations,
 } from "./lib/translationExchange";
-import { memoryMatches, rememberSegments, segmentPairs } from "./lib/translationMemory";
+import { memoryMatches, rememberSegments, seesMemory, segmentPairs } from "./lib/translationMemory";
 import { translationFormatV, translationSelectionV } from "./lib/translationSchema";
 import { TOKEN_ACTOR } from "./lib/webhooks";
 
@@ -168,32 +168,6 @@ export const applyImport = mutation({
 /** Rows read to count the memory per pair of locales. */
 const MAX_COUNTED = 5000;
 
-/**
- * Which memory rows the caller may see: every row without content rules or field access limits;
- * with them, only rows whose model and top-level field they may read here, in both locales.
- * Rows that don't say where they came from (remembered before that was recorded) stay hidden
- * from restricted roles.
- */
-async function visibleMemory(
-  ctx: QueryCtx,
-  environment: Doc<"environments">,
-  userId: string,
-): Promise<(row: Doc<"translationMemory">) => boolean> {
-  const guard = await contentGuard(ctx, { environment, principal: { kind: "user", userId } });
-  if (!guard.restricted) return () => true;
-  return (row) => {
-    const model = guard.snapshot?.models.find((candidate) => candidate.id === row.modelId);
-    const field = model?.fields.find((candidate) => candidate.id === row.fieldId);
-    return (
-      !!model &&
-      !!field &&
-      guard.fields(model.id)[field.apiId] !== "hidden" &&
-      guard.allows("read", { modelId: model.id, locale: row.sourceLocale }) &&
-      guard.allows("read", { modelId: model.id, locale: row.targetLocale })
-    );
-  };
-}
-
 /** How big the project's translation memory is, per pair of locales. */
 export const memoryStats = query({
   args: { environmentId: v.id("environments") },
@@ -207,13 +181,14 @@ export const memoryStats = query({
   handler: async (ctx, { environmentId }) => {
     const environment = await loadEnvironment(ctx, environmentId);
     const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
-    const visible = await visibleMemory(ctx, environment, userId);
+    const guard = await actorGuard(ctx, environment, userId);
     const rows = await ctx.db
       .query("translationMemory")
       .withIndex("by_project", (q) => q.eq("projectId", environment.projectId))
       .take(MAX_COUNTED + 1);
     const counts = new Map<string, number>();
-    for (const row of rows.slice(0, MAX_COUNTED).filter(visible)) {
+    for (const row of rows.slice(0, MAX_COUNTED)) {
+      if (!seesMemory(guard, row)) continue;
       const key = `${row.sourceLocale}\n${row.targetLocale}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
@@ -233,7 +208,7 @@ export const memory = query({
   handler: async (ctx, { environmentId, paginationOpts }) => {
     const environment = await loadEnvironment(ctx, environmentId);
     const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
-    const visible = await visibleMemory(ctx, environment, userId);
+    const guard = await actorGuard(ctx, environment, userId);
     const page = await ctx.db
       .query("translationMemory")
       .withIndex("by_project", (q) => q.eq("projectId", environment.projectId))
@@ -242,15 +217,17 @@ export const memory = query({
     return {
       ...page,
       // A restricted role's page can come back short; the cursor still moves on.
-      page: page.page.filter(visible).map((row) => ({
-        _id: row._id,
-        sourceLocale: row.sourceLocale,
-        targetLocale: row.targetLocale,
-        source: row.source,
-        target: row.target,
-        origin: row.origin,
-        updatedAt: row.updatedAt,
-      })),
+      page: page.page
+        .filter((row) => seesMemory(guard, row))
+        .map((row) => ({
+          _id: row._id,
+          sourceLocale: row.sourceLocale,
+          targetLocale: row.targetLocale,
+          source: row.source,
+          target: row.target,
+          origin: row.origin,
+          updatedAt: row.updatedAt,
+        })),
     };
   },
 });
@@ -380,17 +357,24 @@ const tokenV = v.union(
   v.object({ ph: v.string() }),
 );
 
-/** Exact memory matches for segments, for translate-from-locale (convex/translate.ts). */
+/**
+ * Exact memory matches for segments that `userId` may see, for translate-from-locale
+ * (convex/translate.ts).
+ */
 export const memoryLookup = internalQuery({
   args: {
-    projectId: v.id("projects"),
+    environmentId: v.id("environments"),
+    userId: v.string(),
     sourceLocale: v.string(),
     targetLocale: v.string(),
     segments: v.array(v.object({ id: v.string(), source: v.array(tokenV) })),
   },
   returns: v.array(v.object({ id: v.string(), target: v.array(tokenV) })),
-  handler: async (ctx, { segments, ...locales }) => {
-    const found = await memoryMatches(ctx, locales, segments);
+  handler: async (ctx, { environmentId, userId, segments, ...locales }) => {
+    const environment = await loadEnvironment(ctx, environmentId);
+    const guard = await actorGuard(ctx, environment, userId);
+    const memory = { projectId: environment.projectId, ...locales };
+    const found = await memoryMatches(ctx, guard, memory, segments);
     return [...found].map(([id, target]) => ({ id, target }));
   },
 });
@@ -430,7 +414,8 @@ export const providers = query({
       connectors: rows.map((row) => ({
         _id: row._id,
         name: row.name,
-        url: row.url,
+        // As for webhooks: the path may hold a key.
+        url: admin ? row.url : new URL(row.url).origin,
         secret: admin ? row.secret : null,
       })),
     };
@@ -447,13 +432,22 @@ function checkedUrl(url: string): string {
   }
 }
 
-/** Adds a webhook connector with a new signing secret. */
+/**
+ * Adds a webhook connector with a new signing secret. It receives the texts others translate, so
+ * it takes someone who may read all of the project's content.
+ */
 export const createConnector = mutation({
   args: { environmentId: v.id("environments"), name: v.string(), url: v.string() },
   returns: v.id("translationConnectors"),
   handler: async (ctx, args) => {
     const environment = await loadEnvironment(ctx, args.environmentId);
     const { userId } = await requirePermission(ctx, environment.projectId, "settings:write");
+    await assertReadsEverything(
+      ctx,
+      environment.projectId,
+      userId,
+      "add a connector that receives texts to translate",
+    );
     const name = args.name.trim();
     if (name.length === 0 || name.length > 60)
       fail("VALIDATION_FAILED", "Give it a name of 1–60 characters");
@@ -471,7 +465,7 @@ export const createConnector = mutation({
       action: "translationConnector.create",
       targetType: "translationConnector",
       targetId: connectorId,
-      details: { name, url },
+      details: { name, url: new URL(url).origin },
     });
     return connectorId;
   },
@@ -511,19 +505,21 @@ export const connectorFor = internalQuery({
 // ---------------------------------------------------------------------------------------------
 // The management API (`zelto translations`)
 
-/** A token's environment, once it holds `permission`. */
+/** A token's environment, once it holds `permissions` and reads drafts, which every file holds. */
 async function tokenAccess(
   ctx: QueryCtx,
   secret: string,
-  permission: string,
+  ...permissions: string[]
 ): Promise<{ environment: Doc<"environments">; actorId: string }> {
   const token = await authenticateToken(ctx, secret);
   if (!token) fail("UNAUTHENTICATED", "Invalid or expired API token");
   const environment = await tokenEnvironment(ctx, token);
   if (!environment) fail("NOT_FOUND", "Environment not found");
-  if (!token.permissions.includes(permission)) {
-    fail("FORBIDDEN", `This token can't do this: give it ${permission}`);
+  const missing = permissions.filter((permission) => !token.permissions.includes(permission));
+  if (missing.length > 0) {
+    fail("FORBIDDEN", `This token can't do this: give it ${missing.join(", ")}`);
   }
+  requireStage(token, "DRAFT");
   return { environment, actorId: `${TOKEN_ACTOR}${token._id}` };
 }
 
@@ -545,7 +541,7 @@ export const tokenPreview = internalQuery({
   args: { token: v.string(), content: v.string() },
   returns: previewV,
   handler: async (ctx, { token, content }) => {
-    const access = await tokenAccess(ctx, token, "content:update");
+    const access = await tokenAccess(ctx, token, "content:read", "content:update");
     return await previewTranslations(ctx, { ...access, content });
   },
 });
@@ -554,7 +550,7 @@ export const tokenImport = internalMutation({
   args: { token: v.string(), ...importArgs },
   returns: importResultV,
   handler: async (ctx, { token, ...args }) => {
-    const access = await tokenAccess(ctx, token, "content:update");
+    const access = await tokenAccess(ctx, token, "content:read", "content:update");
     return await applyTranslations(ctx, {
       ...access,
       content: args.content,

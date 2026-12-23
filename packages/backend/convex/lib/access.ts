@@ -1,6 +1,6 @@
 import { PERMISSIONS, type Permission, SYSTEM_ROLES } from "@zelto/core";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { DatabaseReader, MutationCtx, QueryCtx } from "../_generated/server";
 import { requireUserId } from "./auth";
 import { fail } from "./errors";
 
@@ -93,4 +93,48 @@ export async function permissionsOf(
 export function rolePermissions(role: Doc<"roles">): readonly Permission[] {
   const system = role.system ? SYSTEM_ROLES[role.key] : undefined;
   return system ? system.permissions : (role.permissions as Permission[]);
+}
+
+/** The membership of instance owners and admins in projects they haven't joined. */
+const INSTANCE_MEMBERSHIP = "instance";
+
+/**
+ * Names the access `userId` has to a project right now; null when they have none. It changes when
+ * they leave and join again, when they get another role and when an edit limits their role, so what
+ * was made under an earlier one (session tokens, `apiTokens.actsFor`) can be told apart.
+ */
+export async function membershipKey(
+  db: DatabaseReader,
+  projectId: Id<"projects">,
+  userId: string,
+): Promise<string | null> {
+  const instance = await db
+    .query("instanceMembers")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+  if (instance?.deactivatedAt !== undefined) return null;
+  const member = await db
+    .query("projectMembers")
+    .withIndex("by_project_user", (q) => q.eq("projectId", projectId).eq("userId", userId))
+    .unique();
+  if (member) {
+    const role = await db.get(member.roleId);
+    return `${member._id}:${member.roleRevision ?? 0}:${role?.revision ?? 0}`;
+  }
+  return instance?.role === "owner" || instance?.role === "admin" ? INSTANCE_MEMBERSHIP : null;
+}
+
+/** Whether `membership` is the first someone had, before any change of role. */
+export const isFirstMembership = (membership: string) =>
+  membership === INSTANCE_MEMBERSHIP || membership.endsWith(":0:0");
+
+/** What a session-type token made for `userId` now records (`apiTokens.actsFor`). */
+export async function actingFor(
+  ctx: QueryCtx | MutationCtx,
+  projectId: Id<"projects">,
+  userId: string,
+): Promise<{ userId: string; membership: string }> {
+  const membership = await membershipKey(ctx.db, projectId, userId);
+  if (membership === null) fail("NOT_FOUND", "Project not found");
+  return { userId, membership };
 }

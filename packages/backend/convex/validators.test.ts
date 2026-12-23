@@ -3,6 +3,7 @@ import { ConvexError } from "convex/values";
 import { describe, expect, it } from "vitest";
 import {
   addMember,
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
@@ -339,6 +340,42 @@ describe("custom validators", () => {
       changes: [{ section: "validators", action: "remove", id }],
     });
     expect(inUse.body.error.code).toBe("CONFLICT");
+  });
+
+  it("isn't changed by a role limited to some content, which can still try sources out", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, save } = await setupValidators(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: coverModel([]) }]);
+    const validatorId = await save("Quiet", NO_SHOUTING);
+    const permissions = ["content:read", "schema:write"];
+    const limited = await addRoleMember(t, owner, projectId, "limited", {
+      permissions,
+      contentRules: [{ actions: ["read"], stages: ["PUBLISHED"] }],
+    });
+    const architect = await addRoleMember(t, owner, projectId, "architect", { permissions });
+    const input = {
+      environmentId,
+      name: "Mine",
+      source: "export const validate = () => true",
+      runOn: { draft: true, publish: true },
+    };
+    const target = { environmentId, validatorId };
+    const refused = [
+      () => limited.mutation(api.validators.save, input),
+      () => limited.mutation(api.validators.restore, { ...target, revision: 1 }),
+      () => limited.mutation(api.validators.remove, target),
+    ];
+    for (const attempt of refused) expect(await errorCode(attempt())).toBe("FORBIDDEN");
+    expect(
+      await limited.mutation(api.validators.test, {
+        environmentId,
+        source: input.source,
+        value: "x",
+      }),
+    ).toMatchObject({ passed: true });
+    await architect.mutation(api.validators.save, input);
+    await architect.mutation(api.validators.restore, { ...target, revision: 1 });
+    await architect.mutation(api.validators.remove, target);
   });
 
   it("needs schema:write to change validators", async () => {

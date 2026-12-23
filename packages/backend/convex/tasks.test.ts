@@ -33,8 +33,8 @@ const pageModel = {
   fields: [],
 };
 
-async function setup() {
-  const t = newBackend();
+async function setup(options?: { limits: boolean }) {
+  const t = newBackend(options);
   const project = await setupProject(t);
   const { owner, projectId, environmentId } = project;
   await owner.mutation(api.environments.updateLocales, {
@@ -60,6 +60,15 @@ async function setup() {
     });
   const entryId = await post("Hello");
   return { t, ...project, editor, viewer, post, entryId };
+}
+
+/** Runs the daily reminders, and each task's own. */
+async function remindAll(t: Backend) {
+  await t.mutation(internal.tasks.notifyDue, {});
+  for (let round = 0; round < 6; round += 1) {
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+  }
 }
 
 const kindsOf = async (client: SessionClient) =>
@@ -163,13 +172,13 @@ describe("tasks", () => {
     await editor.mutation(api.notifications.markRead, {});
     await editor.mutation(api.notifications.markRead, {});
 
-    await t.mutation(internal.tasks.notifyDue, {});
+    await remindAll(t);
     expect(await kindsOf(editor)).toEqual(["taskDue", "taskAssigned", "taskAssigned"]);
     expect(await owner.query(api.notifications.list, {})).toMatchObject([
       { kind: "taskDue", actor: null, excerpt: "Mine" },
     ]);
     // Each reminder goes once.
-    await t.mutation(internal.tasks.notifyDue, {});
+    await remindAll(t);
     expect(await kindsOf(editor)).toHaveLength(3);
 
     vi.setSystemTime(START + 13 * HOUR);
@@ -178,19 +187,64 @@ describe("tasks", () => {
         (task) => task.title,
       ),
     ).toEqual(["Mine", "Due soon"]);
-    await t.mutation(internal.tasks.notifyDue, {});
+    await remindAll(t);
     expect((await kindsOf(editor))[0]).toBe("taskOverdue");
     expect((await kindsOf(owner))[0]).toBe("taskOverdue");
 
     // A new due date earns its reminders again; done tasks get none.
     await owner.mutation(api.tasks.update, { taskId: soon, dueAt: START + 20 * HOUR });
-    await t.mutation(internal.tasks.notifyDue, {});
+    await remindAll(t);
     expect((await kindsOf(editor))[0]).toBe("taskDue");
     await editor.mutation(api.tasks.setDone, { taskId: soon, done: true });
     vi.setSystemTime(START + 30 * HOUR);
     const before = (await kindsOf(editor)).length;
-    await t.mutation(internal.tasks.notifyDue, {});
+    await remindAll(t);
     expect(await kindsOf(editor)).toHaveLength(before);
+  });
+});
+
+describe("task reminders", () => {
+  it("skip assignees who left the project", async () => {
+    const { t, owner, editor, viewer, projectId, environmentId } = await setup();
+    await owner.mutation(api.tasks.create, {
+      environmentId,
+      title: "Launch",
+      assigneeIds: [editor.userId, viewer.userId],
+      dueAt: START + HOUR,
+    });
+    await owner.mutation(api.members.remove, { projectId, userId: editor.userId });
+    await remindAll(t);
+    const reminded = await t.run((ctx) =>
+      ctx.db
+        .query("notifications")
+        .filter((q) => q.eq(q.field("kind"), "taskDue"))
+        .collect(),
+    );
+    expect(reminded.map((row) => row.userId)).toEqual([viewer.userId]);
+  });
+
+  it("all go out when hundreds of tasks are due at once", async () => {
+    const { t, owner, editor, viewer, projectId, environmentId } = await setup({ limits: true });
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 300; index += 1) {
+        await ctx.db.insert("tasks", {
+          projectId,
+          environmentId,
+          title: `Task ${index}`,
+          description: "",
+          assigneeIds: [editor.userId, viewer.userId],
+          dueAt: START + HOUR,
+          status: "open",
+          createdBy: owner.userId,
+          updatedAt: START,
+          dueNotice: "none",
+        });
+      }
+    });
+    await remindAll(t);
+    const reminded = await t.run((ctx) => ctx.db.query("notifications").collect());
+    expect(reminded).toHaveLength(600);
+    expect(reminded.filter((row) => row.userId === editor.userId)).toHaveLength(300);
   });
 });
 

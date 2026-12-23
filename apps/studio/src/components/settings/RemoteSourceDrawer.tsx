@@ -11,7 +11,7 @@ import { PasswordInput, PasswordInputControl } from "@ui-sdk/solid/password-inpu
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexAction, useConvexMutation } from "@zelto/convex-solid";
-import type { RemoteRequest } from "@zelto/core";
+import { movesOrigin, type RemoteRequest } from "@zelto/core";
 import {
   Badge,
   Button,
@@ -20,6 +20,7 @@ import {
   Icon,
   IconButton,
   NumberField,
+  PasswordField,
   RelativeTime,
   SelectField,
   SwitchField,
@@ -92,6 +93,12 @@ function DrawerBody(props: { details: Details }) {
   const [tab, setTab] = createSignal("connection");
   const [issues, setIssues] = createSignal<string[]>([]);
   const [saving, setSaving] = createSignal(false);
+  /** Secrets typed again because the source moved to another origin, by name. */
+  const [secrets, setSecrets] = createSignal<Record<string, string>>({});
+  const moved = () => {
+    const saved = props.details.settings;
+    return movesOrigin([saved.url, saved.auth?.tokenUrl], [draft().url, draft().auth?.tokenUrl]);
+  };
   const set: Patch = (patch) => setDraft({ ...draft(), ...patch });
   // Saved settings come back with their keys in the server's order: compare them sorted.
   const sortedKeys = (_key: string, value: unknown) =>
@@ -106,7 +113,13 @@ function DrawerBody(props: { details: Details }) {
     setSaving(true);
     setIssues([]);
     try {
-      await update({ id: props.details._id, settings: snapshot(draft()) });
+      const typed = Object.entries(secrets()).filter(([, value]) => value !== "");
+      await update({
+        id: props.details._id,
+        settings: snapshot(draft()),
+        ...(moved() ? { secrets: Object.fromEntries(typed) } : {}),
+      });
+      setSecrets({});
       toast(t("remoteSourceDrawer.remoteSourceSaved"), { description: draft().name });
     } catch (error) {
       setIssues(issuesOf(error));
@@ -194,7 +207,14 @@ function DrawerBody(props: { details: Details }) {
         </TabsList>
         <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           <TabsPanel value="connection" class="flex flex-col gap-6">
-            <ConnectionTab details={props.details} draft={draft()} set={set} />
+            <ConnectionTab
+              details={props.details}
+              draft={draft()}
+              set={set}
+              moved={moved()}
+              secrets={secrets()}
+              onSecret={(name, value) => setSecrets({ ...secrets(), [name]: value })}
+            />
           </TabsPanel>
           <TabsPanel value="types" class="flex flex-col gap-6">
             <TypesTab details={props.details} draft={draft()} set={set} />
@@ -235,8 +255,16 @@ function DrawerBody(props: { details: Details }) {
   );
 }
 
+interface SecretsAgain {
+  /** The URL or token URL moved to another origin: stored secrets have to be typed again. */
+  moved: boolean;
+  /** What's typed, by secret name; sent with Save. */
+  secrets: Record<string, string>;
+  onSecret: (name: string, value: string) => void;
+}
+
 /** URL, prefix and timeout; headers and secrets; OAuth; caching and limits. */
-function ConnectionTab(props: { details: Details; draft: Settings; set: Patch }) {
+function ConnectionTab(props: { details: Details; draft: Settings; set: Patch } & SecretsAgain) {
   const clearCache = useConvexMutation(api.remoteSources.clearCache);
   const headers = () => props.draft.headers;
   const setHeader = (index: number, patch: Partial<{ name: string; value: string }>) =>
@@ -336,7 +364,12 @@ function ConnectionTab(props: { details: Details; draft: Settings; set: Patch })
           </Button>
         </div>
       </FormGroup>
-      <SecretsGroup details={props.details} />
+      <SecretsGroup
+        details={props.details}
+        moved={props.moved}
+        secrets={props.secrets}
+        onSecret={props.onSecret}
+      />
       <FormGroup
         title={t("remoteSourceDrawer.oauthClientCredentials")}
         description={t("remoteSourceDrawer.fetchABearerTokenBeforeRequests")}
@@ -447,8 +480,11 @@ function ConnectionTab(props: { details: Details; draft: Settings; set: Patch })
   );
 }
 
-/** Write-only secrets: names and hints, set and removed at once (not with Save). */
-function SecretsGroup(props: { details: Details }) {
+/**
+ * Write-only secrets: names and hints, set and removed at once (not with Save). Once the source
+ * moves to another origin, a field for each asks for its value, which goes with Save.
+ */
+function SecretsGroup(props: { details: Details } & SecretsAgain) {
   const setSecret = useConvexMutation(api.remoteSources.setSecret);
   const removeSecret = useConvexMutation(api.remoteSources.removeSecret);
   const [name, setName] = createSignal("");
@@ -494,7 +530,9 @@ function SecretsGroup(props: { details: Details }) {
               <li class="flex items-center gap-3 px-3 py-2 text-sm">
                 <Icon name="key" class="size-3.5 text-muted" />
                 <Mono>{secret.name}</Mono>
-                <span class="font-mono text-xs text-muted">{secret.hint}</span>
+                <Show when={!props.moved}>
+                  <span class="font-mono text-xs text-muted">{secret.hint}</span>
+                </Show>
                 <span class="ms-auto flex items-center gap-0.5">
                   <CopyButton
                     value={`{{secrets.${secret.name}}}`}
@@ -536,6 +574,19 @@ function SecretsGroup(props: { details: Details }) {
             )}
           </For>
         </ul>
+      </Show>
+      <Show when={props.moved}>
+        <For each={props.details.secrets.map((secret) => secret.name)}>
+          {(name) => (
+            <PasswordField
+              label={name}
+              description={t("common.enterItAgainForTheNew")}
+              autocomplete="new-password"
+              value={props.secrets[name] ?? ""}
+              onValueChange={(value) => props.onSecret(name, value)}
+            />
+          )}
+        </For>
       </Show>
       <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] items-center gap-2">
         <Input
@@ -1190,16 +1241,19 @@ function DebugTab(props: { details: Details; onDebug: (debug: boolean) => void }
                       <RelativeTime time={log._creationTime} class="shrink-0 text-xs text-muted" />
                     </summary>
                     <div class="flex flex-col gap-3 border-t border-line px-3 py-3 text-xs">
+                      <Show when={log.url === undefined}>
+                        <p class="m-0 text-muted">{t("remoteSourceDrawer.contentHidden")}</p>
+                      </Show>
                       <Show when={log.error}>
                         <p class="m-0 text-red-600 dark:text-red-400">{log.error}</p>
                       </Show>
-                      <Show when={log.requestHeaders.length > 0}>
+                      <Show when={log.requestHeaders?.length}>
                         <div>
                           <p class="m-0 mb-1.5 font-medium">
                             {t("remoteSourceDrawer.requestHeaders")}
                           </p>
                           <pre class="m-0 overflow-auto rounded-md border border-line bg-canvas p-2.5 font-mono">
-                            {log.requestHeaders.map((h) => `${h.name}: ${h.value}`).join("\n")}
+                            {log.requestHeaders?.map((h) => `${h.name}: ${h.value}`).join("\n")}
                           </pre>
                         </div>
                       </Show>

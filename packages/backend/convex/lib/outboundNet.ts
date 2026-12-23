@@ -35,7 +35,8 @@ const agents = {
  * Sends one request to `pinned` (an address `url`'s host name resolved to and that was checked):
  * the Host header and TLS server name stay the URL's, so certificates are verified against the
  * name. A new connection gets no other lookup, so nothing reaches an address that wasn't
- * checked. Redirects aren't followed.
+ * checked. Redirects aren't followed. Rejects when the answer can't be a `Response` (a status
+ * outside 200–599).
  */
 export function send(
   url: URL,
@@ -63,27 +64,33 @@ export function send(
         lookup: pinnedLookup,
       },
       (response) => {
-        const headers = new Headers();
-        for (const [name, value] of Object.entries(response.headers)) {
-          for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
-            headers.append(name, item);
+        // Runs in Node's event loop: what throws here has to reject, or nothing catches it.
+        try {
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(response.headers)) {
+            for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+              headers.append(name, item);
+            }
           }
+          const status = response.statusCode ?? 502;
+          if (status < 200 || status > 599) throw new Error(`it answered with status ${status}`);
+          const empty =
+            init.method === "HEAD" || status === 204 || status === 205 || status === 304;
+          if (empty) response.resume();
+          resolve(
+            new Response(empty ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>), {
+              status,
+              headers,
+            }),
+          );
+        } catch (error) {
+          response.destroy();
+          reject(error);
         }
-        const status = response.statusCode ?? 502;
-        const empty = init.method === "HEAD" || status === 204 || status === 205 || status === 304;
-        if (empty) response.resume();
-        resolve(
-          new Response(empty ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>), {
-            status,
-            headers,
-          }),
-        );
       },
     );
     request.on("error", reject);
-    if (init.body !== undefined) {
-      request.write(typeof init.body === "string" ? init.body : new Uint8Array(init.body));
-    }
-    request.end();
+    // The whole body at once: Node then sends its Content-Length, which S3 requires.
+    request.end(init.body instanceof ArrayBuffer ? new Uint8Array(init.body) : init.body);
   });
 }

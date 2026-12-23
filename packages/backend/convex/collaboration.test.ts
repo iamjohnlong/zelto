@@ -75,6 +75,49 @@ describe("comments", () => {
     expect(await owner.query(api.notifications.list, {})).toEqual([]);
   });
 
+  it("count in the bell as long as it shows them, and are all marked read at once", async () => {
+    const { t, owner, editor, projectId, entryId } = await setup();
+    await owner.mutation(api.comments.add, { entryId, body: "@editor look" });
+    await owner.mutation(api.comments.add, { entryId, field: "body", body: "@editor and here" });
+    const bell = async () => ({
+      shown: (await editor.query(api.notifications.list, {})).length,
+      unread: await editor.query(api.notifications.unreadCount, {}),
+    });
+    expect(await bell()).toEqual({ shown: 2, unread: 2 });
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "No body",
+      permissions: ["content:read"],
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_body", access: "hidden" }],
+    });
+    await owner.mutation(api.members.changeRole, { projectId, userId: editor.userId, roleId });
+    expect(await bell()).toEqual({ shown: 1, unread: 1 });
+
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 1200; index += 1) {
+        await ctx.db.insert("notifications", {
+          userId: editor.userId,
+          projectId,
+          kind: "workflow",
+          entryId,
+          message: "Moved",
+          actorId: owner.userId,
+        });
+      }
+    });
+    vi.advanceTimersByTime(10);
+    await editor.mutation(api.notifications.markRead, {});
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const left = await t.run((ctx) =>
+      ctx.db
+        .query("notifications")
+        .withIndex("by_user_unread", (q) => q.eq("userId", editor.userId).eq("readAt", undefined))
+        .collect(),
+    );
+    expect(left).toEqual([]);
+    expect((await bell()).unread).toBe(0);
+  });
+
   it("go with their entry once it's purged from the trash", async () => {
     const { t, owner, entryId } = await setup();
     await owner.mutation(api.comments.add, { entryId, body: "@editor look" });
@@ -103,6 +146,27 @@ describe("presence", () => {
     await owner.mutation(api.presence.leave, { session: "b" });
     expect(await editor.query(api.presence.list, { entryId })).toMatchObject([{ field: "title" }]);
     vi.advanceTimersByTime(31_000);
+    expect(await editor.query(api.presence.list, { entryId })).toEqual([]);
+  });
+
+  it("keeps a session to the person who opened it", async () => {
+    const { owner, editor, entryId } = await setup();
+    await owner.mutation(api.presence.heartbeat, { entryId, session: "a", field: "title" });
+    // The same id from someone else is a session of their own.
+    await editor.mutation(api.presence.heartbeat, { entryId, session: "a", field: "body" });
+    expect(await editor.query(api.presence.list, { entryId })).toMatchObject([
+      { username: "owner", field: "title" },
+    ]);
+    expect(await owner.query(api.presence.list, { entryId })).toMatchObject([
+      { username: "editor", field: "body" },
+    ]);
+    await editor.mutation(api.presence.leave, { session: "a" });
+    expect(await editor.query(api.presence.list, { entryId })).toHaveLength(1);
+    expect(await owner.query(api.presence.list, { entryId })).toEqual([]);
+    // Its own person still updates and ends it.
+    await owner.mutation(api.presence.heartbeat, { entryId, session: "a" });
+    expect(await editor.query(api.presence.list, { entryId })).toMatchObject([{ field: null }]);
+    await owner.mutation(api.presence.leave, { session: "a" });
     expect(await editor.query(api.presence.list, { entryId })).toEqual([]);
   });
 });

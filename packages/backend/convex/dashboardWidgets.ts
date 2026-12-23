@@ -2,12 +2,14 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { allowedLocales, contentGuard } from "./lib/contentRules";
+import { suggestionAccess } from "./lib/agentRuns";
+import { actorGuard, allowedLocales, contentGuard } from "./lib/contentRules";
 import { NEUTRAL_LOCALE } from "./lib/entryStore";
 import { DRAFT } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { hasLocalizedContent, ownLocalizedValues } from "./lib/itemPaths";
+import { entryReader, findRows } from "./lib/publishing";
 import { loadSnapshot } from "./lib/snapshot";
 
 /**
@@ -23,6 +25,10 @@ const COUNT_CAP = 500;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Content health's default for "stale", as the Content health agent's (lib/agentWork.ts). */
 const DEFAULT_STALE_DAYS = 180;
+/** Open findings counted for content health. */
+const FINDINGS_CAP = 1000;
+/** Rows content health looks at per check for a limited role: it reads each one's entry. */
+const JUDGED_ROWS = 300;
 
 async function loadEnvironment(ctx: QueryCtx, environmentId: Id<"environments">) {
   const environment = await ctx.db.get(environmentId);
@@ -164,8 +170,8 @@ export const translationStatus = query({
 /**
  * Content health at a glance: the open findings of the latest finished Content health agent
  * run (by severity, and the most common kinds), plus two checks that need no agent: drafts not
- * edited for the agent's stale limit (180 days unless configured; per model, capped at 500) and
- * open tasks past due.
+ * edited for the agent's stale limit (180 days unless configured, capped at 500) and open tasks
+ * past due. What the caller can't read isn't counted.
  */
 export const contentHealth = query({
   args: { environmentId: v.id("environments") },
@@ -189,8 +195,22 @@ export const contentHealth = query({
   }),
   handler: async (ctx, { environmentId }) => {
     const environment = await loadEnvironment(ctx, environmentId);
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
     const now = Date.now();
+    const snapshot = await loadSnapshot(ctx, environment._id);
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const readsEntry = entryReader(ctx, guard);
+    /** The first `take` of `rows` that `reads` allows. */
+    const visible = async <T>(
+      rows: AsyncIterable<T> & { take: (count: number) => Promise<T[]> },
+      take: number,
+      reads: (row: T) => Promise<boolean>,
+    ): Promise<T[]> =>
+      guard.restricted
+        ? await findRows(ctx, rows, { take, scan: JUDGED_ROWS }, async (row) =>
+            (await reads(row)) ? [row] : [],
+          )
+        : await rows.take(take);
     const agent = await ctx.db
       .query("contentAgents")
       .withIndex("by_env_preset", (q) =>
@@ -209,10 +229,13 @@ export const contentHealth = query({
     let summary = null;
     if (run?.finishedAt !== undefined) {
       const runId = run._id;
-      const pending = await ctx.db
-        .query("agentSuggestions")
-        .withIndex("by_run_status", (q) => q.eq("runId", runId).eq("status", "pending"))
-        .take(1000);
+      const pending = await visible(
+        ctx.db
+          .query("agentSuggestions")
+          .withIndex("by_run_status", (q) => q.eq("runId", runId).eq("status", "pending")),
+        FINDINGS_CAP,
+        (await suggestionAccess(ctx, environment, userId)).reads,
+      );
       const titles = new Map<string, number>();
       for (const row of pending) titles.set(row.title, (titles.get(row.title) ?? 0) + 1);
       summary = {
@@ -230,34 +253,43 @@ export const contentHealth = query({
       };
     }
 
-    const days = agent?.staleAfterDays ?? DEFAULT_STALE_DAYS;
-    const snapshot = await loadSnapshot(ctx, environment._id);
-    let stale = 0;
-    for (const model of snapshot.models) {
-      if (model.kind === "component") continue;
-      const rows = await ctx.db
-        .query("entryDocuments")
-        .withIndex("by_list", (q) =>
+    // As the Tasks page's Overdue view lists them.
+    const overdue = await visible(
+      ctx.db
+        .query("tasks")
+        .withIndex("by_env_status_due", (q) =>
           q
             .eq("environmentId", environment._id)
-            .eq("modelId", model.id)
-            .eq("stage", DRAFT)
-            .eq("locale", NEUTRAL_LOCALE)
-            .lt("updatedAt", now - days * DAY_MS),
-        )
-        .take(COUNT_CAP);
-      stale += rows.length;
+            .eq("status", "open")
+            .gt("dueAt", 0)
+            .lt("dueAt", now),
+        ),
+      COUNT_CAP,
+      async ({ entryId, modelId, field }) => {
+        if (modelId && field && guard.fields(modelId)[field] === "hidden") return false;
+        return !entryId || (await readsEntry(entryId));
+      },
+    );
+    const days = agent?.staleAfterDays ?? DEFAULT_STALE_DAYS;
+    let stale = 0;
+    for (const model of snapshot.models) {
+      if (stale >= COUNT_CAP) break;
+      if (model.kind === "component") continue;
+      const drafts = ctx.db.query("entryDocuments").withIndex("by_list", (q) =>
+        q
+          .eq("environmentId", environment._id)
+          .eq("modelId", model.id)
+          .eq("stage", DRAFT)
+          .eq("locale", NEUTRAL_LOCALE)
+          .lt("updatedAt", now - days * DAY_MS),
+      );
+      const counted = await visible(drafts, COUNT_CAP - stale, (doc) => readsEntry(doc.entryId));
+      stale += counted.length;
     }
-    const overdue = await ctx.db
-      .query("tasks")
-      .withIndex("by_env_status_due", (q) =>
-        q.eq("environmentId", environment._id).eq("status", "open").gt("dueAt", 0).lt("dueAt", now),
-      )
-      .take(COUNT_CAP);
     return {
       run: summary,
       agentEnabled: agent?.enabled ?? false,
-      stale: { count: Math.min(stale, COUNT_CAP), days },
+      stale: { count: stale, days },
       overdueTasks: overdue.length,
     };
   },

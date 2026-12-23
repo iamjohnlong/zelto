@@ -443,6 +443,7 @@ function RecordPicker(props: {
         />
         <Input
           type="search"
+          data-agent-confirm={t("remoteEntryFields.whatsTypedIsSentToTheSource")}
           aria-label={t("remoteEntryFields.searchRecords")}
           placeholder={t("remoteEntryFields.search")}
           class="w-full ps-8"

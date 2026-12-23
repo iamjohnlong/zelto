@@ -24,12 +24,13 @@ the five.
 
 `build` writes a Node server to `dist/` (`@sveltejs/adapter-node`), and `start` runs it.
 
-| Variable                | What it is                                                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------- |
-| `ZELTO_URL`             | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
-| `ZELTO_TOKEN`           | An API token that reads published content; it stays on the server                           |
-| `PUBLIC_ZELTO_LIVE_URL` | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
-| `PUBLIC_ZELTO_TOKEN`    | Optional, for live updates: a published-only token; it ships to the browser                 |
+| Variable                  | What it is                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------- |
+| `ZELTO_URL`               | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
+| `ZELTO_TOKEN`             | An API token that reads published content; it stays on the server                           |
+| `PUBLIC_ZELTO_LIVE_URL`   | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
+| `PUBLIC_ZELTO_TOKEN`      | Optional, for live updates: a published-only token; it ships to the browser                 |
+| `PUBLIC_ZELTO_STUDIO_URL` | Optional: the Studio's address, which edit links in preview mode open                       |
 
 They're declared in `src/env.ts` and read when the server starts, not at build time.
 

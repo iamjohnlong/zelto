@@ -5,7 +5,7 @@ import { requireUserId } from "./lib/auth";
 import { instanceAudit, requireInstanceAdmin } from "./lib/directory";
 import { fail } from "./lib/errors";
 import { mutation, query, unguardedQuery } from "./lib/functions";
-import { signupPolicy as currentSignupPolicy, isFirstAccount } from "./lib/signups";
+import { signupPolicy as currentSignupPolicy, isFirstAccount, needsSetupCode } from "./lib/signups";
 import { signupPolicyV } from "./lib/signupsSchema";
 
 const instanceRoleV = v.union(v.literal("owner"), v.literal("admin"), v.literal("member"));
@@ -48,15 +48,21 @@ export const me = query({
 });
 
 /**
- * What the sign-in page needs to know about sign-ups (docs/AUTH.md): the policy, and whether
- * the next account is the install's first (which may always be created, and becomes owner).
+ * What the sign-in page needs to know about sign-ups (docs/AUTH.md): the policy, whether the
+ * next account is the install's first (which becomes owner), and whether that one needs the
+ * setup code (`ZELTO_SETUP_TOKEN`).
  */
 export const signupPolicy = unguardedQuery({
   args: {},
-  returns: v.object({ signups: signupPolicyV, firstAccount: v.boolean() }),
+  returns: v.object({
+    signups: signupPolicyV,
+    firstAccount: v.boolean(),
+    setupCode: v.boolean(),
+  }),
   handler: async (ctx) => ({
     signups: await currentSignupPolicy(ctx),
     firstAccount: await isFirstAccount(ctx),
+    setupCode: await needsSetupCode(ctx),
   }),
 });
 

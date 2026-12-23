@@ -114,6 +114,8 @@ const ar: Messages = {
   "activityFeed.variant.unpublish":
     "ألغى نشر {hasVariant, select, yes {البديل {variant}} other {بديل}} من {stage}",
   "activitySection.aUser": "مستخدم",
+  "activitySection.accountLinkedToScim": "رُبط الحساب بـ SCIM",
+  "activitySection.accountUnlinkedFromScim": "فُكّ ربط الحساب بـ SCIM",
   "activitySection.activityFilters": "عوامل تصفية النشاط",
   "activitySection.actor": "الفاعل",
   "activitySection.added": "أضاف {added}",
@@ -121,6 +123,7 @@ const ar: Messages = {
   "activitySection.changedTheGroup": "غيّر المجموعة{displayName}{value}",
   "activitySection.changedTheStudiosTheme": "غيّر سمة Studio",
   "activitySection.couldntExportTheActivity": "تعذّر تصدير النشاط",
+  "activitySection.createdAPasswordResetLink": "أنشأ رابطًا لإعادة تعيين كلمة مرور {target}",
   "activitySection.createdTheGroup": "أنشأ المجموعة{displayName}{value}",
   "activitySection.createdTheScimToken": "أنشأ رمز SCIM{name}",
   "activitySection.deactivated": "عطّل {target}{value}",
@@ -136,14 +139,18 @@ const ar: Messages = {
   "activitySection.identityProvider": " (مزوّد الهوية)",
   "activitySection.joinedWithSso": "انضم عبر SSO{value}",
   "activitySection.jsonLines": "JSON Lines",
+  "activitySection.freedTheUsername": "حرّر اسم المستخدم {from}؛ صار اسم ذلك الحساب {to}",
   "activitySection.last24Hours": "آخر 24 ساعة",
   "activitySection.last30Days": "آخر 30 يومًا",
   "activitySection.last7Days": "آخر 7 أيام",
+  "activitySection.linkedToScim": "ربط {target} بـ SCIM",
   "activitySection.madeSignUpsInviteOnly": "قصر التسجيل على الدعوات",
   "activitySection.nothingMatchesTheseFilters": "لا شيء يطابق عوامل التصفية هذه",
   "activitySection.nothingRecordedYet": "لم يُسجَّل شيء بعد",
   "activitySection.openedSignUpsToAnyone": "فتح التسجيل للجميع",
   "activitySection.organizationPage": " (صفحة المؤسسة)",
+  "activitySection.passwordReset": "أُعيد تعيين كلمة المرور",
+  "activitySection.passwordResetLinkCreated": "أُنشئ رابط لإعادة تعيين كلمة المرور",
   "activitySection.provisioned": "زوّد {userName}",
   "activitySection.reactivated": "أعاد تفعيل {target}",
   "activitySection.removed": "أزال {removed}",
@@ -155,6 +162,7 @@ const ar: Messages = {
   "activitySection.scimToken2": "{name} (رمز SCIM)",
   "activitySection.scimTokenCreated": "أُنشئ رمز SCIM",
   "activitySection.scimTokenRevoked": "أُلغي رمز SCIM",
+  "activitySection.setANewPasswordWithAResetLink": "عيّن كلمة مرور جديدة عبر رابط إعادة التعيين",
   "activitySection.showDetails": "عرض التفاصيل",
   "activitySection.signUpsChanged": "تغيّر التسجيل",
   "activitySection.signedInWithSso": "تسجيل دخول عبر SSO",
@@ -171,6 +179,7 @@ const ar: Messages = {
   "activitySection.themeChanged": "تغيّرت السمة",
   "activitySection.time": "الوقت",
   "activitySection.tryAnotherActionPersonOrTime": "جرّب إجراءً أو شخصًا أو نطاقًا زمنيًا آخر.",
+  "activitySection.unlinkedFromScim": "فكّ ربط {target} بـ SCIM",
   "activitySection.updated": "حدّث {target}",
   "activitySection.user": "مستخدم",
   "activitySection.userDeactivated": "عُطّل المستخدم",
@@ -178,6 +187,7 @@ const ar: Messages = {
   "activitySection.userProvisioned": "زُوّد المستخدم",
   "activitySection.userReactivated": "أُعيد تفعيل المستخدم",
   "activitySection.userUpdated": "حُدّث المستخدم",
+  "activitySection.usernameFreed": "حُرّر اسم المستخدم",
   "activitySection.what": "ماذا",
   "activitySection.with":
     " مع {members, plural, one {عضو واحد} two {عضوين} few {# أعضاء} other {# عضوًا}}",
@@ -434,9 +444,12 @@ const ar: Messages = {
   "apiTokensSection.createOneForEachSiteOr":
     "أنشئ رمزًا لكل موقع أو تطبيق يقرأ محتوى {displayName}، لتتمكن من إلغائها واحدًا واحدًا.",
   "apiTokensSection.createToken": "إنشاء رمز",
+  "apiTokensSection.createdBy": "أنشأه {name}",
+  "apiTokensSection.createdWithToken": "أُنشئ بالرمز {name}",
   "apiTokensSection.editCustomRolesForTheCli": "تعديل الأدوار المخصصة (لـ CLI)",
   "apiTokensSection.endpointCopied": "نُسخت نقطة النهاية",
   "apiTokensSection.endpoints": "نقاط النهاية",
+  "apiTokensSection.everyStage": "كل المراحل",
   "apiTokensSection.expired": "منتهي الصلاحية",
   "apiTokensSection.follows": "يتبع {alias}",
   "apiTokensSection.forTheCli": "{label} (لـ CLI)",
@@ -450,6 +463,7 @@ const ar: Messages = {
   "apiTokensSection.mcp": "MCP · {value}",
   "apiTokensSection.noApiTokensYet": "لا رموز API بعد",
   "apiTokensSection.nothingReadOnly": "لا شيء (للقراءة فقط)",
+  "apiTokensSection.publishTo": "النشر إلى {stages}",
   "apiTokensSection.publishedAndDraftContentPreview": "المحتوى المنشور والمسودات (معاينة)",
   "apiTokensSection.publishedContent": "المحتوى المنشور",
   "apiTokensSection.reads": "يقرأ",
@@ -471,11 +485,32 @@ const ar: Messages = {
   "apiTokensSection.writes": "يكتب",
   "appFrame.chooseFor": "اختيار لـ {name}",
   "appFrame.hasNoPageHere": "لا صفحة لـ {name} هنا",
+  "appFrame.tableCellsCantOpenDialogs": "لا يمكن لتطبيق في خلية جدول فتح نوافذ حوار",
   "appFrame.theContentApiUrlIsntConfigured": "رابط Content API غير مُعدّ",
   "appFrame.theresNoModel": "لا يوجد نموذج {apiId}",
   "appFrame.theresNoModel2": "لا يوجد نموذج {modelApiId}",
+  "appFrame.toastFrom": "{name}: {message}",
+  "appOverlays.fromTheApp": "من التطبيق {name}",
   "appPage.appNotFound": "التطبيق غير موجود",
   "appPage.itMayHaveBeenUninstalledOr": "ربما أُلغي تثبيته، أو أنه غير متاح في هذه البيئة.",
+  "appScope.description.assets:read":
+    "اختيار الأصول من منتقي الأصول في الاستوديو. لا يمنح وصولًا عبر الواجهة البرمجية.",
+  "appScope.description.content:create": "مسودات جديدة، عبر واجهة المحتوى البرمجية.",
+  "appScope.description.content:delete":
+    "نقل المدخلات إلى سلة المهملات، عبر واجهة المحتوى البرمجية.",
+  "appScope.description.content:publish": "نشر المدخلات وإلغاء نشرها، عبر واجهة المحتوى البرمجية.",
+  "appScope.description.content:read":
+    "المدخلات في كل المراحل والأصول، عبر واجهة المحتوى البرمجية.",
+  "appScope.description.content:update":
+    "حقول المدخل المفتوح، والمسودات عبر واجهة المحتوى البرمجية.",
+  "appScope.description.schema:read": "النماذج والحقول والتعدادات.",
+  "appScope.label.assets:read": "اختيار الأصول",
+  "appScope.label.content:create": "إنشاء مدخلات",
+  "appScope.label.content:delete": "حذف مدخلات",
+  "appScope.label.content:publish": "النشر",
+  "appScope.label.content:read": "قراءة المحتوى",
+  "appScope.label.content:update": "تغيير المسودات",
+  "appScope.label.schema:read": "قراءة المخطط",
   "appShell.account": "الحساب: {name}",
   "appShell.allProjects": "كل المشاريع",
   "appShell.currentTheme": "السمة الحالية",
@@ -535,6 +570,7 @@ const ar: Messages = {
   "appsSection.theAppsApiTokenForIts": "رمز API للتطبيق، لخادمه الخاص. انسخه الآن: لن يُعرض مجددًا.",
   "appsSection.theAppsManifestJsonItsFetched":
     "ملف manifest.json للتطبيق. يجلبه الخادم، وهو يرفض العناوين الخاصة ما لم يسمح بها النشر (التطوير المحلي).",
+  "appsSection.theCurrentTokenStopsWorking": "يتوقف رمز التطبيق الحالي وجلساته عن العمل.",
   "appsSection.uninstall": "إلغاء تثبيت {name}؟",
   "appsSection.uninstall2": "إلغاء التثبيت",
   "appsSection.uninstall3": "إلغاء تثبيت {name}",
@@ -548,6 +584,7 @@ const ar: Messages = {
     "يمكن لأي شخص لديه الرابط فتح الملف. يبقى الرابط كما هو عند استبدال الملف.",
   "assetDetail.assetNotFound": "الأصل غير موجود",
   "assetDetail.assetSaved": "حُفظ الأصل",
+  "assetDetail.changesWhoCanOpenThisFile": "يغيّر هذا من يمكنه فتح الملف.",
   "assetDetail.clickTheImageToMoveIt": "انقر على الصورة لنقلها.",
   "assetDetail.clickTheImageToSetA": "انقر على الصورة لتحديد نقطة التركيز عند القص.",
   "assetDetail.copySignedLink": "نسخ رابط موقّع",
@@ -881,6 +918,7 @@ const ar: Messages = {
   "auditSection.releasesMerged": "دُمجت الإصدارات",
   "auditSection.removedADeletedEntryFromThe": "أزال إدخالًا محذوفًا من الإصدار{name}{value}",
   "auditSection.removedAMember": "أزال عضوًا",
+  "auditSection.removedAnEntryFromTheRelease": "أزال إدخالًا من الإصدار{name}",
   "auditSection.removedThePreviewUrl": "أزال رابط المعاينة{name}",
   "auditSection.reorderedTheStages": "أعاد ترتيب المراحل",
   "auditSection.replacedTheFileOf": "استبدل ملف{fileName}",
@@ -1071,7 +1109,6 @@ const ar: Messages = {
   "authProviders.emailLink": "رابط بالبريد",
   "authProviders.enterAValidEmailAddress": "أدخل بريدًا إلكترونيًا صالحًا.",
   "authProviders.incorrectUsernameOrPassword": "اسم المستخدم أو كلمة المرور غير صحيحة.",
-  "authProviders.noAccountExistsWithThatUsername": "لا حساب بهذا الاسم.",
   "authProviders.openTheSignInLinkIn": "افتح رابط تسجيل الدخول في المتصفح الذي طلبته منه.",
   "authProviders.passkey": "مفتاح مرور",
   "authProviders.passwordMustBeAtLeastCharacters":
@@ -1091,6 +1128,8 @@ const ar: Messages = {
   "authProviders.theUsernameContainsCharactersThatArent": "يحتوي اسم المستخدم على أحرف غير مسموحة.",
   "authProviders.thisAccountIsDeactivatedAskAn": "هذا الحساب معطَّل. اطلب من مسؤول إعادة تفعيله.",
   "authProviders.thisIsYourOnlyPasskeyAdd": "هذا مفتاح مرورك الوحيد؛ أضف آخر قبل إزالته.",
+  "authProviders.thisResetLinkNoLongerWorks":
+    "لم يعد هذا الرابط يعمل. ربما استُخدم أو استُبدل أو انتهت صلاحيته: اطلب رابطًا جديدًا من أحد مالكي التثبيت.",
   "authProviders.tooManyAttemptsTryAgainIn": "محاولات كثيرة. حاول بعد دقيقة.",
   "authProviders.usernameAndPassword": "اسم المستخدم وكلمة المرور",
   "authProviders.yourIdentityProviderDidntConfirmYour": "لم يؤكد مزوّد الهوية بريدك الإلكتروني.",
@@ -1329,6 +1368,8 @@ const ar: Messages = {
   "commandMenu.semantic": "دلالي",
   "commandMenu.semanticSearchFailed": "فشل البحث الدلالي: {message}",
   "commandMenu.starred": "المميّزة بنجمة",
+  "commandMenu.theTextIsSentToTheEmbeddingProvider":
+    "عند تفعيل البحث الدلالي، يُرسل ما يُكتب إلى مزوّد التضمينات.",
   "commandMenu.toNavigate": "<kbd>↑</kbd><kbd2>↓</kbd2>للتنقل",
   "commandMenu.toOpen": "<kbd>↵</kbd>للفتح",
   "commandMenu.tryAnEntryTitleAModel": "جرّب عنوان إدخال أو نموذجًا أو اسم صفحة.",
@@ -1420,6 +1461,8 @@ const ar: Messages = {
   "common.empty": "فارغ",
   "common.endpoint": "نقطة النهاية",
   "common.enterAName": "أدخل اسمًا",
+  "common.enterItAgainForTheNew":
+    "القيمة المخزَّنة محفوظة لعنوان آخر. أدخلها مجددًا لاستخدامها مع العنوان الجديد.",
   "common.entries": "الإدخالات",
   "common.entry": "إدخال",
   "common.entry2": "إدخال",
@@ -1825,6 +1868,10 @@ const ar: Messages = {
   "copilotLayout.writingPitch": "مساحة عمل بملء الشاشة: المحادثة بجانب معاينة حيّة للإدخال المفتوح.",
   "copilotLayout.writingShort": "كتابة",
   "copilotModels.modelShown": "النموذج: {model}",
+  "copilotModels.notAllowedNextUses":
+    "لم يعد هذا المشروع يسمح بنموذج هذه المحادثة. ستستخدم رسالتك التالية {model}.",
+  "copilotModels.notAllowedPickAnother":
+    "لم يعد هذا المشروع يسمح بنموذج هذه المحادثة. اختر نموذجًا آخر أو ابدأ محادثة جديدة.",
   "copilotModels.startANewChatForOther":
     "هذه المحادثة مع {provider}. ابدأ محادثة جديدة لاستخدام مزوّد آخر.",
   "copilotWriting.addOneToSeeTheEntry": "أضف عنوانًا لترى الإدخال على موقعك أثناء الكتابة.",
@@ -2025,6 +2072,7 @@ const ar: Messages = {
   "dataExportSection.scheduledExportsAreOffStartThe":
     "التصدير المجدول متوقف: ابدأ أول تشغيل، وهو لقطة كاملة، عبر «تصدير التغييرات الآن».",
   "dataExportSection.secretAccessKey": "Secret access key",
+  "dataExportSection.sendsContentToTheStorage": "يرسل هذا المحتوى إلى مساحة تخزين التصدير.",
   "dataExportSection.setTheZeltoEncryptionKeyDeployment":
     "اضبط متغير النشر <mono>ZELTO_ENCRYPTION_KEY</mono> (32 حرفًا عشوائيًا أو أكثر) قبل تخزين المفتاح السري.",
   "dataExportSection.snapshot": "لقطة {relativeTime}",
@@ -2459,6 +2507,10 @@ const ar: Messages = {
   "error.LOCALE_IN_USE": "ما زال لهذه اللغة محتوى.",
   "error.NOT_FOUND": "لم يُعثر عليه. ربما حُذف.",
   "error.RATE_LIMITED": "طلبات كثيرة. حاول بعد لحظة.",
+  "error.SETUP_CODE_REQUIRED":
+    "يحتاج الحساب الأول إلى رمز إعداد هذا التثبيت: أدخل قيمة ZELTO_SETUP_TOKEN وأنشئ الحساب بكلمة مرور أو مفتاح مرور.",
+  "error.SETUP_CODE_TOO_SHORT":
+    "قيمة ZELTO_SETUP_TOKEN قصيرة جدًا: اضبطها على 16 حرفًا عشوائيًا على الأقل في النشر، ثم أنشئ الحساب الأول بها.",
   "error.SIGNUPS_CLOSED": "تُنشأ الحسابات الجديدة من دعوة. اطلب من مسؤول المشروع دعوتك.",
   "error.SINGLETON_EXISTS": "هذا النموذج لا يقبل إلا إدخالًا واحدًا، وهو موجود.",
   "error.STALE_CHANGESET": "تغيّر المخطط في الأثناء. راجع التغيير مجددًا.",
@@ -2570,6 +2622,8 @@ const ar: Messages = {
   "favoriteButton.starredItShowsFirstInThe": "مميّز بنجمة: يظهر أولًا في قائمة الأوامر",
   "favoriteButton.unstarThisEntry": "إزالة نجمة هذا الإدخال",
   "fieldAppearance.builtInEditor": "المحرّر المضمّن",
+  "fieldAppearance.changesHowEveryoneEditsThisField":
+    "يغيّر هذا طريقة تحرير الجميع للحقل في كل البيئات.",
   "fieldAppearance.couldntChangeTheEditor": "تعذّر تغيير المحرّر",
   "fieldAppearance.editor": "المحرّر",
   "fieldAppearance.howEditorsFillInThisField":
@@ -2854,6 +2908,7 @@ const ar: Messages = {
   "freezeSection.rolesThatCanOverride": "الأدوار التي تستطيع التجاوز",
   "freezeSection.saveFreeze": "حفظ التجميد",
   "freezeSection.starts": "يبدأ",
+  "freezeSection.theFreezeNoLongerBlocksChanges": "لن يمنع التجميد التغييرات بعد ذلك.",
   "freezeSection.to": "إلى {stageNames}",
   "freezeSection.untilEnded": "حتى إنهائه",
   "freezeSection.whileItsInForceTheBlocked":
@@ -3017,26 +3072,64 @@ const ar: Messages = {
   "importSchema.theseNamesAreTakenHereRename":
     "هذه الأسماء مأخوذة هنا. أعد تسمية النسخة، أو ادمجها في الموجود (يضيف فقط ما ينقصه من حقول أو قيم).",
   "importSchema.values": "{count} قيم",
+  "instanceMembersSection.accountLinkedToScim": "رُبط الحساب بـ SCIM",
+  "instanceMembersSection.accountUnlinkedFromScim": "فُكّ ربط الحساب بـ SCIM",
   "instanceMembersSection.actionsFor": "إجراءات {name}",
+  "instanceMembersSection.checkOwner": "تحقّق من صاحبه",
+  "instanceMembersSection.checkOwnerHint":
+    "لم يوثّق هذا الحساب userName ولا أي بريد لدى SCIM له. تأكّد من أنه لذلك الشخص.",
   "instanceMembersSection.couldntDeactivate": "تعذّر التعطيل",
+  "instanceMembersSection.couldntFreeUsername": "تعذّر تحرير اسم المستخدم",
   "instanceMembersSection.couldntReactivate": "تعذّرت إعادة التفعيل",
+  "instanceMembersSection.couldntResetPassword": "تعذّر إنشاء الرابط",
+  "instanceMembersSection.couldntUnlinkFromScim": "تعذّر فكّ الربط بـ SCIM",
+  "instanceMembersSection.createResetLink": "إنشاء رابط",
   "instanceMembersSection.deactivate": "تعطيل {name}؟",
   "instanceMembersSection.deactivate2": "تعطيل",
   "instanceMembersSection.deactivate3": "تعطيل {name}",
   "instanceMembersSection.deactivated": "معطَّل",
   "instanceMembersSection.everyoneWhoHasJoinedThisZelto":
     "كل من انضم إلى تثبيت Zelto هذا. المعطَّلون لا يسجّلون الدخول ولا أدوار لهم في المشاريع؛ ويبقى سجلهم.",
+  "instanceMembersSection.freeTheUsername": "تحرير اسم المستخدم {name}",
+  "instanceMembersSection.freeUsername": "تحرير اسم المستخدم",
+  "instanceMembersSection.freeUsernameCheck":
+    "افعل ذلك عندما يكون {name} لشخص آخر. يحصل هذا الحساب على اسم مستخدم آخر ويسجّل الدخول به، فأخبر صاحبه. بعدها يستطيع مزوّد الهوية إنشاء حساب باسم {name}. إن لم تعرف صاحب هذا الحساب، فعطّله أيضًا.",
+  "instanceMembersSection.freeUsernameTitle": "تحرير اسم المستخدم {name}؟",
+  "instanceMembersSection.giveThisLinkTo": "أعطِ هذا الرابط إلى {name}",
   "instanceMembersSection.instanceMembers": "أعضاء التثبيت",
   "instanceMembersSection.lastSignIn": "آخر تسجيل دخول",
+  "instanceMembersSection.letsThemSignInAgain": "يتيح هذا له تسجيل الدخول من جديد.",
+  "instanceMembersSection.linkNameToScim": "ربط {name} بـ SCIM",
+  "instanceMembersSection.linkToScim": "ربط بـ SCIM",
+  "instanceMembersSection.linkToScimCheck":
+    "تأكّد أولًا مع الشخص من أن هذا الحساب له فعلًا: يستطيع أي أحد اختيار أي اسم مستخدم. يتولّى مزوّد الهوية الحساب في المزامنة التالية، ومن يسجّل الدخول إليه يحصل على أدوار {name} في المشاريع.",
+  "instanceMembersSection.linkToScimTitle": "ربط {name} بـ SCIM؟",
   "instanceMembersSection.memberDeactivated": "عُطّل العضو",
   "instanceMembersSection.memberReactivated": "أُعيد تفعيل العضو",
   "instanceMembersSection.noMembersYet": "لا أعضاء بعد",
   "instanceMembersSection.provisioning": "التزويد",
+  "instanceMembersSection.providerUserName": "userName لدى مزوّد الهوية",
+  "instanceMembersSection.providerUserNameHint":
+    "كما هو لدى المزوّد تمامًا، وهو عادةً بريد العمل. به يعثر المزوّد على الحساب.",
   "instanceMembersSection.reactivate": "إعادة تفعيل {name}",
   "instanceMembersSection.reactivate2": "إعادة تفعيل",
+  "instanceMembersSection.resetPassword": "إعادة تعيين كلمة المرور",
+  "instanceMembersSection.resetPasswordCheck":
+    "ستحصل على رابط تعطيه إلى {name}. يعمل مرة واحدة خلال ساعة ويحل محل أي رابط سابق. تبقى كلمة المرور القديمة صالحة حتى تُعيَّن كلمة جديدة.",
+  "instanceMembersSection.resetPasswordTitle": "إعادة تعيين كلمة مرور {name}؟",
+  "instanceMembersSection.resetThePasswordOf": "إعادة تعيين كلمة مرور {name}",
+  "instanceMembersSection.theirUsernameIsNow": "صار اسم المستخدم {username}",
   "instanceMembersSection.theyAreSignedOutEverywhereCant":
     "يُسجَّل خروجه من كل مكان، ولا يستطيع الدخول مجددًا، ويفقد كل أدواره في المشاريع. يمكنك إعادة تفعيله لاحقًا؛ تعود الأدوار من مجموعات SCIM، وغيرها يُمنح من جديد.",
+  "instanceMembersSection.unlinkFromScim": "فكّ الربط بـ SCIM",
+  "instanceMembersSection.unlinkFromScimCheck":
+    "افعل ذلك عندما يكون الحساب لشخص غير الذي يظنه مزوّد الهوية. يُسجَّل خروجه من كل مكان ويفقد مجموعات SCIM وأدوار المشاريع التي منحته إياها وربطه بـ SSO. يبقى الحساب نفسه. وقد لا تبقى لحساب أنشأه SCIM طريقة أخرى لتسجيل الدخول.",
+  "instanceMembersSection.unlinkFromScimTitle": "فكّ ربط {name} بـ SCIM؟",
+  "instanceMembersSection.unlinkNameFromScim": "فكّ ربط {name} بـ SCIM",
   "instanceMembersSection.unnamedUser": "مستخدم بلا اسم",
+  "instanceMembersSection.usernameFreed": "حُرّر اسم المستخدم",
+  "instanceMembersSection.whoeverOpensItSetsThePassword":
+    "من يفتحه يستطيع تعيين كلمة مرور الحساب، فأرسله إلى صاحبه وحده. يعمل مرة واحدة خلال ساعة ولن يظهر مجددًا.",
   "instanceMembersSection.you": "(أنت)",
   "inverseReferenceField.becomesThisEntry": " يصبح هذا الإدخال",
   "inverseReferenceField.chooseAEntry": "اختر إدخال {owners}",
@@ -3090,6 +3183,7 @@ const ar: Messages = {
   "invite.youveBeenInvited": "لقد دُعيت",
   "issue.componentType": "هذا المكوّن غير مسموح هنا",
   "issue.enumValue": "ليست من القيم المسموحة",
+  "issue.hidden": "قيمة لا يمكنك رؤيتها غير صالحة: اطلب ممن يمكنه رؤيتها تصحيحها",
   "issue.max": "كبير جدًا",
   "issue.maxItems": "عناصر كثيرة جدًا",
   "issue.maxLength": "طويل جدًا",
@@ -3173,6 +3267,7 @@ const ar: Messages = {
   "localesSection.addsALocaleToTheEnvironment": "يضيف لغة إلى بيئة {displayName}.",
   "localesSection.aiTranslationUsesEachTermsApproved":
     "تستخدم الترجمة بالذكاء الاصطناعي الترجمة المعتمدة لكل مصطلح وتُبقي المصطلحات المدرجة كما هي. وتكتب بنبرة <link>دليل العلامة</link>.",
+  "localesSection.changesTheDefaultLocale": "يغيّر هذا اللغة الافتراضية للمحررين ولواجهات API.",
   "localesSection.code": "الرمز",
   "localesSection.couldntUpdateTheLocales": "تعذّر تحديث اللغات",
   "localesSection.default": "الافتراضية",
@@ -3384,6 +3479,7 @@ const ar: Messages = {
     "اختر أين يصلك كل نوع من الإشعارات: في جرس التطبيق، وبالبريد أيضًا، أو لا يصل.",
   "notificationSettings.collectNotificationEmailsIntoOneEmail":
     "اجمع رسائل الإشعارات في رسالة واحدة يوميًا (08:00 UTC) بدل إرسال كل منها فور حدوثه.",
+  "notificationSettings.changedSchedules": "تغييرات الجدولة",
   "notificationSettings.completedTasks": "المهام المنجزة",
   "notificationSettings.confirmed": "مؤكَّد",
   "notificationSettings.couldntSaveYourNotificationSettings": "تعذّر حفظ إعدادات الإشعارات",
@@ -3404,6 +3500,8 @@ const ar: Messages = {
   "notificationSettings.notifications": "الإشعارات",
   "notificationSettings.overdueTasks": "مهام متأخرة",
   "notificationSettings.replies": "الردود",
+  "notificationSettings.someoneChangesWhatYouScheduled":
+    "شخص آخر يغيّر شيئًا جدولته أنت أو ينقله أو يلغيه أو يشغّله.",
   "notificationSettings.someoneMentionsYouInAComment": "أحدهم يشير إليك بـ @ في تعليق أو مهمة.",
   "notificationSettings.someoneRepliesInACommentThread": "أحدهم يردّ في نقاش تشارك فيه.",
   "notificationSettings.taskAssignments": "إسناد المهام",
@@ -3430,8 +3528,15 @@ const ar: Messages = {
   "notifications.notifications": "الإشعارات",
   "notifications.repliedToYourComment": "ردّ على تعليقك",
   "notifications.scheduledPublishing": "النشر المجدول",
+  "notifications.somethingYouScheduled": "شيء جدولته",
   "notifications.unread": "غير مقروء",
+  "notifications.wasChanged": "تغيّر",
   "notifications.youreAllCaughtUp": "لا جديد لديك",
+  "oauthAuthorize.accessGoesTo": "إذا سمحت بذلك، يُمنح الوصول إلى <strong>{host}</strong>.",
+  "oauthAuthorize.accessGoesToTheAppThatOpens":
+    "إذا سمحت بذلك، يُمنح الوصول إلى التطبيق الذي يفتح روابط <strong>{scheme}</strong> على هذا الجهاز.",
+  "oauthAuthorize.accessGoesToThisComputer":
+    "إذا سمحت بذلك، يُمنح الوصول إلى <strong>تطبيق على هذا الحاسوب</strong>.",
   "oauthAuthorize.allowAccess": "السماح بالوصول",
   "oauthAuthorize.alsoCreateChangePublishAndDelete":
     "وأيضًا إنشاء الإدخالات والأصول والإصدارات وتغييرها ونشرها وحذفها.",
@@ -3461,10 +3566,21 @@ const ar: Messages = {
   "organization.organization": "المؤسسة",
   "organization.signInProvisioningAndPeopleFor": "تسجيل الدخول والتزويد والأشخاص لتثبيت Zelto كله.",
   "pageAgent.aBrowserAgent": "وكيل متصفح",
+  "pageAgent.buttonOf": "{button} ({name})",
   "pageAgent.noPageTool": 'لا أداة صفحة باسم "{name}"',
+  "pageAgent.noSuchButton": "لا يوجد زر «{button}» في «{name}». اضغط زرًا بنصه الكامل: {buttons}.",
+  "pageAgent.openItFirst":
+    "افتح «{name}» أولًا (setOpen بالقيمة true)، ثم اضغط أحد أزراره بنصه الكامل.",
   "pageAgent.theCopilot": "Copilot",
   "pageAgent.thisButton": "هذا الزر",
+  "pageAgent.thisControl": "عنصر التحكم هذا",
+  "pageAgent.wantsToAnswer": "{who} يريد الرد على «{name}» بـ «{value}».",
+  "pageAgent.wantsToChange": "{who} يريد تغيير «{name}».",
+  "pageAgent.wantsToClear": "{who} يريد مسح «{name}».",
   "pageAgent.wantsToPress": "{who} يريد الضغط على «{name}».",
+  "pageAgent.wantsToSet": "{who} يريد تغيير «{name}» إلى «{value}».",
+  "pageAgent.wantsToTurnOff": "{who} يريد إيقاف «{name}».",
+  "pageAgent.wantsToTurnOn": "{who} يريد تشغيل «{name}».",
   "permission.description.audit:read": "من غيّر ماذا في المشروع، مع تصديره.",
   "permission.description.content:create": "ورفع الأصول.",
   "permission.description.content:delete": "وحذف الأصول.",
@@ -3772,8 +3888,11 @@ const ar: Messages = {
     "{count, plural, one {مشكلة واحدة تمنع} two {مشكلتان تمنعان} few {# مشكلات تمنع} other {# مشكلة تمنع}} النشر",
   "publishIssues.problemsThatBlockPublishing": "المشكلات التي تمنع النشر",
   "publishingShared.cancelled": "أُلغي",
+  "publishingShared.isOffTheSchedule": "لم يعد {name} مجدولًا",
   "publishingShared.partlyFailed": "فشل جزئيًا",
   "publishingShared.publishTo": "نشر في {stage}",
+  "publishingShared.someoneElseHadScheduledIt":
+    "كان شخص آخر قد جدوله، ولا يُشغَّل إلا بالإدخالات التي اختارها. أبلغناه بذلك؛ أعد جدولته عندما يصبح جاهزًا.",
   "publishingShared.unpublishFrom": "إلغاء النشر من {stage}",
   "referenceField.addExisting": "إضافة موجود",
   "referenceField.choose": "اختيار {label}",
@@ -3819,6 +3938,10 @@ const ar: Messages = {
   "releaseDetail.itsTooBigForOneTransaction": "أكبر من أن يسعه تعديل واحد.",
   "releaseDetail.mergeInto": "دمج في…",
   "releaseDetail.moreReleaseActions": "إجراءات إصدار أخرى",
+  "releaseDetail.moreThanShown":
+    "هذا الإصدار أكبر من أن يُعرض كاملًا: {more, plural, one {إدخال آخر غير معروض} two {إدخالان آخران غير معروضين} few {# إدخالات أخرى غير معروضة} other {# إدخال آخر غير معروض}}. تُشغَّل مع البقية.",
+  "releaseDetail.moreYouCantOpen":
+    "يحتوي هذا الإصدار على {hidden, plural, one {إدخال آخر لا يمكنك فتحه} two {إدخالين آخرين لا يمكنك فتحهما} few {# إدخالات أخرى لا يمكنك فتحها} other {# إدخال آخر لا يمكنك فتحه}}.",
   "releaseDetail.needsAttention": "يحتاج إلى انتباه",
   "releaseDetail.noEntriesYet": "لا إدخالات بعد",
   "releaseDetail.noProblems": "لا مشكلات",
@@ -3920,6 +4043,7 @@ const ar: Messages = {
   "remoteEntryFields.searchRecords": "البحث في السجلات",
   "remoteEntryFields.theSourceReturnedNoRecords": "لم يُرجع المصدر أي سجلات.",
   "remoteEntryFields.tryAnotherSearch": "جرّب بحثًا آخر.",
+  "remoteEntryFields.whatsTypedIsSentToTheSource": "ما يُكتب هنا يُرسل إلى خادم المصدر.",
   "remoteFieldConfig.chooseASource": "اختر مصدرًا",
   "remoteFieldConfig.editorsSearchRecordsOfThisType":
     "يبحث المحرّرون عن سجلات هذا النوع بطلب البحث الخاص بالمصدر؛ ويجلب API السجل المختار بمعرّفه.",
@@ -3964,6 +4088,8 @@ const ar: Messages = {
   "remoteSourceDrawer.clientId": "Client ID",
   "remoteSourceDrawer.clientSecret": "Client secret",
   "remoteSourceDrawer.connection": "الاتصال",
+  "remoteSourceDrawer.contentHidden":
+    "مخفي: لا تظهر الطلبات والردود إلا للأدوار التي يمكنها قراءة كل محتوى المشروع.",
   "remoteSourceDrawer.copyThePlaceholderOf": "نسخ العنصر النائب لـ {name}",
   "remoteSourceDrawer.copyTheSourceId": "نسخ معرّف المصدر",
   "remoteSourceDrawer.couldntChangeDebugLogging": "تعذّر تغيير تسجيل التصحيح",
@@ -4103,6 +4229,7 @@ const ar: Messages = {
   "remoteSourcesSection.delete": "حذف {name}؟",
   "remoteSourcesSection.deleteRemoteSource": "حذف المصدر البعيد {name}",
   "remoteSourcesSection.deleteSource": "حذف المصدر",
+  "remoteSourcesSection.dropsEveryCachedAnswer": "يحذف هذا كل الردود المخزّنة مؤقتًا من المصدر.",
   "remoteSourcesSection.editRemoteSource": "تعديل المصدر البعيد {name}",
   "remoteSourcesSection.editSource": "تعديل المصدر",
   "remoteSourcesSection.graphqlSource": "مصدر GraphQL",
@@ -4139,6 +4266,14 @@ const ar: Messages = {
   "remoteUi.resultPath": "مسار النتيجة",
   "remoteUi.theWholeResponse": "الاستجابة كلها",
   "remoteUi.variables": "المتغيرات",
+  "resetPassword.chooseANewPassword": "اختر كلمة مرور جديدة",
+  "resetPassword.passwordChanged": "تغيّرت كلمة المرور",
+  "resetPassword.saving": "جارٍ الحفظ…",
+  "resetPassword.setPassword": "تعيين كلمة المرور",
+  "resetPassword.signInWithIt":
+    "سجّل الدخول باسم المستخدم وكلمة المرور الجديدة. إذا طُلب منك الانتظار، فأعد المحاولة بعد دقيقة.",
+  "resetPassword.youAreSignedOutElsewhere":
+    "يؤدي تعيينها إلى تسجيل خروجك من كل مكان. بعد ذلك تسجّل الدخول بكلمة المرور الجديدة.",
   "response.browsersShowScriptsOnlyTheHeaders":
     "تُظهر المتصفحات للسكربتات فقط الترويسات التي يتيحها API عبر الأصول؛ و cURL يُظهرها كلها.",
   "response.collapseAll": "طيّ الكل",
@@ -4699,6 +4834,8 @@ const ar: Messages = {
   "signIn.mitLicensedBuiltOnConvex": "برخصة MIT · مبني على Convex",
   "signIn.modelAnything": "صمّم أي نموذج",
   "signIn.or": "{span}أو{span}",
+  "signIn.otherMethodsWorkOnceTheFirst":
+    "يحتاج الحساب الأول إلى كلمة مرور أو مفتاح مرور. بعد ذلك تعمل طرق تسجيل الدخول الأخرى.",
   "signIn.password": "كلمة المرور",
   "signIn.pickAUsernameAndPasswordTo": "اختر اسم مستخدم وكلمة مرور للانضمام إلى مساحة العمل هذه.",
   "signIn.pickAUsernameAtLeast3": "اختر أولًا اسم مستخدم (3 أحرف على الأقل) لحسابك الجديد.",
@@ -4707,6 +4844,7 @@ const ar: Messages = {
   "signIn.schemaChangesAreReviewableChangesetsFrom":
     "تغييرات المخطط مجموعات تغييرات قابلة للمراجعة، من الواجهة أو الكود أو Copilot.",
   "signIn.sending": "جارٍ الإرسال…",
+  "signIn.setupCode": "رمز الإعداد",
   "signIn.signIn": "تسجيل الدخول",
   "signIn.signInOrCreateAnAccount": "سجّل الدخول، أو أنشئ حسابًا، لقبول دعوتك.",
   "signIn.signInToYourWorkspaceTo": "سجّل الدخول إلى مساحة عملك لتواصل البناء.",
@@ -4718,6 +4856,8 @@ const ar: Messages = {
     "Zelto مفتوح المصدر ومستضاف ذاتيًا. يبقى محتواك على نشرك الخاص.",
   "signIn.theOpenSourceHeadlessCmsOn":
     "نظام إدارة المحتوى headless المفتوح المصدر على Convex: يعتمد GraphQL، لحظي، وتستضيفه بنفسك.",
+  "signIn.theFirstAccountNeedsTheSetupCode":
+    "الحساب الأول هو مالك هذا التثبيت، لذلك يحتاج إلى الرمز الذي ظهر عند إعداد Zelto ‏(ZELTO_SETUP_TOKEN).",
   "signIn.unlimitedLocalesStagesEnvironmentsAndRoles": "لغات ومراحل وبيئات وأدوار بلا حدود.",
   "signIn.useAtLeast3Characters": "استخدم 3 أحرف على الأقل",
   "signIn.useAtLeast8Characters": "استخدم 8 أحرف على الأقل",
@@ -4741,6 +4881,8 @@ const ar: Messages = {
   "singleSignOnSection.adminEveryProject": "مسؤول (كل المشاريع)",
   "singleSignOnSection.anOpenidConnectApplicationAtYour": "تطبيق OpenID Connect لدى مزوّد الهوية.",
   "singleSignOnSection.authorize": "Authorize: {authorizationEndpoint}",
+  "singleSignOnSection.changingTheIssuerUnlinksAccounts":
+    "تغييره يفكّ ربط حسابات الجميع لدى مزوّد الهوية. يبقى الأشخاص، ويُربطون من جديد ببريدهم الموثَّق عند تسجيل دخولهم التالي.",
   "singleSignOnSection.clientId": "Client ID",
   "singleSignOnSection.clientSecret": "Client secret",
   "singleSignOnSection.connectionWorks": "الاتصال يعمل",
@@ -4755,6 +4897,8 @@ const ar: Messages = {
   "singleSignOnSection.emailVerification": "توثيق البريد",
   "singleSignOnSection.enabled": "مفعّل",
   "singleSignOnSection.encryptedBeforeItIsStoredNever": "يُشفَّر قبل تخزينه؛ لا يُعرض مجددًا.",
+  "singleSignOnSection.enterTheNewProvidersSecret":
+    "أدخل سرّ المزوّد الجديد. لا يُرسَل السرّ المخزَّن إلى عنوان آخر.",
   "singleSignOnSection.forMicrosoftEntraIdWhichSends":
     "لـ Microsoft Entra ID الذي لا يرسل email_verified. فقط لمزوّد يملك عناوين مستخدميه.",
   "singleSignOnSection.foundWithSigning":
@@ -4780,7 +4924,7 @@ const ar: Messages = {
   "singleSignOnSection.redirectUri": "Redirect URI",
   "singleSignOnSection.redirectUriCopied": "نُسخ redirect URI",
   "singleSignOnSection.refusePasswordsPasskeysAndOtherProviders":
-    "ارفض كلمات المرور ومفاتيح المرور والمزوّدين الآخرين لهؤلاء الأشخاص. يحتفظ مالكو التثبيت بطرقهم الأخرى.",
+    "ارفض كلمات المرور ومفاتيح المرور والمزوّدين الآخرين لهؤلاء الأشخاص، وسجّل خروجهم عند التفعيل. يحتفظ مالكو التثبيت بطرقهم الأخرى.",
   "singleSignOnSection.registerThisCallbackWithYourIdentity":
     "سجّل عنوان الرجوع هذا لدى مزوّد الهوية.",
   "singleSignOnSection.removeConnection": "إزالة الاتصال",
@@ -4837,6 +4981,8 @@ const ar: Messages = {
   "stagesSection.editStage": "تعديل المرحلة {displayName}",
   "stagesSection.editsAlwaysGoToDraftPublishing":
     "التعديلات تذهب دائمًا إلى Draft. النشر ينسخ المسودة إلى مرحلة: Published، أو مرحلة مخصصة مثل QA أو Staging تقرؤها الواجهات ورموز API على حدة.",
+  "stagesSection.entriesInItAreTakenOut":
+    "تُخرج منها الإدخالات التي ما زالت فيها، وتبقى المسودات والمراحل الأخرى. لن تستطيع رموز API والـ webhooks والوصول العام استخدام المرحلة بعد الآن.",
   "stagesSection.green": "أخضر",
   "stagesSection.hexColor": "لون ست عشري",
   "stagesSection.howTheApisNameTheStage":
@@ -4928,6 +5074,8 @@ const ar: Messages = {
   "suggestionRun.nothingToSuggest": "لا شيء لاقتراحه",
   "suggestionRun.of":
     "{processed} من {total, plural, one {إدخال واحد} two {إدخالين} few {# إدخالات} other {# إدخال}}",
+  "suggestionRun.onEntriesYouCantRead":
+    "{count, plural, one {خطأ آخر} two {خطآن آخران} few {# أخطاء أخرى} other {# خطأ آخر}} في إدخالات لا يستطيع دورك قراءتها",
   "suggestionRun.progress": "التقدّم",
   "suggestionRun.runActions": "إجراءات التشغيل",
   "suggestionRun.runDeleted": "حُذف التشغيل",
@@ -5033,6 +5181,7 @@ const ar: Messages = {
   "taxonomyPanel.editTaxonomy": "تعديل التصنيف",
   "taxonomyPanel.enterAddsEscCloses": "Enter يضيف · Esc يغلق",
   "taxonomyPanel.fieldsUsingThisTaxonomy": "الحقول التي تستخدم هذا التصنيف",
+  "taxonomyPanel.itCantBeDeletedWhileTagged": "لا يمكن حذفه ما دام إدخال موسومًا به أو بمصطلح تحته.",
   "taxonomyPanel.moveOutALevel": "نقل مستوى للخارج",
   "taxonomyPanel.moveUnderTheTermAbove": "نقل تحت المصطلح السابق",
   "taxonomyPanel.name": "الاسم ({defaultLanguage})",
@@ -5249,6 +5398,7 @@ const ar: Messages = {
   "translationReview.suggestion": "{language} · اقتراح",
   "translationReview.suggestionsFollowTheGlossarySettingsLocales":
     "تتبع الاقتراحات المسرد (الإعدادات ← اللغات) ودليل العلامة (الإعدادات ← دليل العلامة). اقبل ما تريد استخدامه؛ لا يتغير شيء حتى تطبّقها. تُستخدم أولًا الترجمات المعتمدة في ذاكرة الترجمة.",
+  "translationReview.theTextIsSentToTheProvider": "يُرسل نص الإدخال إلى المزوّد المختار.",
   "translationReview.theTranslationsWerentRemembered": "لم تُحفظ الترجمات في الذاكرة",
   "translationReview.translateFromInto": "ترجمة من {language} إلى {language2}",
   "translationReview.translateWith": "الترجمة بـ",
@@ -5277,6 +5427,7 @@ const ar: Messages = {
   "translationsSection.deleteConnector": "حذف الموصل",
   "translationsSection.deletesTheRememberedTranslationsOfThis":
     "يحذف الترجمات المحفوظة لهذا الزوج من اللغات",
+  "translationsSection.deletesThisRememberedTranslation": "يحذف هذا الترجمة المحفوظة.",
   "translationsSection.deletesThisTranslationConnector": "يحذف موصل الترجمة هذا",
   "translationsSection.exportForTranslation": "تصدير للترجمة",
   "translationsSection.forget": "نسيان",
@@ -5324,6 +5475,9 @@ const ar: Messages = {
   "trashPage.itsDraftsPublishedVersionsHistoryAnd":
     "تُحذف مسوداته ونسخه المنشورة وسجله وتعليقاته. لا يمكن التراجع عن هذا.",
   "trashPage.moreActionsFor": "إجراءات أخرى لـ {title}",
+  "trashPage.noneYouCanRead": "لا يمكنك قراءة أي من أحدث الإدخالات المحذوفة",
+  "trashPage.olderEntriesMayBeMissing":
+    "تنتهي القائمة هنا، لكن قد تحتوي سلة المحذوفات على إدخالات أقدم.",
   "trashPage.purged": "فُرّغ",
   "trashPage.restore": "استعادة {title}",
   "trashPage.restoreAsDraft": "استعادة كمسودة",
@@ -5649,7 +5803,7 @@ const ar: Messages = {
     "أضف واحدًا لإعادة بناء موقعك أو مزامنة فهرس بحث أو إشعار قناة عند نشر المحتوى.",
   "webhooksSection.addWebhook": "إضافة webhook",
   "webhooksSection.addsTheEntrysFieldsInThe":
-    "يضيف حقول الإدخال (في مرحلة الحدث) إلى الحدث، باسم data.",
+    "يضيف حقول الإدخال (في مرحلة الحدث) إلى الحدث، باسم data، مع النصوص التي يكتبها الأشخاص: عناوين المهام وتعليقات النقل وأسماء المتغيرات وأسماء الملفات.",
   "webhooksSection.anyEvent": "أي حدث",
   "webhooksSection.anySource": "أي مصدر",
   "webhooksSection.anyStatus": "أي حالة",
@@ -5659,6 +5813,8 @@ const ar: Messages = {
   "webhooksSection.bearer": "Bearer …",
   "webhooksSection.causedBy": "سببه",
   "webhooksSection.cliListener": "مستمع CLI",
+  "webhooksSection.contentHidden":
+    "مخفي: لا يظهر المُرسَل والردود إلا للأدوار التي يمكنها قراءة كل محتوى المشروع.",
   "webhooksSection.copyTheSecret": "نسخ السرّ",
   "webhooksSection.couldntDeleteTheWebhook": "تعذّر حذف الـ webhook",
   "webhooksSection.customPayloadTemplate": "قالب حمولة مخصص",

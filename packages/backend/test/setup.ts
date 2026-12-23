@@ -11,6 +11,7 @@ import { register as registerR2 } from "@convex-dev/r2/test";
 import { register as registerRag } from "@convex-dev/rag/test";
 import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import type { FieldDef, ModelDef, SchemaOp } from "@zelto/core";
+import type { FunctionArgs } from "convex/server";
 import { ConvexError } from "convex/values";
 import { convexTest, type TestConvex, type TestConvexForDataModel } from "convex-test";
 import { api } from "../convex/_generated/api";
@@ -30,9 +31,12 @@ export const TEST_PASSWORD = "correct horse battery staple";
 
 export type Backend = TestConvex<typeof schema>;
 
-/** A fresh in-memory backend with the Convex Auth components mounted. */
-export function newBackend(): Backend {
-  const t = convexTest(schema, modules);
+/**
+ * A fresh in-memory backend with the Convex Auth components mounted. `limits` holds every
+ * function to Convex's limits on what one transaction reads and writes.
+ */
+export function newBackend({ limits = false }: { limits?: boolean } = {}): Backend {
+  const t = convexTest({ schema, modules, transactionLimits: limits });
   registerCore(t);
   registerPassword(t);
   registerUsername(t);
@@ -199,6 +203,23 @@ export async function addMember(
       .unique();
     if (!role) throw new Error(`no ${roleKey} role`);
     await ctx.db.insert("projectMembers", { projectId, userId: client.userId, roleId: role._id });
+  });
+  return client;
+}
+
+/** Signs up `username` and makes them a member holding a new custom role with these limits. */
+export async function addRoleMember(
+  t: Backend,
+  owner: SessionClient,
+  projectId: Id<"projects">,
+  username: string,
+  role: Omit<FunctionArgs<typeof api.roles.create>, "projectId" | "name">,
+): Promise<SessionClient> {
+  const roleId = await owner.mutation(api.roles.create, { projectId, name: username, ...role });
+  const client = await signUp(t, username);
+  await client.mutation(api.instance.ensureMember, {});
+  await t.run(async (ctx) => {
+    await ctx.db.insert("projectMembers", { projectId, userId: client.userId, roleId });
   });
   return client;
 }

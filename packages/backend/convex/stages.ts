@@ -5,11 +5,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { actorGuard, assertUnrestricted } from "./lib/contentRules";
 import { deleteDocument, NEUTRAL_LOCALE } from "./lib/entryStore";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
+import { actorPermissions } from "./lib/publishing";
 import { loadSnapshot } from "./lib/snapshot";
-import { publishableStages } from "./lib/stages";
+import { assertCanPublishToStage, publishableStages } from "./lib/stages";
 
 /**
  * Content stages of an environment (PUB-02). DRAFT and PUBLISHED are system stages; custom
@@ -54,7 +56,10 @@ async function countEntries(
   return count;
 }
 
-/** The environment's stages in order, each with how many entries it holds (up to 100). */
+/**
+ * The environment's stages in order, each with how many entries it holds (counted up to 101);
+ * null for a caller whose role can't read them all.
+ */
 export const list = query({
   args: { environmentId: v.id("environments") },
   returns: v.array(
@@ -63,17 +68,21 @@ export const list = query({
       displayName: v.string(),
       color: v.string(),
       system: v.boolean(),
-      entries: v.number(),
+      entries: v.union(v.number(), v.null()),
     }),
   ),
   handler: async (ctx, { environmentId }) => {
     const environment = await loadEnvironment(ctx, environmentId);
-    await requirePermission(ctx, environment.projectId, "content:read");
-    const modelIds = (await loadSnapshot(ctx, environmentId)).models.map((model) => model.id);
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
+    const snapshot = await loadSnapshot(ctx, environmentId);
+    const { limitsRead } = await actorGuard(ctx, environment, userId, snapshot);
+    const modelIds = snapshot.models.map((model) => model.id);
     return await Promise.all(
       environment.stages.map(async (stage) => ({
         ...stage,
-        entries: await countEntries(ctx, environmentId, modelIds, stage.apiId, COUNT_LIMIT + 1),
+        entries: limitsRead
+          ? null
+          : await countEntries(ctx, environmentId, modelIds, stage.apiId, COUNT_LIMIT + 1),
       })),
     );
   },
@@ -212,9 +221,9 @@ export async function reorderStages(
 }
 
 /**
- * Deletes a custom stage. When entries are still in it, `confirm` must be true: they're taken
- * out of the stage in the background, a batch at a time. Versions published to it stay in the
- * entries' history.
+ * Deletes a custom stage. Entries still in it are taken out of it in the background, a batch at
+ * a time, so then the caller must be allowed to unpublish any entry from the stage, and `confirm`
+ * must be true. Versions published to it stay in the entries' history.
  */
 export async function removeStage(
   ctx: MutationCtx,
@@ -227,6 +236,15 @@ export async function removeStage(
   if (stage.system) fail("VALIDATION_FAILED", `${stage.displayName} is a system stage`);
   const modelIds = (await loadSnapshot(ctx, environmentId)).models.map((model) => model.id);
   const entries = await countEntries(ctx, environmentId, modelIds, apiId, COUNT_LIMIT + 1);
+  if (entries > 0) {
+    const { projectId } = environment;
+    const permissions = await actorPermissions(ctx, environment, actorId);
+    if (!permissions?.includes("content:publish")) {
+      fail("FORBIDDEN", "Deleting a stage that holds entries needs content:publish");
+    }
+    await assertCanPublishToStage(ctx, { projectId, userId: actorId, stage: apiId });
+    await assertUnrestricted(ctx, projectId, actorId, "delete a stage that holds entries");
+  }
   if (entries > 0 && !confirm) {
     fail(
       "CONFIRMATION_REQUIRED",

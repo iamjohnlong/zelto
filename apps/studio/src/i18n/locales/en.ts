@@ -118,6 +118,8 @@ export const en = {
   "activityFeed.variant.unpublish":
     "unpublished {hasVariant, select, yes {variant {variant}} other {a variant}} from {stage}",
   "activitySection.aUser": "a user",
+  "activitySection.accountLinkedToScim": "Account linked to SCIM",
+  "activitySection.accountUnlinkedFromScim": "Account unlinked from SCIM",
   "activitySection.activityFilters": "Activity filters",
   "activitySection.actor": "Actor",
   "activitySection.added": "added {added}",
@@ -125,6 +127,7 @@ export const en = {
   "activitySection.changedTheGroup": "changed the group{displayName}{value}",
   "activitySection.changedTheStudiosTheme": "changed the Studio's theme",
   "activitySection.couldntExportTheActivity": "Couldn't export the activity",
+  "activitySection.createdAPasswordResetLink": "created a password reset link for {target}",
   "activitySection.createdTheGroup": "created the group{displayName}{value}",
   "activitySection.createdTheScimToken": "created the SCIM token{name}",
   "activitySection.deactivated": "deactivated {target}{value}",
@@ -139,14 +142,18 @@ export const en = {
   "activitySection.identityProvider": " (identity provider)",
   "activitySection.joinedWithSso": "joined with SSO{value}",
   "activitySection.jsonLines": "JSON Lines",
+  "activitySection.freedTheUsername": "freed the username {from}; that account is now {to}",
   "activitySection.last24Hours": "Last 24 hours",
   "activitySection.last30Days": "Last 30 days",
   "activitySection.last7Days": "Last 7 days",
+  "activitySection.linkedToScim": "linked {target} to SCIM",
   "activitySection.madeSignUpsInviteOnly": "made sign-ups invite-only",
   "activitySection.nothingMatchesTheseFilters": "Nothing matches these filters",
   "activitySection.nothingRecordedYet": "Nothing recorded yet",
   "activitySection.openedSignUpsToAnyone": "opened sign-ups to anyone",
   "activitySection.organizationPage": " (Organization page)",
+  "activitySection.passwordReset": "Password reset",
+  "activitySection.passwordResetLinkCreated": "Password reset link created",
   "activitySection.provisioned": "provisioned {userName}",
   "activitySection.reactivated": "reactivated {target}",
   "activitySection.removed": "removed {removed}",
@@ -158,6 +165,7 @@ export const en = {
   "activitySection.scimToken2": "{name} (SCIM token)",
   "activitySection.scimTokenCreated": "SCIM token created",
   "activitySection.scimTokenRevoked": "SCIM token revoked",
+  "activitySection.setANewPasswordWithAResetLink": "set a new password with a reset link",
   "activitySection.showDetails": "Show details",
   "activitySection.signUpsChanged": "Sign-ups changed",
   "activitySection.signedInWithSso": "Signed in with SSO",
@@ -175,6 +183,7 @@ export const en = {
   "activitySection.themeChanged": "Theme changed",
   "activitySection.time": "Time",
   "activitySection.tryAnotherActionPersonOrTime": "Try another action, person or time range.",
+  "activitySection.unlinkedFromScim": "unlinked {target} from SCIM",
   "activitySection.updated": "updated {target}",
   "activitySection.user": "User",
   "activitySection.userDeactivated": "User deactivated",
@@ -182,6 +191,7 @@ export const en = {
   "activitySection.userProvisioned": "User provisioned",
   "activitySection.userReactivated": "User reactivated",
   "activitySection.userUpdated": "User updated",
+  "activitySection.usernameFreed": "Username freed",
   "activitySection.what": "What",
   "activitySection.with": " with {members, plural, one {# member} other {# members}}",
   "addToReleaseDialog.aReleasePublishesAndUnpublishesIts":
@@ -439,9 +449,12 @@ export const en = {
   "apiTokensSection.createOneForEachSiteOr":
     "Create one for each site or app that reads {displayName} content, so you can revoke them one by one.",
   "apiTokensSection.createToken": "Create token",
+  "apiTokensSection.createdBy": "Created by {name}",
+  "apiTokensSection.createdWithToken": "Created with the token {name}",
   "apiTokensSection.editCustomRolesForTheCli": "Edit custom roles (for the CLI)",
   "apiTokensSection.endpointCopied": "Endpoint copied",
   "apiTokensSection.endpoints": "Endpoints",
+  "apiTokensSection.everyStage": "Every stage",
   "apiTokensSection.expired": "Expired",
   "apiTokensSection.follows": "Follows {alias}",
   "apiTokensSection.forTheCli": "{label} (for the CLI)",
@@ -454,6 +467,7 @@ export const en = {
   "apiTokensSection.mcp": "MCP · {value}",
   "apiTokensSection.noApiTokensYet": "No API tokens yet",
   "apiTokensSection.nothingReadOnly": "Nothing (read-only)",
+  "apiTokensSection.publishTo": "Publish to {stages}",
   "apiTokensSection.publishedAndDraftContentPreview": "Published and draft content (preview)",
   "apiTokensSection.publishedContent": "Published content",
   "apiTokensSection.reads": "Reads",
@@ -477,12 +491,32 @@ export const en = {
   "apiTokensSection.writes": "Writes",
   "appFrame.chooseFor": "Choose for {name}",
   "appFrame.hasNoPageHere": "{name} has no page here",
+  "appFrame.tableCellsCantOpenDialogs": "An app in a table cell can't open dialogs",
   "appFrame.theContentApiUrlIsntConfigured": "The Content API URL isn't configured",
   "appFrame.theresNoModel": "There's no model {apiId}",
   "appFrame.theresNoModel2": "There's no model {modelApiId}",
+  "appFrame.toastFrom": "{name}: {message}",
+  "appOverlays.fromTheApp": "From the app {name}",
   "appPage.appNotFound": "App not found",
   "appPage.itMayHaveBeenUninstalledOr":
     "It may have been uninstalled, or it isn't available in this environment.",
+  "appScope.description.assets:read":
+    "Pick assets in the Studio's asset picker. It gives no access through the API.",
+  "appScope.description.content:create": "New drafts, through the Content API.",
+  "appScope.description.content:delete": "Move entries to the trash, through the Content API.",
+  "appScope.description.content:publish": "Publish and unpublish entries, through the Content API.",
+  "appScope.description.content:read":
+    "Entries in every stage, and assets, through the Content API.",
+  "appScope.description.content:update":
+    "The open entry's fields, and drafts through the Content API.",
+  "appScope.description.schema:read": "Models, fields and enumerations.",
+  "appScope.label.assets:read": "Choose assets",
+  "appScope.label.content:create": "Create entries",
+  "appScope.label.content:delete": "Delete entries",
+  "appScope.label.content:publish": "Publish",
+  "appScope.label.content:read": "Read content",
+  "appScope.label.content:update": "Change drafts",
+  "appScope.label.schema:read": "Read the schema",
   "appShell.account": "Account: {name}",
   "appShell.allProjects": "All projects",
   "appShell.currentTheme": "Current theme",
@@ -542,6 +576,7 @@ export const en = {
     "The app's API token, for its own server. Copy it now: it isn't shown again.",
   "appsSection.theAppsManifestJsonItsFetched":
     "The app's manifest.json. It's fetched by the server, which refuses private addresses unless the deployment allows them (local development).",
+  "appsSection.theCurrentTokenStopsWorking": "The app's current token and sessions stop working.",
   "appsSection.uninstall": "Uninstall {name}?",
   "appsSection.uninstall2": "Uninstall",
   "appsSection.uninstall3": "Uninstall {name}",
@@ -556,6 +591,7 @@ export const en = {
     "Anyone with its URL can open the file. The URL stays the same when you replace it.",
   "assetDetail.assetNotFound": "Asset not found",
   "assetDetail.assetSaved": "Asset saved",
+  "assetDetail.changesWhoCanOpenThisFile": "This changes who can open the file.",
   "assetDetail.clickTheImageToMoveIt": "Click the image to move it.",
   "assetDetail.clickTheImageToSetA": "Click the image to set a focal point for crops.",
   "assetDetail.copySignedLink": "Copy signed link",
@@ -883,6 +919,7 @@ export const en = {
   "auditSection.removedADeletedEntryFromThe":
     "removed a deleted entry from the release{name}{value}",
   "auditSection.removedAMember": "removed a member",
+  "auditSection.removedAnEntryFromTheRelease": "removed an entry from the release{name}",
   "auditSection.removedThePreviewUrl": "removed the preview URL{name}",
   "auditSection.reorderedTheStages": "reordered the stages",
   "auditSection.replacedTheFileOf": "replaced the file of{fileName}",
@@ -1072,7 +1109,6 @@ export const en = {
   "authProviders.emailLink": "Email link",
   "authProviders.enterAValidEmailAddress": "Enter a valid email address.",
   "authProviders.incorrectUsernameOrPassword": "Incorrect username or password.",
-  "authProviders.noAccountExistsWithThatUsername": "No account exists with that username.",
   "authProviders.openTheSignInLinkIn":
     "Open the sign-in link in the browser where you asked for it.",
   "authProviders.passkey": "Passkey",
@@ -1098,6 +1134,8 @@ export const en = {
     "This account is deactivated. Ask an administrator to reactivate it.",
   "authProviders.thisIsYourOnlyPasskeyAdd":
     "This is your only passkey; add another before removing it.",
+  "authProviders.thisResetLinkNoLongerWorks":
+    "This link doesn't work any more. It may have been used, replaced or expired: ask an instance owner for a new one.",
   "authProviders.tooManyAttemptsTryAgainIn": "Too many attempts. Try again in a minute.",
   "authProviders.usernameAndPassword": "Username and password",
   "authProviders.yourIdentityProviderDidntConfirmYour":
@@ -1339,6 +1377,8 @@ export const en = {
   "commandMenu.semantic": "Semantic",
   "commandMenu.semanticSearchFailed": "Semantic search failed: {message}",
   "commandMenu.starred": "Starred",
+  "commandMenu.theTextIsSentToTheEmbeddingProvider":
+    "With Semantic on, what's typed is sent to the embedding provider.",
   "commandMenu.toNavigate": "<kbd>↑</kbd><kbd2>↓</kbd2>to navigate",
   "commandMenu.toOpen": "<kbd>↵</kbd>to open",
   "commandMenu.tryAnEntryTitleAModel": "Try an entry title, a model or a page name.",
@@ -1430,6 +1470,8 @@ export const en = {
   "common.empty": "Empty",
   "common.endpoint": "Endpoint",
   "common.enterAName": "Enter a name",
+  "common.enterItAgainForTheNew":
+    "The stored value was saved for another address. Enter it again to use it with the new one.",
   "common.entries": "Entries",
   "common.entry": "entry",
   "common.entry2": "Entry",
@@ -1846,6 +1888,10 @@ export const en = {
     "A full-screen workspace: the conversation beside a live preview of the entry you have open.",
   "copilotLayout.writingShort": "Writing",
   "copilotModels.modelShown": "Model: {model}",
+  "copilotModels.notAllowedNextUses":
+    "This project no longer allows this chat's model. Your next message uses {model}.",
+  "copilotModels.notAllowedPickAnother":
+    "This project no longer allows this chat's model. Pick another model, or start a new chat.",
   "copilotModels.startANewChatForOther":
     "This conversation is with {provider}. Start a new chat to use another provider.",
   "copilotWriting.addOneToSeeTheEntry": "Add one to see the entry on your site as you write.",
@@ -2044,6 +2090,7 @@ export const en = {
   "dataExportSection.scheduledExportsAreOffStartThe":
     "Scheduled exports are off: start the first run, a full snapshot, with Export changes now.",
   "dataExportSection.secretAccessKey": "Secret access key",
+  "dataExportSection.sendsContentToTheStorage": "This sends content to the export's storage.",
   "dataExportSection.setTheZeltoEncryptionKeyDeployment":
     "Set the <mono>ZELTO_ENCRYPTION_KEY</mono> deployment variable (32+ random characters) before storing the secret key.",
   "dataExportSection.snapshot": "Snapshot {relativeTime}",
@@ -2493,6 +2540,10 @@ export const en = {
   "error.LOCALE_IN_USE": "This locale still has content.",
   "error.NOT_FOUND": "That wasn't found. It may have been deleted.",
   "error.RATE_LIMITED": "Too many requests. Try again in a moment.",
+  "error.SETUP_CODE_REQUIRED":
+    "The first account needs this install's setup code: enter the value of ZELTO_SETUP_TOKEN, and sign up with a password or a passkey.",
+  "error.SETUP_CODE_TOO_SHORT":
+    "ZELTO_SETUP_TOKEN is too short: set it to at least 16 random characters on the deployment, then create the first account with it.",
   "error.SIGNUPS_CLOSED":
     "New accounts are created from an invitation. Ask a project admin to invite you.",
   "error.SINGLETON_EXISTS": "This model can only have one entry, and it already exists.",
@@ -2609,6 +2660,8 @@ export const en = {
   "favoriteButton.starredItShowsFirstInThe": "Starred: it shows first in the command menu",
   "favoriteButton.unstarThisEntry": "Unstar this entry",
   "fieldAppearance.builtInEditor": "Built-in editor",
+  "fieldAppearance.changesHowEveryoneEditsThisField":
+    "This changes how everyone edits the field, in every environment.",
   "fieldAppearance.couldntChangeTheEditor": "Couldn't change the editor",
   "fieldAppearance.editor": "Editor",
   "fieldAppearance.howEditorsFillInThisField":
@@ -2900,6 +2953,7 @@ export const en = {
   "freezeSection.rolesThatCanOverride": "Roles that can override",
   "freezeSection.saveFreeze": "Save freeze",
   "freezeSection.starts": "Starts",
+  "freezeSection.theFreezeNoLongerBlocksChanges": "The freeze no longer blocks changes.",
   "freezeSection.to": "To {stageNames}",
   "freezeSection.untilEnded": "until ended",
   "freezeSection.whileItsInForceTheBlocked":
@@ -3065,26 +3119,64 @@ export const en = {
   "importSchema.theseNamesAreTakenHereRename":
     "These names are taken here. Rename the copy, or merge it into the existing one (adds only its missing fields or values).",
   "importSchema.values": "{count} values",
+  "instanceMembersSection.accountLinkedToScim": "Account linked to SCIM",
+  "instanceMembersSection.accountUnlinkedFromScim": "Account unlinked from SCIM",
   "instanceMembersSection.actionsFor": "Actions for {name}",
+  "instanceMembersSection.checkOwner": "Check owner",
+  "instanceMembersSection.checkOwnerHint":
+    "This account hasn't verified the userName or any email SCIM has for it. Check that it belongs to that person.",
   "instanceMembersSection.couldntDeactivate": "Couldn't deactivate",
+  "instanceMembersSection.couldntFreeUsername": "Couldn't free the username",
   "instanceMembersSection.couldntReactivate": "Couldn't reactivate",
+  "instanceMembersSection.couldntResetPassword": "Couldn't create the link",
+  "instanceMembersSection.couldntUnlinkFromScim": "Couldn't unlink from SCIM",
+  "instanceMembersSection.createResetLink": "Create link",
   "instanceMembersSection.deactivate": "Deactivate {name}?",
   "instanceMembersSection.deactivate2": "Deactivate",
   "instanceMembersSection.deactivate3": "Deactivate {name}",
   "instanceMembersSection.deactivated": "Deactivated",
   "instanceMembersSection.everyoneWhoHasJoinedThisZelto":
     "Everyone who has joined this Zelto install. Deactivated people can't sign in and hold no project roles; their history stays.",
+  "instanceMembersSection.freeTheUsername": "Free the username {name}",
+  "instanceMembersSection.freeUsername": "Free username",
+  "instanceMembersSection.freeUsernameCheck":
+    "Do this when {name} belongs to someone else. This account gets another username and signs in with that one, so tell its owner. Your identity provider can then create an account named {name}. If you don't know whose account this is, deactivate it too.",
+  "instanceMembersSection.freeUsernameTitle": "Free the username {name}?",
+  "instanceMembersSection.giveThisLinkTo": "Give this link to {name}",
   "instanceMembersSection.instanceMembers": "Instance members",
   "instanceMembersSection.lastSignIn": "Last sign-in",
+  "instanceMembersSection.letsThemSignInAgain": "This lets them sign in again.",
+  "instanceMembersSection.linkNameToScim": "Link {name} to SCIM",
+  "instanceMembersSection.linkToScim": "Link to SCIM",
+  "instanceMembersSection.linkToScimCheck":
+    "First check with the person that this account really is theirs: anyone can choose a username. Your identity provider takes the account over at its next sync, and whoever signs in to it gets the project roles of {name}.",
+  "instanceMembersSection.linkToScimTitle": "Link {name} to SCIM?",
   "instanceMembersSection.memberDeactivated": "Member deactivated",
   "instanceMembersSection.memberReactivated": "Member reactivated",
   "instanceMembersSection.noMembersYet": "No members yet",
   "instanceMembersSection.provisioning": "Provisioning",
+  "instanceMembersSection.providerUserName": "userName at your identity provider",
+  "instanceMembersSection.providerUserNameHint":
+    "Exactly as the provider has it, usually the work email. The provider finds the account by it.",
   "instanceMembersSection.reactivate": "Reactivate {name}",
   "instanceMembersSection.reactivate2": "Reactivate",
+  "instanceMembersSection.resetPassword": "Reset password",
+  "instanceMembersSection.resetPasswordCheck":
+    "You get a link to give to {name}. It works once, for an hour, and replaces an earlier one. The old password works until they set a new one.",
+  "instanceMembersSection.resetPasswordTitle": "Reset the password of {name}?",
+  "instanceMembersSection.resetThePasswordOf": "Reset the password of {name}",
+  "instanceMembersSection.theirUsernameIsNow": "Their username is now {username}",
   "instanceMembersSection.theyAreSignedOutEverywhereCant":
     "They are signed out everywhere, can't sign in again, and lose every project role. You can reactivate them later; roles from SCIM groups come back, others must be granted again.",
+  "instanceMembersSection.unlinkFromScim": "Unlink from SCIM",
+  "instanceMembersSection.unlinkFromScimCheck":
+    "Do this when the account belongs to someone else than your identity provider thinks. It is signed out everywhere and loses its SCIM groups, the project roles they gave it and its SSO link. The account itself stays. An account SCIM created may have no other way to sign in.",
+  "instanceMembersSection.unlinkFromScimTitle": "Unlink {name} from SCIM?",
+  "instanceMembersSection.unlinkNameFromScim": "Unlink {name} from SCIM",
   "instanceMembersSection.unnamedUser": "Unnamed user",
+  "instanceMembersSection.usernameFreed": "Username freed",
+  "instanceMembersSection.whoeverOpensItSetsThePassword":
+    "Whoever opens it can set the account's password, so send it to them alone. It works once, for an hour, and isn't shown again.",
   "instanceMembersSection.you": "(you)",
   "inverseReferenceField.becomesThisEntry": " becomes this entry",
   "inverseReferenceField.chooseAEntry": "Choose a {owners} entry",
@@ -3138,6 +3230,7 @@ export const en = {
   "invite.youveBeenInvited": "You've been invited",
   "issue.componentType": "This component isn't allowed here",
   "issue.enumValue": "This isn't one of the allowed values",
+  "issue.hidden": "A value you can't see isn't valid: ask someone who can to fix it",
   "issue.max": "This is too large",
   "issue.maxItems": "Too many items",
   "issue.maxLength": "This is too long",
@@ -3224,6 +3317,8 @@ export const en = {
   "localesSection.addsALocaleToTheEnvironment": "Adds a locale to the {displayName} environment.",
   "localesSection.aiTranslationUsesEachTermsApproved":
     "AI translation uses each term's approved translation and keeps the listed terms as written. It writes in the voice of the <link>brand kit</link>.",
+  "localesSection.changesTheDefaultLocale":
+    "This changes the default locale for editors and the APIs.",
   "localesSection.code": "Code",
   "localesSection.couldntUpdateTheLocales": "Couldn't update the locales",
   "localesSection.default": "Default",
@@ -3443,6 +3538,7 @@ export const en = {
     "Choose where each kind of notification reaches you: in the app's bell, also by email, or not at all.",
   "notificationSettings.collectNotificationEmailsIntoOneEmail":
     "Collect notification emails into one email a day (08:00 UTC) instead of sending each as it happens.",
+  "notificationSettings.changedSchedules": "Changed schedules",
   "notificationSettings.completedTasks": "Completed tasks",
   "notificationSettings.confirmed": "Confirmed",
   "notificationSettings.couldntSaveYourNotificationSettings":
@@ -3464,6 +3560,8 @@ export const en = {
   "notificationSettings.notifications": "Notifications",
   "notificationSettings.overdueTasks": "Overdue tasks",
   "notificationSettings.replies": "Replies",
+  "notificationSettings.someoneChangesWhatYouScheduled":
+    "Someone else changes, moves, cancels or runs something you scheduled.",
   "notificationSettings.someoneMentionsYouInAComment":
     "Someone @mentions you in a comment or task.",
   "notificationSettings.someoneRepliesInACommentThread":
@@ -3493,8 +3591,15 @@ export const en = {
   "notifications.notifications": "Notifications",
   "notifications.repliedToYourComment": "replied to your comment",
   "notifications.scheduledPublishing": "Scheduled publishing",
+  "notifications.somethingYouScheduled": "Something you scheduled",
   "notifications.unread": "Unread",
+  "notifications.wasChanged": "was changed",
   "notifications.youreAllCaughtUp": "You're all caught up",
+  "oauthAuthorize.accessGoesTo": "If you allow it, access goes to <strong>{host}</strong>.",
+  "oauthAuthorize.accessGoesToTheAppThatOpens":
+    "If you allow it, access goes to the app on this device that opens <strong>{scheme}</strong> links.",
+  "oauthAuthorize.accessGoesToThisComputer":
+    "If you allow it, access goes to <strong>an app on this computer</strong>.",
   "oauthAuthorize.allowAccess": "Allow access",
   "oauthAuthorize.alsoCreateChangePublishAndDelete":
     "Also create, change, publish and delete entries, assets and releases.",
@@ -3527,10 +3632,22 @@ export const en = {
   "organization.signInProvisioningAndPeopleFor":
     "Sign-in, provisioning and people for this whole Zelto install.",
   "pageAgent.aBrowserAgent": "A browser agent",
+  "pageAgent.buttonOf": "{button} ({name})",
   "pageAgent.noPageTool": 'No page tool "{name}"',
+  "pageAgent.noSuchButton":
+    "There's no button “{button}” in “{name}”. Press one by its whole text: {buttons}.",
+  "pageAgent.openItFirst":
+    "Open “{name}” first (setOpen with true), then press one of its buttons by its whole text.",
   "pageAgent.theCopilot": "The Copilot",
   "pageAgent.thisButton": "this button",
+  "pageAgent.thisControl": "this control",
+  "pageAgent.wantsToAnswer": "{who} wants to answer “{name}” with “{value}”.",
+  "pageAgent.wantsToChange": "{who} wants to change “{name}”.",
+  "pageAgent.wantsToClear": "{who} wants to clear “{name}”.",
   "pageAgent.wantsToPress": "{who} wants to press “{name}”.",
+  "pageAgent.wantsToSet": "{who} wants to set “{name}” to “{value}”.",
+  "pageAgent.wantsToTurnOff": "{who} wants to turn off “{name}”.",
+  "pageAgent.wantsToTurnOn": "{who} wants to turn on “{name}”.",
   "permission.description.audit:read": "Who changed what in the project, and export it.",
   "permission.description.content:create": "And upload assets.",
   "permission.description.content:delete": "And delete assets.",
@@ -3849,8 +3966,11 @@ export const en = {
     "{count, plural, one {# problem blocks publishing} other {# problems block publishing}}",
   "publishIssues.problemsThatBlockPublishing": "Problems that block publishing",
   "publishingShared.cancelled": "Cancelled",
+  "publishingShared.isOffTheSchedule": "{name} is off the schedule",
   "publishingShared.partlyFailed": "Partly failed",
   "publishingShared.publishTo": "Publish to {stage}",
+  "publishingShared.someoneElseHadScheduledIt":
+    "Someone else had scheduled it, and it runs only with the entries they chose. We told them; schedule it again when it's ready.",
   "publishingShared.unpublishFrom": "Unpublish from {stage}",
   "referenceField.addExisting": "Add existing",
   "referenceField.choose": "Choose {label}",
@@ -3899,6 +4019,10 @@ export const en = {
   "releaseDetail.itsTooBigForOneTransaction": "It's too big for one transaction.",
   "releaseDetail.mergeInto": "Merge into…",
   "releaseDetail.moreReleaseActions": "More release actions",
+  "releaseDetail.moreThanShown":
+    "This release is too big to list in full: {more, plural, one {# more entry isn't} other {# more entries aren't}} shown. They run with the others.",
+  "releaseDetail.moreYouCantOpen":
+    "This release has {hidden, plural, one {# more entry} other {# more entries}} you can't open.",
   "releaseDetail.needsAttention": "Needs attention",
   "releaseDetail.noEntriesYet": "No entries yet",
   "releaseDetail.noProblems": "no problems",
@@ -4000,6 +4124,8 @@ export const en = {
   "remoteEntryFields.searchRecords": "Search records",
   "remoteEntryFields.theSourceReturnedNoRecords": "The source returned no records.",
   "remoteEntryFields.tryAnotherSearch": "Try another search.",
+  "remoteEntryFields.whatsTypedIsSentToTheSource":
+    "What's typed here is sent to the source's server.",
   "remoteFieldConfig.chooseASource": "Choose a source",
   "remoteFieldConfig.editorsSearchRecordsOfThisType":
     "Editors search records of this type with the source's search request; the API fetches the picked record by id.",
@@ -4045,6 +4171,8 @@ export const en = {
   "remoteSourceDrawer.clientId": "Client ID",
   "remoteSourceDrawer.clientSecret": "Client secret",
   "remoteSourceDrawer.connection": "Connection",
+  "remoteSourceDrawer.contentHidden":
+    "Hidden: requests and responses are shown to roles that can read all of the project's content.",
   "remoteSourceDrawer.copyThePlaceholderOf": "Copy the placeholder of {name}",
   "remoteSourceDrawer.copyTheSourceId": "Copy the source id",
   "remoteSourceDrawer.couldntChangeDebugLogging": "Couldn't change debug logging",
@@ -4185,6 +4313,7 @@ export const en = {
   "remoteSourcesSection.delete": "Delete {name}?",
   "remoteSourcesSection.deleteRemoteSource": "Delete remote source {name}",
   "remoteSourcesSection.deleteSource": "Delete source",
+  "remoteSourcesSection.dropsEveryCachedAnswer": "This drops every cached answer of the source.",
   "remoteSourcesSection.editRemoteSource": "Edit remote source {name}",
   "remoteSourcesSection.editSource": "Edit source",
   "remoteSourcesSection.graphqlSource": "GraphQL source",
@@ -4221,6 +4350,14 @@ export const en = {
   "remoteUi.resultPath": "Result path",
   "remoteUi.theWholeResponse": "The whole response",
   "remoteUi.variables": "Variables",
+  "resetPassword.chooseANewPassword": "Choose a new password",
+  "resetPassword.passwordChanged": "Password changed",
+  "resetPassword.saving": "Saving…",
+  "resetPassword.setPassword": "Set password",
+  "resetPassword.signInWithIt":
+    "Sign in with your username and the new password. If you're told to wait, try again in a minute.",
+  "resetPassword.youAreSignedOutElsewhere":
+    "Setting it signs you out everywhere. You then sign in with the new password.",
   "response.browsersShowScriptsOnlyTheHeaders":
     "Browsers show scripts only the headers the API exposes cross-origin; cURL shows them all.",
   "response.collapseAll": "Collapse all",
@@ -4785,6 +4922,8 @@ export const en = {
   "signIn.mitLicensedBuiltOnConvex": "MIT licensed · Built on Convex",
   "signIn.modelAnything": "Model anything",
   "signIn.or": "{span}or{span}",
+  "signIn.otherMethodsWorkOnceTheFirst":
+    "The first account needs a password or a passkey. Other ways to sign in work after that.",
   "signIn.password": "Password",
   "signIn.pickAUsernameAndPasswordTo": "Pick a username and password to join this workspace.",
   "signIn.pickAUsernameAtLeast3":
@@ -4794,6 +4933,7 @@ export const en = {
   "signIn.schemaChangesAreReviewableChangesetsFrom":
     "Schema changes are reviewable changesets, from the UI, code or Copilot.",
   "signIn.sending": "Sending…",
+  "signIn.setupCode": "Setup code",
   "signIn.signIn": "Sign in",
   "signIn.signInOrCreateAnAccount": "Sign in, or create an account, to accept your invitation.",
   "signIn.signInToYourWorkspaceTo": "Sign in to your workspace to keep building.",
@@ -4805,6 +4945,8 @@ export const en = {
     "Zelto is open source and self-hosted. Your content stays on your own deployment.",
   "signIn.theOpenSourceHeadlessCmsOn":
     "The open-source headless CMS on Convex: GraphQL-native, real-time, and yours to host.",
+  "signIn.theFirstAccountNeedsTheSetupCode":
+    "The first account owns this install, so it needs the code shown when Zelto was set up (ZELTO_SETUP_TOKEN).",
   "signIn.unlimitedLocalesStagesEnvironmentsAndRoles":
     "Unlimited locales, stages, environments and roles.",
   "signIn.useAtLeast3Characters": "Use at least 3 characters",
@@ -4831,6 +4973,8 @@ export const en = {
   "singleSignOnSection.anOpenidConnectApplicationAtYour":
     "An OpenID Connect application at your identity provider.",
   "singleSignOnSection.authorize": "Authorize: {authorizationEndpoint}",
+  "singleSignOnSection.changingTheIssuerUnlinksAccounts":
+    "Changing it unlinks everyone's identity provider account. People stay, and are linked again by verified email when they next sign in.",
   "singleSignOnSection.clientId": "Client ID",
   "singleSignOnSection.clientSecret": "Client secret",
   "singleSignOnSection.connectionWorks": "Connection works",
@@ -4846,6 +4990,8 @@ export const en = {
   "singleSignOnSection.enabled": "Enabled",
   "singleSignOnSection.encryptedBeforeItIsStoredNever":
     "Encrypted before it is stored; never shown again.",
+  "singleSignOnSection.enterTheNewProvidersSecret":
+    "Enter the new provider's secret. The stored one isn't sent to another address.",
   "singleSignOnSection.forMicrosoftEntraIdWhichSends":
     "For Microsoft Entra ID, which sends no email_verified claim. Only for a provider that owns its users' addresses.",
   "singleSignOnSection.foundWithSigning":
@@ -4872,7 +5018,7 @@ export const en = {
   "singleSignOnSection.redirectUri": "Redirect URI",
   "singleSignOnSection.redirectUriCopied": "Redirect URI copied",
   "singleSignOnSection.refusePasswordsPasskeysAndOtherProviders":
-    "Refuse passwords, passkeys and other providers for these people. Instance owners keep their other methods.",
+    "Refuse passwords, passkeys and other providers for these people, and sign them out when this turns on. Instance owners keep their other methods.",
   "singleSignOnSection.registerThisCallbackWithYourIdentity":
     "Register this callback with your identity provider.",
   "singleSignOnSection.removeConnection": "Remove connection",
@@ -4931,6 +5077,8 @@ export const en = {
   "stagesSection.editStage": "Edit stage {displayName}",
   "stagesSection.editsAlwaysGoToDraftPublishing":
     "Edits always go to Draft. Publishing copies the draft into a stage: Published, or a custom stage like QA or Staging that frontends and API tokens can read on its own.",
+  "stagesSection.entriesInItAreTakenOut":
+    "Entries still in it are taken out of it; drafts and other stages stay. API tokens, webhooks and public access can't use the stage any more.",
   "stagesSection.green": "Green",
   "stagesSection.hexColor": "Hex color",
   "stagesSection.howTheApisNameTheStage":
@@ -5021,6 +5169,8 @@ export const en = {
   "suggestionRun.nothingLeftToReview": "Nothing left to review",
   "suggestionRun.nothingToSuggest": "Nothing to suggest",
   "suggestionRun.of": "{processed} of {total, plural, one {# entry} other {# entries}}",
+  "suggestionRun.onEntriesYouCantRead":
+    "{count, plural, one {# more on an entry} other {# more on entries}} your role can't read",
   "suggestionRun.progress": "Progress",
   "suggestionRun.runActions": "Run actions",
   "suggestionRun.runDeleted": "Run deleted",
@@ -5126,6 +5276,8 @@ export const en = {
   "taxonomyPanel.editTaxonomy": "Edit taxonomy",
   "taxonomyPanel.enterAddsEscCloses": "Enter adds · Esc closes",
   "taxonomyPanel.fieldsUsingThisTaxonomy": "Fields using this taxonomy",
+  "taxonomyPanel.itCantBeDeletedWhileTagged":
+    "It can't be deleted while an entry is tagged with it or a term below it.",
   "taxonomyPanel.moveOutALevel": "Move out a level",
   "taxonomyPanel.moveUnderTheTermAbove": "Move under the term above",
   "taxonomyPanel.name": "Name ({defaultLanguage})",
@@ -5344,6 +5496,7 @@ export const en = {
   "translationReview.suggestion": "{language} · suggestion",
   "translationReview.suggestionsFollowTheGlossarySettingsLocales":
     "Suggestions follow the glossary (Settings → Locales) and the brand kit (Settings → Brand kit). Accept the ones to use; nothing changes until you apply them. Approved translations in the translation memory are used first.",
+  "translationReview.theTextIsSentToTheProvider": "The entry's text is sent to the one picked.",
   "translationReview.theTranslationsWerentRemembered": "The translations weren't remembered",
   "translationReview.translateFromInto": "Translate from {language} into {language2}",
   "translationReview.translateWith": "Translate with",
@@ -5371,6 +5524,8 @@ export const en = {
   "translationsSection.deleteConnector": "Delete connector",
   "translationsSection.deletesTheRememberedTranslationsOfThis":
     "Deletes the remembered translations of this pair of locales",
+  "translationsSection.deletesThisRememberedTranslation":
+    "This deletes the remembered translation.",
   "translationsSection.deletesThisTranslationConnector": "Deletes this translation connector",
   "translationsSection.exportForTranslation": "Export for translation",
   "translationsSection.forget": "Forget",
@@ -5417,6 +5572,8 @@ export const en = {
   "trashPage.itsDraftsPublishedVersionsHistoryAnd":
     "Its drafts, published versions, history and comments are deleted. This can't be undone.",
   "trashPage.moreActionsFor": "More actions for {title}",
+  "trashPage.noneYouCanRead": "None of the latest deleted entries are ones you can read",
+  "trashPage.olderEntriesMayBeMissing": "The list ends here, but the trash may hold older entries.",
   "trashPage.purged": "Purged",
   "trashPage.restore": "Restore {title}",
   "trashPage.restoreAsDraft": "Restore as draft",
@@ -5745,7 +5902,7 @@ export const en = {
     "Add one to rebuild your site, sync a search index or notify a channel when content is published.",
   "webhooksSection.addWebhook": "Add webhook",
   "webhooksSection.addsTheEntrysFieldsInThe":
-    "Adds the entry's fields (in the event's stage) to the event, as data.",
+    "Adds the entry's fields (in the event's stage) to the event, as data, and the text people write: task titles, move comments, variant names and file names.",
   "webhooksSection.anyEvent": "Any event",
   "webhooksSection.anySource": "Any source",
   "webhooksSection.anyStatus": "Any status",
@@ -5754,6 +5911,8 @@ export const en = {
   "webhooksSection.bearer": "Bearer …",
   "webhooksSection.causedBy": "Caused by",
   "webhooksSection.cliListener": "CLI listener",
+  "webhooksSection.contentHidden":
+    "Hidden: what's sent and answered is shown to roles that can read all of the project's content.",
   "webhooksSection.copyTheSecret": "Copy the secret",
   "webhooksSection.couldntDeleteTheWebhook": "Couldn't delete the webhook",
   "webhooksSection.customPayloadTemplate": "Custom payload template",

@@ -76,7 +76,7 @@ Purges made within a second of each other go out together (more than 300 keys be
 
 A failed purge is retried after 10 s, 1 min, 5 min, 30 min and 2 h, then marked failed. **Recent purges** in Settings → Delivery lists the last 20 with their keys and outcome; **Test purge** sends a key nothing carries, to check the targets answer. The purge log keeps a week.
 
-Secrets (the purge secret, the Cloudflare API token) are sealed with the deployment's `ZELTO_ENCRYPTION_KEY` (32+ random characters), like the other secrets Zelto stores, and never shown again.
+Secrets (the purge secret, the Cloudflare API token) are sealed with the deployment's `ZELTO_ENCRYPTION_KEY` (32+ random characters), like the other secrets Zelto stores, and never shown again. The purge secret goes only to the address it was saved for: enter it again when the purge URL's scheme, host or port changes.
 
 Reads for [segments](./VARIANTS.md#caching-and-the-change-feed) (`segments: [...]`, REST `?segments=`) name them in the URL, so each set of segments is cached on its own; they carry the same keys as other reads. Renaming a segment's API ID or deleting a segment purges `e:<envId>`.
 
@@ -92,7 +92,7 @@ Remote data (remote fields and sources) isn't purged when the remote changes: it
 - **Purged** copies are fetched again (`PURGED`). Anything the origin marks `private` or `no-store`, errors, `Set-Cookie` and non-`GET` requests pass straight through (`BYPASS`).
 - Clients' own `If-None-Match` is answered at the edge with `304`.
 
-The cache key is the URL plus the request's `X-Zelto-Project`, `X-Zelto-Environment`, stega and source-map headers, and the token's hash.
+The cache key is the URL plus the request's `X-Zelto-Project`, `X-Zelto-Environment`, `Zelto-Locales`, stega and source-map headers, and the token's hash. The Worker keeps the hash of those headers in a URL parameter of its own, `__zelto_key`: one sent by a caller is dropped, and never reaches Zelto. Every other parameter is passed on as it was sent.
 
 ### Purging across Cloudflare's network
 
@@ -114,6 +114,8 @@ npx wrangler secret put PURGE_SECRET
 # 4. Deploy, and route your API hostname (e.g. api.example.com/*) to the Worker
 npx wrangler deploy
 ```
+
+The Worker isn't deployed with the backend or the Studio: after each Zelto upgrade, run `npx wrangler deploy` in `packages/edge` again, with your own `ORIGIN_URL` and KV id in `wrangler.jsonc`. The secrets stay. `ORIGIN_URL` counts as a host only: every request goes to that host, with the caller's path and query, so leave out any path.
 
 Then in **Settings → Delivery**, set the purge URL to `https://<your Worker host>/__zelto/purge` with the same secret, save, and press **Test purge**. Frontends read through the Worker's host instead of `.convex.site`.
 

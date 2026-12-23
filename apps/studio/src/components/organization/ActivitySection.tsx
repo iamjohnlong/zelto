@@ -99,6 +99,36 @@ const ACTIONS: Record<
     describe: (d, target) =>
       t("activitySection.deprovisioned", { userName: text(d.userName) || target }),
   },
+  "user.scimLink": {
+    get label() {
+      return t("activitySection.accountLinkedToScim");
+    },
+    describe: (_d, target) => t("activitySection.linkedToScim", { target }),
+  },
+  "user.scimUnlink": {
+    get label() {
+      return t("activitySection.accountUnlinkedFromScim");
+    },
+    describe: (_d, target) => t("activitySection.unlinkedFromScim", { target }),
+  },
+  "user.freeUsername": {
+    get label() {
+      return t("activitySection.usernameFreed");
+    },
+    describe: (d) => t("activitySection.freedTheUsername", { from: text(d.from), to: text(d.to) }),
+  },
+  "user.passwordResetLink": {
+    get label() {
+      return t("activitySection.passwordResetLinkCreated");
+    },
+    describe: (_d, target) => t("activitySection.createdAPasswordResetLink", { target }),
+  },
+  "user.passwordReset": {
+    get label() {
+      return t("activitySection.passwordReset");
+    },
+    describe: () => t("activitySection.setANewPasswordWithAResetLink"),
+  },
   "scimToken.create": {
     get label() {
       return t("activitySection.scimTokenCreated");

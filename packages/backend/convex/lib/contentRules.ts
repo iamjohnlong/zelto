@@ -19,12 +19,13 @@ import {
   mergeLocalized,
   rulesAllow,
   type SchemaSnapshot,
+  searchableLocations,
   toApi,
 } from "@zelto/core";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { getInstanceRole } from "./access";
-import { NEUTRAL_LOCALE } from "./entryStore";
+import { getInstanceRole, permissionsOf } from "./access";
+import { getDocument, NEUTRAL_LOCALE } from "./entryStore";
 import type { EntryView } from "./entryView";
 import { fail } from "./errors";
 import { loadSnapshot } from "./snapshot";
@@ -95,9 +96,70 @@ export async function restrictionsOf(
     return role ? roleRestrictions(role) : null;
   }
   const token = await ctx.db.get(principal.tokenId);
+  // An MCP connection is limited like the person who approved it is now.
+  if (token?.oauth) {
+    return await restrictionsOf(ctx, projectId, { kind: "user", userId: token.oauth.userId });
+  }
   if (!token?.roleId) return null;
   const role = await ctx.db.get(token.roleId);
   return role && role.projectId === projectId ? roleRestrictions(role) : DENY_ALL;
+}
+
+/**
+ * Fails when content rules or field access limit `actorId` in the project: for actions that hand
+ * out or move content past both, like a webhook's payloads or making a model public. `what`
+ * completes "Your role is limited to some content, so it can't …".
+ */
+export async function assertUnrestricted(
+  ctx: QueryCtx | MutationCtx,
+  projectId: Id<"projects">,
+  actorId: string,
+  what: string,
+): Promise<void> {
+  if (await restrictionsOf(ctx, projectId, principalOf(actorId))) {
+    fail("FORBIDDEN", `Your role is limited to some content, so it can't ${what}`);
+  }
+}
+
+/**
+ * Whether `actorId` (a member, or `token:<id>`) may read all of the project's content: they have
+ * content:read, neither rules nor field access limit them, and a token reads every stage of its
+ * environment (`environmentId` follows the token's alias).
+ */
+export async function readsEverything(
+  ctx: QueryCtx | MutationCtx,
+  projectId: Id<"projects">,
+  actorId: string,
+): Promise<boolean> {
+  const principal = principalOf(actorId);
+  if (principal.kind === "user") {
+    const permissions = await permissionsOf(ctx, projectId, principal.userId);
+    if (!permissions?.includes("content:read")) return false;
+  } else {
+    const token = await ctx.db.get(principal.tokenId);
+    if (!token?.permissions.includes("content:read")) return false;
+    const environment = await ctx.db.get(token.environmentId);
+    if (!environment?.stages.every((stage) => token.stages.includes(stage.apiId))) return false;
+  }
+  return (await restrictionsOf(ctx, projectId, principal)) === null;
+}
+
+/**
+ * Fails unless `actorId` may read all of the project's content: for setting up a copy of it that
+ * leaves Zelto, like a webhook's payloads or an export. `what` completes "You can't …".
+ */
+export async function assertReadsEverything(
+  ctx: QueryCtx | MutationCtx,
+  projectId: Id<"projects">,
+  actorId: string,
+  what: string,
+): Promise<void> {
+  if (!(await readsEverything(ctx, projectId, actorId))) {
+    fail(
+      "FORBIDDEN",
+      `You can't ${what}: it needs content:read in every stage and a role that isn't limited to some content`,
+    );
+  }
 }
 
 /** The role a restricted member's preview tokens follow; undefined when they aren't restricted. */
@@ -131,6 +193,18 @@ export interface ContentGuard {
   fields(modelId: string): Readonly<Record<string, FieldAccessLevel>>;
   /** `data` (by apiId) without the model's hidden fields. */
   strip(modelId: string, data: ApiData): ApiData;
+  /**
+   * The locales of `chain` content may be read from. The first decides whether the entry can be
+   * read at all (`view`), and its configured fallbacks come with it (docs/PERMISSIONS.md). Any
+   * other locale counts as a read of its own: `dataIn` gives the entry's data read through the
+   * locales it's passed, for rules with conditions (without it those don't hold).
+   */
+  readableChain(
+    action: "read" | "readVersions",
+    chain: readonly string[],
+    target: Pick<GuardTarget, "modelId" | "stage">,
+    dataIn?: (chain: readonly string[]) => ApiData,
+  ): readonly string[];
   /** The entry as the principal may read it: null when they can't, hidden fields left out. */
   view(view: EntryView): EntryView | null;
 }
@@ -142,8 +216,32 @@ const OPEN_GUARD: ContentGuard = {
   allows: () => true,
   fields: () => ({}),
   strip: (_modelId, data) => data,
+  readableChain: (_action, chain) => chain,
   view: (view) => view,
 };
+
+/**
+ * The strictest access set on a field inside the components `field` can hold, at any depth.
+ * Roles limit models' own fields (`checkRoleAccess`); one saved before that was checked limits
+ * the whole field that holds the component, so nothing inside it is shown or overwritten.
+ */
+function componentLimit(
+  field: FieldDef,
+  restrictions: ContentRestrictions,
+  models: ReadonlyMap<string, ModelDef>,
+): FieldAccessLevel | undefined {
+  const inside = new Set<string>();
+  const visit = (holder: FieldDef) => {
+    for (const id of holder.config?.allowedComponentIds ?? []) {
+      if (inside.has(id)) continue;
+      inside.add(id);
+      for (const inner of models.get(id)?.fields ?? []) visit(inner);
+    }
+  };
+  if (restrictions.fieldAccess.length > 0) visit(field);
+  const found = restrictions.fieldAccess.filter((entry) => inside.has(entry.modelId));
+  return found.some((entry) => entry.access === "hidden") ? "hidden" : found[0]?.access;
+}
 
 function compileGuard(
   restrictions: ContentRestrictions,
@@ -157,17 +255,21 @@ function compileGuard(
     let result = levels.get(modelId);
     if (!result) {
       result = {};
-      const model = models.get(modelId);
-      for (const entry of restrictions.fieldAccess) {
-        if (entry.modelId !== modelId) continue;
-        const field = model?.fields.find((candidate) => candidate.id === entry.fieldId);
-        if (field) result[field.apiId] = entry.access;
+      for (const field of models.get(modelId)?.fields ?? []) {
+        const own = restrictions.fieldAccess.find(
+          (entry) => entry.modelId === modelId && entry.fieldId === field.id,
+        )?.access;
+        const inner = own === "hidden" ? undefined : componentLimit(field, restrictions, models);
+        const level = inner === "hidden" ? inner : (own ?? inner);
+        if (level) result[field.apiId] = level;
       }
       levels.set(modelId, result);
     }
     return result;
   };
-  const allows = (action: ContentAction, target: GuardTarget) => {
+  const allows = (action: ContentAction, target: GuardTarget): boolean => {
+    // A version is the entry as it was: reading versions takes reading it, too.
+    if (action === "readVersions" && !allows("read", target)) return false;
     const model = models.get(target.modelId);
     const { data } = target;
     return rulesAllow(restrictions.rules, {
@@ -190,6 +292,27 @@ function compileGuard(
     if (!Object.values(limited).includes("hidden")) return data;
     return Object.fromEntries(Object.entries(data).filter(([key]) => limited[key] !== "hidden"));
   };
+  const fallbacksOf = (locale: string) =>
+    environment.locales.find((candidate) => candidate.code === locale)?.fallbacks ?? [];
+  const readableChain: ContentGuard["readableChain"] = (action, chain, target, dataIn) => {
+    const [first, ...rest] = chain;
+    if (first === undefined || rest.length === 0) return chain;
+    if (
+      !restrictions.rules.some(
+        ({ actions }) => actions.includes("read") || actions.includes(action),
+      )
+    )
+      return chain;
+    const own = fallbacksOf(first);
+    return [
+      first,
+      ...rest.filter(
+        (locale) =>
+          own.includes(locale) ||
+          allows(action, { ...target, locale, data: dataIn?.([locale, ...fallbacksOf(locale)]) }),
+      ),
+    ];
+  };
   return {
     restricted: true,
     limitsRead: restrictions.rules.some((rule) => rule.actions.includes("read")),
@@ -197,6 +320,7 @@ function compileGuard(
     allows,
     fields,
     strip,
+    readableChain,
     view: (view) => {
       const model = byApiId.get(view.modelApiId);
       if (!model) return null;
@@ -222,8 +346,8 @@ export function contentGuard(
   args: {
     environment: Doc<"environments">;
     principal: Principal;
-    /** The environment's schema, when the caller has it already. */
-    snapshot?: SchemaSnapshot | undefined;
+    /** The environment's schema, when the caller has it already, or how it loads it. */
+    snapshot?: SchemaSnapshot | (() => Promise<SchemaSnapshot>) | undefined;
   },
 ): Promise<ContentGuard> {
   const { environment, principal } = args;
@@ -238,7 +362,10 @@ export function contentGuard(
     guard = (async () => {
       const restrictions = await restrictionsOf(ctx, environment.projectId, principal);
       if (!restrictions) return OPEN_GUARD;
-      const snapshot = args.snapshot ?? (await loadSnapshot(ctx, environment._id));
+      const snapshot =
+        typeof args.snapshot === "function"
+          ? await args.snapshot()
+          : (args.snapshot ?? (await loadSnapshot(ctx, environment._id)));
       return compileGuard(restrictions, environment, snapshot);
     })();
     cache.set(key, guard);
@@ -272,8 +399,60 @@ export async function roleGuard(
   return restrictions ? compileGuard(restrictions, environment, snapshot) : OPEN_GUARD;
 }
 
+/** The schema without the fields hidden from the principal, for work that goes by the schema. */
+export function withoutHiddenFields(guard: ContentGuard, snapshot: SchemaSnapshot): SchemaSnapshot {
+  if (!guard.restricted) return snapshot;
+  return {
+    ...snapshot,
+    models: snapshot.models.map((model) => {
+      const limited = guard.fields(model.id);
+      return {
+        ...model,
+        fields: model.fields.filter((field) => limited[field.apiId] !== "hidden"),
+      };
+    }),
+  };
+}
+
+/**
+ * Whether some of the text `model` is searched by (`searchText`, components' and rich text's
+ * included) is hidden from the principal. Matches and similarity are worked out on all of it, so
+ * they'd say something about what's hidden.
+ */
+export function hidesSearchText(
+  guard: ContentGuard | null,
+  model: ModelDef,
+  snapshot: SchemaSnapshot,
+): boolean {
+  if (!guard?.restricted) return false;
+  const limited = guard.fields(model.id);
+  const hidden = model.fields
+    .filter((field) => limited[field.apiId] === "hidden")
+    // Rich text is searched by the components inside it too.
+    .map((field) => (field.type === "richText" ? { ...field, type: "component" as const } : field));
+  const found = searchableLocations({ ...model, fields: hidden }, snapshot);
+  return found.neutral || found.localized;
+}
+
+/**
+ * Fails when one of `fieldIds`, which a table or a saved view filters or sorts on, is hidden from
+ * the principal: which entries match would say what's in it.
+ */
+export function assertFieldsVisible(
+  guard: ContentGuard,
+  model: ModelDef,
+  fieldIds: readonly string[],
+): void {
+  const limited = guard.fields(model.id);
+  if (
+    model.fields.some((field) => fieldIds.includes(field.id) && limited[field.apiId] === "hidden")
+  ) {
+    fail("VALIDATION_FAILED", "You can't sort or filter on a field that's hidden for you");
+  }
+}
+
 /** Fails for an action the rules don't allow: NOT_FOUND for reads, FORBIDDEN otherwise. */
-function deny(
+export function deny(
   action: ContentAction,
   model: ModelDef | undefined,
   target: { locale?: string | undefined; stage?: string | undefined },
@@ -327,12 +506,74 @@ export async function assertContentAccess(
   }
 }
 
+/** One problem of a value: its path by apiId, a code and a message. */
+export interface ValidationIssue {
+  path: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * Validation problems as the principal may see them: what's wrong with a value hidden from them,
+ * or in a locale they can't read, is only said to exist, without its field or message (which can
+ * quote it). `given`: the fields they sent themselves, whose problems they're told anyway.
+ */
+export function visibleIssues(
+  guard: ContentGuard,
+  model: ModelDef,
+  found: readonly ValidationIssue[],
+  options: { readable?: boolean; given?: Readonly<Record<string, unknown>> } = {},
+): ValidationIssue[] {
+  const { readable = true, given = {} } = options;
+  if (!guard.restricted) return [...found];
+  const limited = guard.fields(model.id);
+  const shown: ValidationIssue[] = [];
+  for (const issue of found) {
+    const field = issue.path.split(/[.[]/)[0] ?? "";
+    if (limited[field] !== "hidden" && (readable || field in given)) shown.push(issue);
+    else if (!shown.some(({ code }) => code === HIDDEN_ISSUE.code)) shown.push(HIDDEN_ISSUE);
+  }
+  return shown;
+}
+
+const HIDDEN_ISSUE: ValidationIssue = {
+  path: "",
+  code: "hidden",
+  message: "A value your role can't see isn't valid: ask someone who can to fix it",
+};
+
+/**
+ * A draft edit's values without the empty ones of fields hidden from `userId`: a form or an
+ * import that fills in what it wasn't given isn't clearing them. `assertCanEdit` refuses any
+ * other value for a hidden field.
+ */
+export async function withoutHiddenBlanks(
+  ctx: MutationCtx,
+  args: {
+    environment: Doc<"environments">;
+    userId: string;
+    snapshot: SchemaSnapshot;
+    model: ModelDef;
+    input: Record<string, unknown>;
+  },
+): Promise<Record<string, unknown>> {
+  const guard = await actorGuard(ctx, args.environment, args.userId, args.snapshot);
+  const limited = guard.fields(args.model.id);
+  if (!Object.values(limited).includes("hidden")) return args.input;
+  return Object.fromEntries(
+    Object.entries(args.input).filter(
+      ([apiId, value]) => limited[apiId] !== "hidden" || !isMissingValue(value),
+    ),
+  );
+}
+
 /**
  * A draft edit's checks (lib/entryWrites.ts): the rules for `action` on the entry as it is in
  * `locale` (`before`, when that locale exists) and as the edit leaves it (`after`), and field
  * access for every field `input` changes. `current` is what the fields hold now (null when
  * creating: fields then start from their initial values, and sending one empty, as forms do for
- * untouched fields, doesn't count as changing it).
+ * untouched fields, doesn't count as changing it). A hidden field takes no value at all in an
+ * edit, not even the one it holds: accepting it would confirm it.
  */
 export async function assertCanEdit(
   ctx: MutationCtx,
@@ -364,7 +605,8 @@ export async function assertCanEdit(
     const field = model.fields.find((candidate) => candidate.apiId === apiId);
     const was = args.current ? args.current[apiId] : field?.initialValue;
     const empty = isMissingValue(value) && (!args.current || isMissingValue(was));
-    if (empty || isDeepEqual(value, was)) continue;
+    const confirms = args.current !== null && level === "hidden" && !isMissingValue(value);
+    if (empty || (!confirms && isDeepEqual(value, was))) continue;
     fail(
       "FORBIDDEN",
       `Your role can't change ${field?.displayName ?? apiId}: it's ${level === "hidden" ? "hidden" : "read-only"} for you`,
@@ -376,37 +618,59 @@ export async function assertCanEdit(
 /**
  * Publishing, unpublishing or deleting (lib/entryWrites.ts): the rules must allow `action` in
  * every locale it touches, each judged on that locale's content. Publish reads the DRAFT,
- * unpublish the stage it removes from, delete every DRAFT locale.
+ * unpublish the stage it removes from, delete every DRAFT locale. An update of what the locales
+ * share outside the fields (the entry's place in a tree, its variants' segments) reads every
+ * DRAFT locale too. When `locales` names none the entry has there, every locale is judged; an
+ * entry with only shared values is judged on those.
  */
-export async function assertCanActOnEntry(
-  ctx: MutationCtx,
-  args: {
-    entry: Doc<"entries">;
-    environment: Doc<"environments">;
-    userId: string;
-    action: "publish" | "unpublish" | "delete";
-    stage?: string | undefined;
-    locales?: string[] | undefined;
-  },
-): Promise<void> {
+export async function assertCanActOnEntry(ctx: MutationCtx, args: EntryAction): Promise<void> {
+  const refused = await refusedAction(ctx, args);
+  if (refused) deny(args.action, refused.model, { locale: refused.locale, stage: args.stage });
+}
+
+/** `assertCanActOnEntry` as an answer: whether the rules allow the action. */
+export const canActOnEntry = async (
+  ctx: QueryCtx | MutationCtx,
+  args: EntryAction,
+): Promise<boolean> => (await refusedAction(ctx, args)) === null;
+
+interface EntryAction {
+  entry: Doc<"entries">;
+  environment: Doc<"environments">;
+  userId: string;
+  action: "update" | "publish" | "unpublish" | "delete";
+  stage?: string | undefined;
+  locales?: string[] | undefined;
+}
+
+/** Where the rules refuse an action on an entry: its model and the first such locale, or null. */
+async function refusedAction(
+  ctx: QueryCtx | MutationCtx,
+  args: EntryAction,
+): Promise<{ model: ModelDef | undefined; locale: string | undefined } | null> {
   const { entry, action, stage } = args;
   const guard = await actorGuard(ctx, args.environment, args.userId);
-  if (!guard.restricted || !guard.snapshot) return;
+  if (!guard.restricted || !guard.snapshot) return null;
   const { snapshot } = guard;
   const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
-  if (!model) return;
   const docStage = action === "unpublish" && stage ? stage : "DRAFT";
-  for (const { locale, data } of await localeData(ctx, {
-    entry,
-    model,
-    snapshot,
-    stage: docStage,
-  })) {
-    if (args.locales && !args.locales.includes(locale)) continue;
-    if (!guard.allows(action, { modelId: model.id, locale, stage, data })) {
-      deny(action, model, { locale, stage });
+  const staged = model ? await localeData(ctx, { entry, model, snapshot, stage: docStage }) : [];
+  const named = staged.filter(({ locale }) => args.locales?.includes(locale));
+  const judged: { locale?: string; data?: ApiData }[] = named.length > 0 ? named : staged;
+  if (judged.length === 0) {
+    const shared = await getDocument(ctx, entry._id, docStage, NEUTRAL_LOCALE);
+    judged.push(
+      model && shared
+        ? { data: toApi(model, snapshot, mergeLocalized(model, snapshot, shared.data, [])) }
+        : {},
+    );
+  }
+  for (const { locale, data } of judged) {
+    if (!guard.allows(action, { modelId: entry.modelId, locale, stage, data })) {
+      return { model, locale };
     }
   }
+  return null;
 }
 
 /**
@@ -488,6 +752,56 @@ export async function assertEntryAccess(
   if (args.field && model && guard.fields(model.id)[args.field] === "hidden") {
     fail("NOT_FOUND", `No field "${args.field}"`);
   }
+}
+
+/**
+ * Whether the guard lets the caller read the entry in one of `stages`, in some locale. An entry's
+ * history takes this too: its versions are only for those who can read what it is now.
+ */
+export async function readsEntryIn(
+  ctx: QueryCtx | MutationCtx,
+  guard: ContentGuard,
+  entry: Doc<"entries">,
+  stages: Iterable<string>,
+): Promise<boolean> {
+  if (!guard.limitsRead) return true;
+  for (const stage of new Set(stages)) {
+    const locales = await allowedLocales(ctx, guard, { entry, action: "read", stage });
+    if (locales?.length !== 0) return true;
+  }
+  return false;
+}
+
+/**
+ * `assertEntryAccess` for reading, as an answer: whether the guard allows it. The draft is read
+ * only when rules limit reading; `draft` loads it, for callers who ask for several people.
+ */
+export async function canReadEntry(
+  ctx: QueryCtx | MutationCtx,
+  guard: ContentGuard,
+  args: {
+    entry: Doc<"entries">;
+    field?: string | undefined;
+    draft?:
+      | ((
+          model: ModelDef,
+          snapshot: SchemaSnapshot,
+        ) => Promise<{ locale: string; data: ApiData }[]>)
+      | undefined;
+  },
+): Promise<boolean> {
+  const { entry } = args;
+  if (args.field && guard.fields(entry.modelId)[args.field] === "hidden") return false;
+  const { snapshot } = guard;
+  if (!guard.limitsRead || !snapshot) return true;
+  const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
+  if (!model) return false;
+  const stage = "DRAFT";
+  const draft = await (args.draft?.(model, snapshot) ??
+    localeData(ctx, { entry, model, snapshot, stage }));
+  return draft.some(({ locale, data }) =>
+    guard.allows("read", { modelId: model.id, locale, stage, data }),
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -629,6 +943,12 @@ export async function checkRoleAccess(
     const model = catalog.models.get(entry.modelId);
     const field = model?.fields.find((candidate) => candidate.id === entry.fieldId);
     if (!model || !field) invalid("Field access names a field that doesn't exist", "fieldAccess");
+    if (model.kind === "component") {
+      invalid(
+        `${model.apiId}.${field.apiId} is inside a component: limit the fields that hold ${model.apiId} instead`,
+        "fieldAccess",
+      );
+    }
     const key = `${entry.modelId}|${entry.fieldId}`;
     if (seen.has(key)) invalid(`${model.apiId}.${field.apiId} is listed twice`, "fieldAccess");
     seen.add(key);

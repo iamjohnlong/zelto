@@ -11,7 +11,10 @@ import {
 } from "@zelto/core";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { fileRefOf, fileUrl, r2 } from "./assetStorage";
+import { fileRefOf, fileUrl, r2PublicUrl } from "./assetStorage";
+import { usedOutsideDraft } from "./assetUsage";
+import { isInlineSafe, opensAsPage } from "./fileHeaders";
+import { bucketOf, isPrivateKey } from "./s3Multipart";
 
 /**
  * Asset URLs in API output and the Studio (docs/ASSETS.md).
@@ -232,16 +235,7 @@ export async function isPubliclyServable(
 ): Promise<boolean> {
   if (asset.visibility === undefined || asset.visibility === "public") return true;
   if (asset.visibility === "private") return false;
-  const usedOutsideDraft = async (range: "before" | "after") =>
-    await ctx.db
-      .query("assetUsages")
-      .withIndex("by_asset", (q) =>
-        range === "before"
-          ? q.eq("assetId", asset._id).lt("stage", "DRAFT")
-          : q.eq("assetId", asset._id).gt("stage", "DRAFT"),
-      )
-      .first();
-  return Boolean((await usedOutsideDraft("before")) ?? (await usedOutsideDraft("after")));
+  return await usedOutsideDraft(ctx, asset._id);
 }
 
 /**
@@ -273,6 +267,39 @@ export async function assetFileUrl(
 }
 
 /**
+ * The URL the Studio shows an asset's file from, or null while it's withheld: a public asset's
+ * storage URL (its stable URL for a type that must arrive as a download), a signed URL for any
+ * other. A storage URL never expires, so an asset that isn't public never gets one, even while
+ * published content makes its file public. The stable URL is cached for minutes: `v`, the start
+ * of the file's hash, makes a new URL when the file is replaced.
+ */
+export async function studioFileUrl(ctx: QueryCtx, asset: Doc<"assets">): Promise<string | null> {
+  if (fileWithheld(asset)) return null;
+  if ((asset.visibility ?? "public") !== "public") return await signedAssetUrl(ctx, asset);
+  if (!isInlineSafe(asset.mimeType)) {
+    return `${stableAssetUrl(asset)}?v=${encodeURIComponent(asset.sha256.slice(0, 12))}`;
+  }
+  return await fileUrl(ctx, fileRefOf(asset), { public: true });
+}
+
+/**
+ * The URL of a theme's logo or favicon, or null without one. An SVG goes through a route that
+ * sends the headers keeping it from running as a page (lib/assetsHttp.ts); `v`, its hash, is
+ * what lets the route serve it.
+ */
+export async function themeImageUrl(
+  ctx: QueryCtx,
+  theme: Doc<"branding"> | null,
+  kind: "logo" | "favicon",
+): Promise<string | null> {
+  const storageId = kind === "logo" ? theme?.logoStorageId : theme?.faviconStorageId;
+  const file = storageId ? await ctx.db.system.get("_storage", storageId) : null;
+  if (!theme || !file) return null;
+  if (!opensAsPage(file.contentType)) return await ctx.storage.getUrl(file._id);
+  return `${siteUrl()}/branding/${theme._id}/${kind}?v=${encodeURIComponent(file.sha256)}`;
+}
+
+/**
  * Whether an asset's file is held back: an image whose location check (AST-02) hasn't finished
  * or failed. Its file may still carry a location, so no URL to it is given or served.
  */
@@ -280,10 +307,12 @@ export const fileWithheld = (asset: Pick<Doc<"assets">, "locationCheck">) =>
   asset.locationCheck !== undefined;
 
 /**
- * Where imgproxy fetches a public original. Convex storage: the storage URL, its origin
- * replaced by `IMGPROXY_SOURCE_URL` when set. R2: the bucket's public URL (`R2_PUBLIC_URL`),
- * else `s3://bucket/key` when imgproxy reads the bucket itself (`IMGPROXY_USE_S3=true`, set on
- * both), else the stable URL, which redirects to a fresh presigned URL.
+ * Where imgproxy fetches a publicly served original. Convex storage: the storage URL, its origin
+ * replaced by `IMGPROXY_SOURCE_URL` when set. R2: the bucket's public URL (`R2_PUBLIC_URL`) for
+ * files in the main bucket, else `s3://bucket/key` when imgproxy reads the buckets itself
+ * (`IMGPROXY_USE_S3=true`, set on both). Anything else, and every asset that isn't public but is
+ * served while published content uses it: the stable URL, which stops working when that ends,
+ * where the imgproxy URL itself never expires.
  */
 async function imgproxySource(
   ctx: QueryCtx,
@@ -296,21 +325,28 @@ async function imgproxySource(
     const stable = stableAssetUrl(asset);
     return origin ? `${origin}${stable.slice(siteUrl().length)}` : stable;
   };
+  if ((asset.visibility ?? "public") !== "public") return viaSite();
   if ("storageId" in ref) {
     const original = await ctx.storage.getUrl(ref.storageId);
     if (!original) return viaSite();
     return sourceUrl ? `${sourceUrl.replace(/\/$/, "")}${new URL(original).pathname}` : original;
   }
-  if (process.env.R2_PUBLIC_URL) return (await fileUrl(ctx, ref, { public: true })) ?? viaSite();
-  if (process.env.IMGPROXY_USE_S3 === "true") return `s3://${r2().config.bucket}/${ref.objectKey}`;
+  if (r2PublicUrl() && !isPrivateKey(ref.objectKey)) {
+    return (await fileUrl(ctx, ref, { public: true })) ?? viaSite();
+  }
+  if (process.env.IMGPROXY_USE_S3 === "true") {
+    return `s3://${bucketOf(ref.objectKey)}/${ref.objectKey}`;
+  }
   return viaSite();
 }
 
 /**
- * Where a verified signed request with a transform goes: imgproxy, fetching the original
- * through a short-lived signed URL (`IMGPROXY_SITE_SOURCE_URL` replaces the site's origin, for
- * an imgproxy that reaches the deployment under another name). Null without imgproxy, or when
- * the original is over the transform limits.
+ * Where the asset route fetches the image of a verified signed request with a transform:
+ * imgproxy (at `IMGPROXY_INTERNAL_URL` when the deployment reaches it under another name), which
+ * reads the original through a short-lived signed URL (`IMGPROXY_SITE_SOURCE_URL` replaces the
+ * site's origin, for an imgproxy that reaches the deployment under another name). The URL holds
+ * that signed URL, so it never leaves the server. Null without imgproxy, or when the original is
+ * over the transform limits.
  */
 export async function privateTransformUrl(
   ctx: QueryCtx,
@@ -325,5 +361,8 @@ export async function privateTransformUrl(
   if (!source) return null;
   const origin = process.env.IMGPROXY_SITE_SOURCE_URL?.replace(/\/$/, "");
   const fetched = origin ? `${origin}${source.slice(siteUrl().length)}` : source;
-  return await signImgproxyPath(settings, imgproxyPath(fetched, transform, asset.focalPoint));
+  return await signImgproxyPath(
+    { ...settings, baseUrl: process.env.IMGPROXY_INTERNAL_URL || settings.baseUrl },
+    imgproxyPath(fetched, transform, asset.focalPoint),
+  );
 }

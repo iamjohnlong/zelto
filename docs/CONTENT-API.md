@@ -5,8 +5,8 @@ Every environment serves its content over GraphQL. The schema is generated from 
 ## Endpoint and tokens
 
 - **Endpoint:** `POST {CONVEX_SITE_URL}/graphql` (the Studio shows the full URL under **Settings → API tokens**). `GET` with `query`, `variables` and `operationName` URL parameters works too.
-- **Token:** create one under **Settings → API tokens** and send it as `Authorization: Bearer zlt_…`. A token belongs to one environment, reads the stages it's given, and can create, update, delete or publish content when it has those permissions. The secret is shown once; the Studio keeps only its first characters. Revoking a token takes effect immediately. A token can also follow a custom role's [content rules and field access](./PERMISSIONS.md): entries it can't read are left out of results (so a page can come back short), and hidden fields are `null` in GraphQL and absent from REST.
-- **IP allowlist:** a token can be limited to IPv4/IPv6 addresses and CIDR ranges (**⋯ → Restrict IP addresses…**). Requests from elsewhere answer 403 `IP_NOT_ALLOWED`, and such a token can't run live queries. See [MANAGEMENT-API.md](./MANAGEMENT-API.md#ip-allowlists) for which client address counts behind proxies. Tokens are also created, listed and revoked over the [Management API](./MANAGEMENT-API.md).
+- **Token:** create one under **Settings → API tokens** and send it as `Authorization: Bearer zlt_…`. A token belongs to one environment, reads the stages it's given, and can create, update, delete or publish content when it has those permissions. Everything that creates, changes, deletes or publishes entries works on the draft, so it takes a token that reads `DRAFT`. It publishes only to stages it reads and its creator could [publish to](./PUBLISHING.md#stage-permissions). The secret is shown once; the Studio keeps only its first characters. Revoking a token takes effect immediately. A token can also follow a custom role's [content rules and field access](./PERMISSIONS.md): entries it can't read are left out of results (so a page can come back short), and hidden fields are `null` in GraphQL and absent from REST.
+- **IP allowlist:** a token can be limited to IPv4/IPv6 addresses and CIDR ranges (**⋯ → Restrict IP addresses…**). Requests from elsewhere answer 403 `IP_NOT_ALLOWED`, and such a token can't run live queries or read the change feed with `@zelto/client`'s `changes()`; use `GET /rest/v1/changes` instead. See [MANAGEMENT-API.md](./MANAGEMENT-API.md#ip-allowlists) for which client address counts behind proxies. Tokens are also created, listed and revoked over the [Management API](./MANAGEMENT-API.md).
 - **Aliases:** a token can follow an environment alias such as `production` instead of one environment; it then reads whatever environment the alias points at, also after a promotion or roll back. See [Environments](./ENVIRONMENTS.md#aliases-and-promotion).
 - **CORS:** any origin may call the API; it never uses cookies.
 
@@ -21,7 +21,7 @@ curl "$CONVEX_SITE_URL/graphql" \
 
 ## Public access without a token
 
-Under **Settings → Public API**, someone with _Change settings_ can make models of an environment readable by anyone, each in the stages chosen (usually PUBLISHED only). A request without a token names the project by its slug, and optionally the environment by API ID or [alias](./ENVIRONMENTS.md#aliases-and-promotion) (the primary one otherwise), as URL parameters or headers:
+Under **Settings → Public API**, someone with _Change settings_ and _Read content_ (and no [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up)) can make models of an environment readable by anyone, each in the stages chosen (usually PUBLISHED only). A request without a token names the project by its slug, and optionally the environment by API ID or [alias](./ENVIRONMENTS.md#aliases-and-promotion) (the primary one otherwise), as URL parameters or headers:
 
 ```bash
 curl "$CONVEX_SITE_URL/graphql?project=demo&environment=main" \
@@ -35,14 +35,15 @@ Such a request is read-only. Its GraphQL schema and OpenAPI document contain onl
 
 ## Limits
 
-Every GraphQL, REST and MCP request counts against a rate limit: its token's, or for public requests its client IP's (`CF-Connecting-IP`, `X-Real-IP`, or the last `X-Forwarded-For` entry, which the proxy in front of the deployment adds). Past the limit the API answers HTTP **429** with a `Retry-After` header (seconds) and the code `RATE_LIMITED`. GraphQL requests also have a size cap (HTTP 413, `REQUEST_TOO_LARGE`) and a nesting cap (HTTP 400, `QUERY_TOO_DEEP`; introspection fields don't count). Each limit is an environment variable of the Convex deployment (`npx convex env set NAME value`), read on every request:
+Every GraphQL, REST and MCP request (each message of an [MCP](./MCP.md) batch) counts against a rate limit: its token's, or for public requests its client IP's (`CF-Connecting-IP`, `X-Real-IP`, or the last `X-Forwarded-For` entry, which the proxy in front of the deployment adds). Past the limit the API answers HTTP **429** with a `Retry-After` header (seconds) and the code `RATE_LIMITED`. GraphQL requests also have a size cap (HTTP 413, `REQUEST_TOO_LARGE`) and a nesting cap (HTTP 400, `QUERY_TOO_DEEP`; introspection fields don't count). Each limit is an environment variable of the Convex deployment (`npx convex env set NAME value`), read on every request:
 
-| Variable                  | Default  | Meaning                                                                                                         |
-| ------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
-| `ZELTO_RATE_LIMIT_TOKEN`  | `600`    | Requests per minute per API token (a token bucket: up to a minute's worth at once). `0` turns it off.           |
-| `ZELTO_RATE_LIMIT_PUBLIC` | `120`    | Requests per minute per client IP without a token. `0` turns it off.                                            |
-| `ZELTO_MAX_REQUEST_BYTES` | `100000` | The largest GraphQL request: the POST body, or the GET URL. `0` turns it off.                                   |
-| `ZELTO_GRAPHQL_MAX_DEPTH` | `10`     | How deeply a query may nest fields (`posts { author { name } }` is 3), through fragments too. `0` turns it off. |
+| Variable                           | Default  | Meaning                                                                                                                                                                              |
+| ---------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ZELTO_RATE_LIMIT_TOKEN`           | `600`    | Requests per minute per API token (a token bucket: up to a minute's worth at once). `0` turns it off.                                                                                |
+| `ZELTO_RATE_LIMIT_PUBLIC`          | `120`    | Requests per minute per client IP without a token. `0` turns it off.                                                                                                                 |
+| `ZELTO_RATE_LIMIT_PUBLIC_SEMANTIC` | `60`     | [Semantic search](./SEMANTIC-SEARCH.md#costs-and-limits) lookups per minute per client IP without a token, and ten times that for all addresses per environment. `0` turns both off. |
+| `ZELTO_MAX_REQUEST_BYTES`          | `100000` | The largest GraphQL request: the POST body, or the GET URL. `0` turns it off.                                                                                                        |
+| `ZELTO_GRAPHQL_MAX_DEPTH`          | `10`     | How deeply a query may nest fields (`posts { author { name } }` is 3), through fragments too. `0` turns it off.                                                                      |
 
 Sign-in attempts are limited per user by Convex Auth's password component (5 attempts, then one a minute); the Studio shows `RATE_LIMITED` with the wait.
 
@@ -64,7 +65,7 @@ A singleton `Settings` gets one field, `settings(stage, locales, release)`.
 
 - **`release`** reads the stage as it will be once that release runs (the [release perspective](./PUBLISHING.md#release-perspective)): its publishes read from the draft, its unpublishes are hidden. It needs a token that can read `DRAFT`.
 - **`stage`** defaults to the token's default stage: `DRAFT` for preview tokens, `PUBLISHED` otherwise. The token must be allowed to read the stage. The `Stage` enum lists every stage of the environment, custom stages like `QA` included (see [Stages](./PUBLISHING.md#stages)).
-- **`locales`** is the fallback chain, e.g. `locales: [de, en]`; a localized field takes its value from the first locale that has one. Without it, the `Zelto-Locales` request header's chain is read (`Zelto-Locales: de, en`), else the environment's default locale and its fallbacks. Locale codes with `-` are written with `_` (`pt_BR`); the header takes either form, and an unknown code there answers 400 `BAD_REQUEST`.
+- **`locales`** is the fallback chain, e.g. `locales: [de, en]`; a localized field takes its value from the first locale that has one. Without it, the `Zelto-Locales` request header's chain is read (`Zelto-Locales: de, en`), else the environment's default locale and its fallbacks. Locale codes with `-` are written with `_` (`pt_BR`); the header takes either form, and an unknown code there answers 400 `BAD_REQUEST`. A token whose role limits reading skips the locales of the chain that [it can't read](./PERMISSIONS.md#content-rules).
 - **`first`** defaults to 25 and is capped at 100; `skip + first` can't exceed 1,000. **`last`** takes the last entries instead (not together with `first`), and **`after`** / **`before`** take cursors (see [Pagination](#pagination-and-connections)).
 - **`orderBy`** takes `createdAt`, `updatedAt`, `publishedAt` or any filterable field, with `_ASC` or `_DESC`. The default is `updatedAt_DESC`, or with a [`_search`](#filters) filter the best matches first.
 - **`segments`** (once a model has [variants](./VARIANTS.md)) is the reader's segments by API ID, most specific first: entries with a published variant for one of them show its values. Entries of models with variants also have `variant` (the variant shown) and `variants(segments:)`.
@@ -101,10 +102,10 @@ A singleton `Settings` gets one field, `settings(stage, locales, release)`.
 - Page forwards with `first` and `after: pageInfo.endCursor`, backwards with `last` and `before: pageInfo.startCursor`. `skip` counts from the cursor. A page knows whether entries lie on both sides of it.
 - **Cursors are opaque** and belong to the query that made them (the model and its `orderBy`; another order answers `BAD_REQUEST`). They mark a position in the order rather than an offset, so a cursor stays valid when entries around it are published, unpublished or deleted: the next page starts after where the cursor's entry was. They're plain strings in the URL, so GET requests with cursors are cached like any other (see [Caching](./CACHING.md)).
 - **Without filters**, ordered by `updatedAt` or by a filterable field that isn't localized, pages read straight from the index, so cursors page through any number of entries, past the 1,000 that `skip` reaches. With filters, other orders or a `release`, the matches (up to 1,000, as for every filtered read) are sorted and the cursor is a place in that order. With `_search` and no `orderBy`, the cursor follows the relevance order.
-- **Short pages.** Entries the token can't read ([content rules](./PERMISSIONS.md)) are skipped, and a page reads at most 1,000 index rows. Past that it comes back short, even empty, with `hasNextPage` (`hasPreviousPage` going backwards) and a cursor to go on from.
+- **Short pages.** Entries the token can't read ([content rules](./PERMISSIONS.md)) are passed over before `skip` and `first` count, and a page reads at most 1,000 index rows (`posts(first, skip)` checks at most 1,000 entries, and may come back short too). Past that it comes back short, even empty, with `hasNextPage` (`hasPreviousPage` going backwards) and a cursor to go on from. That cursor stops working (`BAD_REQUEST`) once the entry the page stopped at changes: start the list again.
 - **`aggregate { count }`** counts the entries matching `where` (paging aside), only the ones the token can read. It's exact up to 1,000; past that it reads 1,000 and `capped` is true. It's computed only when asked for.
 
-Every entry has `id`, `createdAt`, `updatedAt`, `publishedAt`, `stage`, `locale`, `localizations` and `documentInStages`, plus its fields:
+Every entry has `id`, `createdAt`, `updatedAt`, `publishedAt`, `stage`, `locale`, `localizations` and `documentInStages` (of the stages the caller reads), plus its fields:
 
 | Field type                                     | GraphQL type                                                                                                                                                                         |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -250,6 +251,8 @@ npx convex env set IMGPROXY_SALT $SALT    # hex
 # IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES=true).
 npx convex env set IMGPROXY_SOURCE_URL http://host.docker.internal:3210
 ```
+
+Transforms of private images don't show imgproxy's address: the deployment fetches them itself. Set `IMGPROXY_INTERNAL_URL` and `IMGPROXY_SITE_SOURCE_URL` when the two reach each other under other names ([Assets](./ASSETS.md#private-assets)).
 
 Without these settings, and for SVGs and files that aren't images, `url` returns the original file whatever the transform. Signed URLs can't be altered: imgproxy answers 403 to a changed size.
 
@@ -418,6 +421,8 @@ const roles = draft.fields.roles.map((role) => ({
 // same ids: same items
 await zelto.content.upsert("siteSettings", { roles }, { locale: "en" });
 ```
+
+Writes answer the entry. A token without `content:read` gets only its id: `{ "data": { "id": "…" } }`. (GraphQL takes `content:read` for every request.)
 
 Publishing answers the entry in the target stage and `"unchanged"`: `true` when the stage already held exactly the draft's content (its shared fields and each published locale), in which case nothing is written, no version or revision is made and no `entry.publish` webhook fires. A changed draft, a locale not yet in the stage, or a first publish answers `false`.
 
@@ -688,7 +693,7 @@ curl "$CONVEX_SITE_URL/rest/v1/changes?since=$CURSOR" \
 - **Ordering.** Changes are numbered per environment in the order their writes committed, with no gaps: every change takes the next number from one counter row in the same transaction as the write. Convex runs writes serializably, so two writes that take a number at once conflict and one of them retries; a reader at number N has therefore seen every change before N. The cost is that content writes in one environment serialize on that row, so an environment's write throughput is bounded by how fast single-row commits go (hundreds per second), however many writers there are.
 - **Retention.** Changes are kept for 30 days (the `ZELTO_CHANGES_RETENTION_DAYS` deployment variable changes it) and purged hourly. A cursor older than that answers `CURSOR_EXPIRED` (HTTP 410): sync everything again, then read on from the cursor of a request without `since`. A cursor is tied to its environment, so after an alias is promoted to another environment an alias-scoped token's old cursor answers `CURSOR_EXPIRED` too.
 - **GraphQL** has the same feed as `changes(since: String, first: Int)`, returning `{ changes { cursor type action id model stages locales at } cursor hasMore }` (tokens and the playground; not public requests). As a live query it updates when changes arrive.
-- **JavaScript:** `@zelto/client` reads it as an async iterator.
+- **JavaScript:** `@zelto/client` reads it as an async iterator. A token with an [IP allowlist](./MANAGEMENT-API.md#ip-allowlists) answers `IP_NOT_ALLOWED` there; use the REST endpoint.
 
 ```ts
 for await (const change of zelto.changes({ since: savedCursor })) {
@@ -737,6 +742,8 @@ The playground's **Schema** panel has an **Endpoints** menu that copies these UR
 
 `{token}` is a **preview token**: an API token that can read every stage, defaults to `DRAFT` and expires. Use it in place of the site's own token for that visit, and the site's queries return drafts without changes. With the live client, saving a draft in the Studio updates the page at once.
 
+Adding a URL takes _Change settings_. Adding one with `{token}` or a field in it, or giving it another address, also takes _Read content_ and a role without [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up); an API token must read every stage too.
+
 - The entry editor's **Preview** opens the URL in a sheet that slides up from the bottom, sized as a desktop, tablet or phone. At half height the editor above stays usable, so you can edit, save and watch the page change; drag the sheet or press its handle to fill the screen. Its token lasts two hours and is renewed while the preview is open.
 - **Share** copies a link with its own token, valid for an hour, a day or a week, for people without a Studio account. Active links are listed under **Settings → Previews**, where their creator or a project admin can revoke them.
 
@@ -755,7 +762,7 @@ Preview tokens don't appear under API tokens. Expired ones are deleted every hou
 **Run as.** Requests run as one of three identities, and the picker shows what the chosen one may do:
 
 - **You**: your Studio session, over the WebSocket. Every stage is readable, query results update as content changes, and mutations run once with your role's permissions. Content GraphQL only: the Management and REST APIs take API tokens, not sessions.
-- **API token**: over HTTP, exactly as a client would. Paste a token (it stays in the tab's memory), or create a **temporary token** on the spot: choose a scope (read published content, read every stage, read and write content, or everything you can do, for the Management API) and an expiry from 15 minutes to 24 hours. Creating one takes _Change settings_, like every token, and it never holds more than your own role does. It's an ordinary API token: listed and revocable under Settings → API tokens, recorded in the audit log, and deleted once expired. Existing tokens can't be picked from a list, because their secrets are stored hashed.
+- **API token**: over HTTP, exactly as a client would. Paste a token (it stays in the tab's memory), or create a **temporary token** on the spot: choose a scope (read published content, read every stage, read and write content, or everything you can do, for the Management API) and an expiry from 15 minutes to 24 hours. Creating one takes _Change settings_, like every token, and it never holds more than your own role does. It's an ordinary API token: listed and revocable under Settings → API tokens, recorded in the audit log, and deleted once expired. You can have 10 at once in a project: one more ends the oldest. They end when your role in the project changes. Existing tokens can't be picked from a list, because their secrets are stored hashed.
 - **Public**: over HTTP without a token, limited to what the environment [makes public](#public-access-without-a-token); the schema and docs shrink to match.
 
 **Read context.** The controls beside the identity set what a Content API read asks for, as the argument or header the API takes: the **environment or alias** (your session reads it directly; public requests send `X-Zelto-Environment`; a token always reads its own), the **stage**, **segments** and **release perspective** (added as `stage`, `segments` and `release` arguments to root fields that don't set them; `stage` and `segments` parameters in the REST console), the **locale chain** (the `Zelto-Locales` header) and **stega** (`X-Zelto-Stega`, GraphQL reads with a token or as you).

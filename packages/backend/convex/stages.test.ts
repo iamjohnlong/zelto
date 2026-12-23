@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addMember,
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
@@ -9,7 +11,7 @@ import {
   setupProject,
   signUp,
 } from "../test/setup";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
 beforeEach(() => vi.useFakeTimers());
@@ -200,7 +202,7 @@ describe("custom stages", () => {
 
     expect(await request("{ posts(stage: QA) { title stage documentInStages } }")).toEqual({
       data: {
-        posts: [{ title: "Review me", stage: "QA", documentInStages: ["DRAFT", "QA"] }],
+        posts: [{ title: "Review me", stage: "QA", documentInStages: ["QA"] }],
       },
     });
     const denied = await request("{ posts(stage: PUBLISHED) { title } }");
@@ -332,6 +334,242 @@ describe("custom stages", () => {
     expect(
       await owner.query(api.entries.get, { entryId, stage: "DRAFT", locale: "en" }),
     ).toMatchObject({ documentInStages: ["DRAFT"] });
+  });
+
+  it("are deleted with their entries only by who could unpublish all of them", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, post } = await setupStages(t);
+    const entryId = await post("Kept", "kept");
+    await owner.mutation(api.entries.publish, { entryId, toStage: "QA" });
+    const settings = ["content:read", "settings:read", "settings:write"];
+    const publishing = [...settings, "content:publish"];
+    const as = async (name: string, limits: Parameters<typeof addRoleMember>[4]) => {
+      const client = await addRoleMember(t, owner, projectId, name, limits);
+      const remove = (apiId: string) =>
+        client.mutation(api.stages.remove, { environmentId, apiId, confirm: true });
+      return { remove };
+    };
+    const admin = await as("settings-only", { permissions: settings });
+    const live = await as("live-only", { permissions: publishing, publishStages: ["PUBLISHED"] });
+    const posts = await as("posts-only", {
+      permissions: publishing,
+      contentRules: [{ actions: ["unpublish"], modelIds: [postModel.id] }],
+    });
+    for (const { remove } of [admin, live, posts]) {
+      expect(await errorCode(remove("QA"))).toBe("FORBIDDEN");
+    }
+    // An empty stage is a setting like any other.
+    await owner.mutation(api.stages.create, {
+      environmentId,
+      apiId: "EMPTY",
+      displayName: "Empty",
+      color: "#2563eb",
+    });
+    await admin.remove("EMPTY");
+    const publisher = await as("publisher", { permissions: publishing, publishStages: ["QA"] });
+    await publisher.remove("QA");
+    const left = await owner.query(api.stages.list, { environmentId });
+    expect(left.map((stage) => stage.apiId)).toEqual(["DRAFT", "PUBLISHED"]);
+  });
+});
+
+describe("tokens of members limited to some stages", () => {
+  const CONTENT = ["content:read", "content:create", "content:update", "content:publish"];
+  const SETTINGS = ["settings:read", "settings:write"];
+  const inStage = async (owner: SessionClient, entryId: Id<"entries">, stage: string) =>
+    (await owner.query(api.entries.get, { entryId, stage, locale: "en" })) !== null;
+  const publish = async (t: Backend, token: string, entryId: Id<"entries">, to: string) =>
+    (
+      await t.fetch(`/rest/v1/posts/${entryId}/publish`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ to }),
+      })
+    ).status;
+
+  async function setupQa(t: Backend) {
+    const project = await setupStages(t);
+    const roleId = await project.owner.mutation(api.roles.create, {
+      projectId: project.projectId,
+      name: "QA lead",
+      permissions: [...CONTENT, ...SETTINGS],
+      publishStages: ["QA"],
+    });
+    const member = await memberWithRole(t, project.projectId, roleId, "quinn");
+    return { ...project, roleId, member, entryId: await project.post("Hello", "hello") };
+  }
+
+  it("publish and unpublish only where the member may, and still read every stage given", async () => {
+    const t = newBackend();
+    const { owner, member, environmentId, entryId } = await setupQa(t);
+    const { token } = await member.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "Bot",
+      permissions: ["content:read", "content:publish"],
+      stages: ["DRAFT", "QA", "PUBLISHED"],
+    });
+    expect(await publish(t, token, entryId, "PUBLISHED")).toBe(403);
+    expect(await inStage(owner, entryId, "PUBLISHED")).toBe(false);
+    expect(await publish(t, token, entryId, "QA")).toBe(200);
+    expect(await inStage(owner, entryId, "QA")).toBe(true);
+
+    await owner.mutation(api.entries.publish, { entryId });
+    const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const read = await t.fetch(`/rest/v1/posts/${entryId}?stage=PUBLISHED`, { headers: auth });
+    expect(read.status).toBe(200);
+    const unpublished = await t.fetch(`/rest/v1/posts/${entryId}/unpublish`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ from: "PUBLISHED" }),
+    });
+    expect(unpublished.status).toBe(403);
+    expect(await inStage(owner, entryId, "PUBLISHED")).toBe(true);
+
+    // The MCP tools offer the stages it may publish to, and every stage to read.
+    const response = await t.fetch("/mcp", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    const { tools } = (await response.json()).result;
+    const stagesOf = (name: string, key: string) =>
+      tools.find((tool: { name: string }) => tool.name === name).inputSchema.properties[key].enum;
+    expect(stagesOf("publish_entry", "to")).toEqual(["QA"]);
+    expect(stagesOf("unpublish_entry", "from")).toEqual(["QA"]);
+    expect(stagesOf("add_to_release", "stage")).toEqual(["QA"]);
+    expect(stagesOf("get_entry", "stage")).toEqual(["DRAFT", "PUBLISHED", "QA"]);
+  });
+
+  it("apply to playground tokens and to tokens made with the member's token", async () => {
+    const t = newBackend();
+    const { member, environmentId, entryId } = await setupQa(t);
+    const temporary = await member.mutation(api.playground.createToken, {
+      environmentId,
+      scope: "write",
+      expiresInMinutes: 30,
+    });
+    expect(await publish(t, temporary.token, entryId, "PUBLISHED")).toBe(403);
+    expect(await publish(t, temporary.token, entryId, "QA")).toBe(200);
+
+    const parent = await member.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "CI",
+      permissions: ["content:read", "content:publish", "settings:write"],
+      stages: ["DRAFT", "QA", "PUBLISHED"],
+    });
+    const response = await t.fetch("/management/v1/tokens", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${parent.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Child",
+        permissions: ["content:read", "content:publish"],
+        stages: ["DRAFT", "QA", "PUBLISHED"],
+      }),
+    });
+    expect(response.status).toBeLessThan(300);
+    const child: string = (await response.json()).token;
+    expect(await publish(t, child, entryId, "PUBLISHED")).toBe(403);
+    expect(await publish(t, child, entryId, "QA")).toBe(200);
+  });
+
+  it("follow the current limit of the role the token follows", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, entryId } = await setupQa(t);
+    const role = { name: "Release", permissions: ["content:read", "content:publish"] };
+    const roleId = await owner.mutation(api.roles.create, { projectId, ...role });
+    const { token } = await owner.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "Bot",
+      permissions: role.permissions,
+      stages: ["DRAFT", "QA", "PUBLISHED"],
+      roleId,
+    });
+    expect(await publish(t, token, entryId, "PUBLISHED")).toBe(200);
+    await owner.mutation(api.roles.update, { roleId, ...role, publishStages: ["QA"] });
+    expect(await publish(t, token, entryId, "PUBLISHED")).toBe(403);
+    expect(await publish(t, token, entryId, "QA")).toBe(200);
+  });
+
+  it("get their creator's limit from maintenance when they were made without one", async () => {
+    const t = newBackend();
+    const { owner, member, projectId, roleId, environmentId, entryId } = await setupQa(t);
+    const gone = await memberWithRole(t, projectId, roleId, "gone");
+    const bot = (client: SessionClient) =>
+      client.mutation(api.apiTokens.create, {
+        environmentId,
+        name: "Bot",
+        permissions: ["content:read", "content:publish"],
+        stages: ["DRAFT", "QA", "PUBLISHED"],
+      });
+    const [limited, unlimited, left] = [await bot(member), await bot(owner), await bot(gone)];
+    const child = await bot(member);
+    await t.run(async (ctx) => {
+      for (const { tokenId } of [limited, unlimited, left, child]) {
+        await ctx.db.patch(tokenId, { publishStages: undefined });
+      }
+      await ctx.db.patch(child.tokenId, { createdBy: `token:${limited.tokenId}` });
+      const membership = await ctx.db
+        .query("projectMembers")
+        .withIndex("by_project_user", (q) => q.eq("projectId", projectId).eq("userId", gone.userId))
+        .unique();
+      if (membership) await ctx.db.delete(membership._id);
+    });
+    // A second run changes nothing.
+    for (let run = 0; run < 2; run++) {
+      await t.mutation(internal.maintenance.limitTokenStages, {});
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await publish(t, limited.token, entryId, "PUBLISHED")).toBe(403);
+      expect(await publish(t, child.token, entryId, "PUBLISHED")).toBe(403);
+      expect(await publish(t, limited.token, entryId, "QA")).toBe(200);
+      expect(await publish(t, unlimited.token, entryId, "PUBLISHED")).toBe(200);
+      expect(await publish(t, left.token, entryId, "PUBLISHED")).toBe(200);
+    }
+  });
+
+  it("get it from the first upgrade only: a limit their creator gets later isn't theirs", async () => {
+    const t = newBackend();
+    const { owner, member, projectId, roleId, environmentId, entryId } = await setupQa(t);
+    const editor = await addMember(t, projectId, "ed", "admin");
+    const bot = async (client: SessionClient) => {
+      const { token, tokenId } = await client.mutation(api.apiTokens.create, {
+        environmentId,
+        name: "Bot",
+        permissions: ["content:read", "content:publish"],
+        stages: ["DRAFT", "QA", "PUBLISHED"],
+      });
+      await t.run(async (ctx) => await ctx.db.patch(tokenId, { publishStages: undefined }));
+      return token;
+    };
+    const [limited, unlimited] = [await bot(member), await bot(editor)];
+    const upgrade = async () => {
+      const started = await t.mutation(internal.maintenance.upgrade, {});
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      return started;
+    };
+    const first = await upgrade();
+    expect(await publish(t, limited, entryId, "PUBLISHED")).toBe(403);
+    expect(await publish(t, unlimited, entryId, "PUBLISHED")).toBe(200);
+
+    await owner.mutation(api.members.changeRole, { projectId, userId: editor.userId, roleId });
+    const second = await upgrade();
+    expect(first).toEqual(expect.arrayContaining(["tokenStages", ...second]));
+    expect(second).toEqual(["privateFiles"]);
+    expect(await publish(t, unlimited, entryId, "PUBLISHED")).toBe(200);
+  });
+
+  it("don't limit the tokens of members who publish everywhere", async () => {
+    const t = newBackend();
+    const { owner, environmentId, entryId } = await setupQa(t);
+    const { token, tokenId } = await owner.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "Bot",
+      permissions: ["content:read", "content:publish"],
+      stages: ["DRAFT", "PUBLISHED"],
+    });
+    expect(await t.run(async (ctx) => "publishStages" in ((await ctx.db.get(tokenId)) ?? {}))).toBe(
+      false,
+    );
+    expect(await publish(t, token, entryId, "PUBLISHED")).toBe(200);
   });
 });
 

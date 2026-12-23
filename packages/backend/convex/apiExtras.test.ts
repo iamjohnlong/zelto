@@ -90,6 +90,7 @@ async function setup(t: Backend) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("change feed", () => {
@@ -180,6 +181,34 @@ describe("change feed", () => {
       ["publish", news],
       ["unpublish", news],
     ]);
+  });
+
+  it("isn't readable as a live query with a token limited to some addresses", async () => {
+    const t = newBackend();
+    const { owner, environmentId, post, token } = await setup(t);
+    await post({ title: "Unreleased" });
+    const limited = await owner.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "restricted",
+      permissions: ["content:read"],
+      stages: ["DRAFT", "PUBLISHED"],
+      ipAllowlist: ["203.0.113.0/24"],
+    });
+    const refused = JSON.parse(await t.query(api.changes.feed, { token: limited.token }));
+    expect(refused).toMatchObject({ error: { code: "IP_NOT_ALLOWED" } });
+    const open = await token(["DRAFT", "PUBLISHED"]);
+    expect(JSON.parse(await t.query(api.changes.feed, { token: open })).data).toHaveLength(1);
+
+    // Over HTTP the address is checked, so an allowed one still reads the feed.
+    vi.stubEnv("ZELTO_CLIENT_IP_HEADER", "X-Real-IP");
+    const from = async (ip: string) =>
+      (
+        await t.fetch("/rest/v1/changes", {
+          headers: { Authorization: `Bearer ${limited.token}`, "X-Real-IP": ip },
+        })
+      ).status;
+    expect(await from("203.0.113.7")).toBe(200);
+    expect(await from("198.51.100.9")).toBe(403);
   });
 
   it("answers CURSOR_EXPIRED once changes after the cursor are purged", async () => {

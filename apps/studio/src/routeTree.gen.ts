@@ -15,6 +15,7 @@ import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
 import { Route as AuthedAccountRouteImport } from './routes/_authed/account'
 import { Route as AuthedOrganizationRouteImport } from './routes/_authed/organization'
+import { Route as ResetSecretRouteImport } from './routes/reset.$secret'
 import { Route as AuthedInviteSecretRouteImport } from './routes/_authed/invite.$secret'
 import { Route as AuthedOauthAuthorizeRouteImport } from './routes/_authed/oauth.authorize'
 import { Route as AuthedProjectsIndexRouteImport } from './routes/_authed/projects/index'
@@ -65,6 +66,11 @@ const AuthedOrganizationRoute = AuthedOrganizationRouteImport.update({
   id: '/organization',
   path: '/organization',
   getParentRoute: () => AuthedRoute,
+} as any)
+const ResetSecretRoute = ResetSecretRouteImport.update({
+  id: '/reset/$secret',
+  path: '/reset/$secret',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const AuthedInviteSecretRoute = AuthedInviteSecretRouteImport.update({
   id: '/invite/$secret',
@@ -192,6 +198,7 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof SignInRoute
   '/account': typeof AuthedAccountRoute
   '/organization': typeof AuthedOrganizationRoute
+  '/reset/$secret': typeof ResetSecretRoute
   '/invite/$secret': typeof AuthedInviteSecretRoute
   '/oauth/authorize': typeof AuthedOauthAuthorizeRoute
   '/projects/$slug': typeof AuthedProjectsSlugRouteWithChildren
@@ -219,6 +226,7 @@ export interface FileRoutesByTo {
   '/sign-in': typeof SignInRoute
   '/account': typeof AuthedAccountRoute
   '/organization': typeof AuthedOrganizationRoute
+  '/reset/$secret': typeof ResetSecretRoute
   '/': typeof AuthedIndexRoute
   '/invite/$secret': typeof AuthedInviteSecretRoute
   '/oauth/authorize': typeof AuthedOauthAuthorizeRoute
@@ -248,6 +256,7 @@ export interface FileRoutesById {
   '/sign-in': typeof SignInRoute
   '/_authed/account': typeof AuthedAccountRoute
   '/_authed/organization': typeof AuthedOrganizationRoute
+  '/reset/$secret': typeof ResetSecretRoute
   '/_authed/': typeof AuthedIndexRoute
   '/_authed/invite/$secret': typeof AuthedInviteSecretRoute
   '/_authed/oauth/authorize': typeof AuthedOauthAuthorizeRoute
@@ -279,6 +288,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/account'
     | '/organization'
+    | '/reset/$secret'
     | '/invite/$secret'
     | '/oauth/authorize'
     | '/projects/$slug'
@@ -306,6 +316,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/account'
     | '/organization'
+    | '/reset/$secret'
     | '/'
     | '/invite/$secret'
     | '/oauth/authorize'
@@ -334,6 +345,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/_authed/account'
     | '/_authed/organization'
+    | '/reset/$secret'
     | '/_authed/'
     | '/_authed/invite/$secret'
     | '/_authed/oauth/authorize'
@@ -362,6 +374,7 @@ export interface RootRouteChildren {
   SplatRoute: typeof SplatRoute
   AuthedRoute: typeof AuthedRouteWithChildren
   SignInRoute: typeof SignInRoute
+  ResetSecretRoute: typeof ResetSecretRoute
 }
 
 declare module '@tanstack/solid-router' {
@@ -407,6 +420,13 @@ declare module '@tanstack/solid-router' {
       fullPath: '/organization'
       preLoaderRoute: typeof AuthedOrganizationRouteImport
       parentRoute: typeof AuthedRoute
+    }
+    '/reset/$secret': {
+      id: '/reset/$secret'
+      path: '/reset/$secret'
+      fullPath: '/reset/$secret'
+      preLoaderRoute: typeof ResetSecretRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_authed/invite/$secret': {
       id: '/_authed/invite/$secret'
@@ -634,6 +654,7 @@ const rootRouteChildren: RootRouteChildren = {
   SplatRoute: SplatRoute,
   AuthedRoute: AuthedRouteWithChildren,
   SignInRoute: SignInRoute,
+  ResetSecretRoute: ResetSecretRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

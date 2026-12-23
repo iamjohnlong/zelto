@@ -207,7 +207,17 @@ function AssetForm(props: {
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const canEdit = () => workspace().permissions.includes("content:update");
-  const canPublish = () => workspace().permissions.includes("content:publish");
+  // What the file and its visibility may change to depends on where it's live (docs/ASSETS.md).
+  const changeable = () => (canEdit() ? { assetId: props.asset._id } : "skip");
+  const replaceable = useQuery(() => convexQuery(api.assets.canReplace, changeable()));
+  const canReplace = () => canEdit() && replaceable.isSuccess && replaceable.data;
+  const visibilities = useQuery(() => convexQuery(api.assets.allowedVisibilities, changeable()));
+  const visibilityOptions = () => {
+    const allowed = visibilities.isSuccess ? visibilities.data : [];
+    return VISIBILITY_OPTIONS.filter(
+      ({ value }) => value === props.asset.visibility || allowed.includes(value),
+    );
+  };
   const isPrivate = () => props.asset.publicUrl === null;
   const canLook = () =>
     canEdit() &&
@@ -416,7 +426,7 @@ function AssetForm(props: {
               <Icon name="copy" />
               {isPrivate() ? t("assetDetail.copySignedLink") : t("assetDetail.copyUrl")}
             </MenuItem>
-            <Show when={canEdit()}>
+            <Show when={canReplace()}>
               <MenuItem value="replace">
                 <Icon name="upload" />
                 {t("assetDetail.replaceFile")}
@@ -593,16 +603,18 @@ function AssetForm(props: {
               }
               disabled={!canEdit()}
             />
-            <SelectField
-              label={t("assetDetail.visibility")}
-              options={VISIBILITY_OPTIONS}
-              value={props.asset.visibility}
-              onValueChange={(value) =>
-                value && change({ visibility: value as AssetView["visibility"] })
-              }
-              description={VISIBILITY_HELP[props.asset.visibility]}
-              disabled={!canPublish()}
-            />
+            <div data-agent-confirm={t("assetDetail.changesWhoCanOpenThisFile")}>
+              <SelectField
+                label={t("assetDetail.visibility")}
+                options={visibilityOptions()}
+                value={props.asset.visibility}
+                onValueChange={(value) =>
+                  value && change({ visibility: value as AssetView["visibility"] })
+                }
+                description={VISIBILITY_HELP[props.asset.visibility]}
+                disabled={visibilityOptions().length < 2}
+              />
+            </div>
           </div>
           <div class="flex flex-col gap-1.5">
             <TagEditor
@@ -714,7 +726,7 @@ function AssetForm(props: {
           <Icon name={isPrivate() ? "key" : "copy"} />
           {isPrivate() ? t("assetDetail.copySignedLink") : t("assetDetail.copyUrl")}
         </Button>
-        <Show when={canEdit()}>
+        <Show when={canReplace()}>
           <Button size="sm" disabled={replacing()} onClick={() => fileInput?.click()}>
             <Icon name="upload" />
             {t("assetDetail.replaceFile2")}

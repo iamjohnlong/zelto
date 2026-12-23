@@ -12,6 +12,22 @@ import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
 const PATCH_OP = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+const CONNECTION = {
+  name: "Example IdP",
+  issuer: "https://idp.example.test",
+  clientId: "zelto-client",
+  authorizationEndpoint: "https://idp.example.test/authorize",
+  tokenEndpoint: "https://idp.example.test/token",
+  jwksUri: "https://idp.example.test/jwks",
+  tokenAuthMethod: "none" as const,
+  domains: ["example.com"],
+  defaultRole: "member" as const,
+  requireSso: false,
+  trustEmail: false,
+  enabled: true,
+  updatedBy: "setup",
+  updatedAt: 0,
+};
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -46,6 +62,34 @@ async function membership(t: Backend, projectId: Id<"projects">, userId: string)
     return role?.key ?? null;
   });
 }
+
+/** Records `email` as verified for the user, as a sign-in with a provider or an email link does. */
+async function verifyEmail(t: Backend, userId: string, email: string) {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("authIdentities", {
+      userId,
+      method: "github",
+      accountId: email,
+      email,
+      lastSignInAt: 1,
+    });
+  });
+}
+
+/** Runs `call`, then the jobs it scheduled. */
+async function withJobs<T>(t: Backend, call: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  try {
+    const result = await call();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    return result;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+const byUserName = (userName: string) =>
+  `/Users?filter=${encodeURIComponent(`userName eq "${userName}"`)}`;
 
 describe("SCIM token auth", () => {
   test("requires a valid, unrevoked SCIM token", async () => {
@@ -144,9 +188,6 @@ describe("SCIM Users", () => {
     expect(found.body.Resources[0].id).toBe(id);
     const none = await scim("GET", `/Users?filter=${encodeURIComponent('userName eq "nobody"')}`);
     expect(none.body).toMatchObject({ totalResults: 0, Resources: [] });
-    // Existing (non-SCIM) users are matched too, so the IdP can link them.
-    const owner = await scim("GET", `/Users?filter=${encodeURIComponent('userName eq "owner"')}`);
-    expect(owner.body.totalResults).toBe(1);
     const bad = await scim("GET", `/Users?filter=${encodeURIComponent('title co "x"')}`);
     expect(bad).toMatchObject({ status: 400, body: { scimType: "invalidFilter" } });
 
@@ -171,6 +212,7 @@ describe("SCIM Users", () => {
     const { t, projectId, scim } = await setup();
     const bob: SessionClient = await signUp(t, "bob");
     await bob.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, bob.userId, "bob@example.com");
     const group = await scim("POST", "/Groups", {
       displayName: "zelto:demo:viewer",
       members: [{ value: bob.userId }],
@@ -179,10 +221,12 @@ describe("SCIM Users", () => {
     expect(await membership(t, projectId, bob.userId)).toBe("viewer");
 
     // Entra ID's PATCH style: capitalized op, string boolean.
-    const patched = await scim("PATCH", `/Users/${bob.userId}`, {
-      schemas: [PATCH_OP],
-      Operations: [{ op: "Replace", path: "active", value: "False" }],
-    });
+    const patched = await withJobs(t, () =>
+      scim("PATCH", `/Users/${bob.userId}`, {
+        schemas: [PATCH_OP],
+        Operations: [{ op: "Replace", path: "active", value: "False" }],
+      }),
+    );
     expect(patched).toMatchObject({ status: 200, body: { active: false } });
     expect(await membership(t, projectId, bob.userId)).toBeNull();
     expect(await errorCode(bob.query(api.instance.me, {}))).toBe("UNAUTHENTICATED");
@@ -231,8 +275,9 @@ describe("SCIM Users", () => {
   });
 
   test("the last active instance owner can't be deprovisioned", async () => {
-    const { owner, scim } = await setup();
+    const { t, owner, scim } = await setup();
     const me = await owner.query(api.instance.me, {});
+    await verifyEmail(t, me.userId, "owner@example.com");
     const result = await scim("PATCH", `/Users/${me.userId}`, {
       schemas: [PATCH_OP],
       Operations: [{ op: "replace", path: "active", value: false }],
@@ -242,12 +287,416 @@ describe("SCIM Users", () => {
   });
 });
 
+describe("accounts that joined before provisioning", () => {
+  /** Someone who signed up with the username `cfo@example.com` and nothing else. */
+  async function withUsernameOnly() {
+    const context = await setup();
+    const person = await signUp(context.t, "cfo@example.com");
+    await person.mutation(api.instance.ensureMember, {});
+    return { ...context, person };
+  }
+
+  test("a username alone matches nobody and gets no role", async () => {
+    const { projectId, scim, person, t } = await withUsernameOnly();
+    const id = person.userId;
+    expect((await scim("GET", byUserName("cfo@example.com"))).body.totalResults).toBe(0);
+    for (const filter of ['emails.value eq "cfo@example.com"', `id eq "${id}"`]) {
+      const found = await scim("GET", `/Users?filter=${encodeURIComponent(filter)}`);
+      expect(found.body.totalResults).toBe(0);
+    }
+    const everyone = await scim("GET", "/Users");
+    expect(everyone.body.Resources.map((user: { id: string }) => user.id)).not.toContain(id);
+
+    expect((await scim("GET", `/Users/${id}`)).status).toBe(404);
+    expect((await scim("PUT", `/Users/${id}`, { userName: "cfo@example.com" })).status).toBe(404);
+    const patch = {
+      schemas: [PATCH_OP],
+      Operations: [{ op: "replace", path: "active", value: false }],
+    };
+    expect((await scim("PATCH", `/Users/${id}`, patch)).status).toBe(404);
+    expect((await scim("DELETE", `/Users/${id}`)).status).toBe(404);
+
+    const members = [{ value: id }];
+    const created = await scim("POST", "/Groups", { displayName: "zelto:demo:admin", members });
+    expect(created.status).toBe(400);
+    const group = await scim("POST", "/Groups", { displayName: "zelto:demo:admin" });
+    const added = await scim("PATCH", `/Groups/${group.body.id}`, {
+      schemas: [PATCH_OP],
+      Operations: [{ op: "add", path: "members", value: members }],
+    });
+    expect(added.status).toBe(400);
+    expect(await membership(t, projectId, id)).toBeNull();
+    expect(await errorCode(person.query(api.members.list, { projectId }))).toBe("NOT_FOUND");
+
+    const post = await scim("POST", "/Users", { userName: "cfo@example.com" });
+    expect(post).toMatchObject({ status: 409, body: { scimType: "uniqueness" } });
+    expect(post.body.detail).toContain("instance owner");
+  });
+
+  test("a verified email matches, whatever its case, and keeps the person's username", async () => {
+    const { t, projectId, scim } = await setup();
+    const jane = await signUp(t, "jane-local");
+    await jane.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, jane.userId, "jane@example.com");
+
+    const found = await scim("GET", byUserName("Jane@Example.com"));
+    expect(found.body.Resources).toMatchObject([{ id: jane.userId, userName: "jane@example.com" }]);
+    expect((await scim("POST", "/Users", { userName: "jane@example.com" })).status).toBe(409);
+    // The first write has to be about the address that matched.
+    expect((await scim("PUT", `/Users/${jane.userId}`, { userName: "x@example.com" })).status).toBe(
+      404,
+    );
+    const taken = await scim("PUT", `/Users/${jane.userId}`, {
+      userName: "jane@example.com",
+      externalId: "00u7",
+    });
+    expect(taken).toMatchObject({ status: 200, body: { externalId: "00u7" } });
+    await scim("POST", "/Groups", {
+      displayName: "zelto:demo:editor",
+      members: [{ value: jane.userId }],
+    });
+    expect(await membership(t, projectId, jane.userId)).toBe("editor");
+    expect((await jane.query(api.instance.me, {})).username).toBe("jane-local");
+  });
+
+  test("a chosen username is never shown as the userName of a verified account", async () => {
+    const { t, scim } = await setup();
+    const person = await signUp(t, "cfo@example.com");
+    await person.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, person.userId, "someone@example.org");
+    expect((await scim("GET", byUserName("cfo@example.com"))).body.totalResults).toBe(0);
+    const everyone = await scim("GET", "/Users");
+    expect(JSON.stringify(everyone.body)).not.toContain("cfo@example.com");
+    // Managed by its own address, it still doesn't answer to the username.
+    await scim("PUT", `/Users/${person.userId}`, { userName: "someone@example.org" });
+    expect((await scim("GET", byUserName("cfo@example.com"))).body.totalResults).toBe(0);
+  });
+
+  test("the next sync finds an account an instance owner linked", async () => {
+    const { t, owner, projectId, scim, person } = await withUsernameOnly();
+    const link = { userId: person.userId, userName: "cfo@example.com" };
+    await owner.mutation(api.organization.linkToScim, link);
+    const found = await scim("GET", byUserName("cfo@example.com"));
+    expect(found.body.Resources).toMatchObject([{ id: person.userId, active: true }]);
+    const saved = await scim("PUT", `/Users/${person.userId}`, {
+      userName: "cfo@example.com",
+      emails: [{ value: "cfo@example.com", primary: true }],
+    });
+    expect(saved.status).toBe(200);
+    await scim("POST", "/Groups", {
+      displayName: "zelto:demo:editor",
+      members: [{ value: person.userId }],
+    });
+    expect(await membership(t, projectId, person.userId)).toBe("editor");
+
+    expect(await errorCode(owner.mutation(api.organization.linkToScim, link))).toBe("CONFLICT");
+    const { members } = await owner.query(api.organization.members, {});
+    expect(members.find((member) => member.userId === person.userId)).toMatchObject({
+      scim: true,
+      scimUsername: true,
+    });
+    expect(
+      await errorCode(owner.mutation(api.organization.freeUsername, { userId: person.userId })),
+    ).toBe("CONFLICT");
+    const audit = await t.run(async (ctx) => ctx.db.query("instanceAuditLog").collect());
+    expect(audit.find((row) => row.action === "user.scimLink")).toMatchObject({
+      targetId: person.userId,
+      details: { userName: "cfo@example.com" },
+    });
+  });
+
+  test("a linked account is still found by its verified email until the first sync", async () => {
+    const { t, owner, scim } = await setup();
+    const jane = await signUp(t, "jane-local");
+    await jane.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, jane.userId, "jane@example.com");
+    await owner.mutation(api.organization.linkToScim, {
+      userId: jane.userId,
+      userName: "jane-local",
+    });
+    expect((await scim("GET", byUserName("jane@example.com"))).body.totalResults).toBe(1);
+    await scim("PUT", `/Users/${jane.userId}`, { userName: "jane.doe@example.com" });
+    // From then on the identity provider's own userName counts: the old address may move on.
+    expect((await scim("GET", byUserName("jane@example.com"))).body.totalResults).toBe(0);
+    expect((await scim("GET", byUserName("jane.doe@example.com"))).body.totalResults).toBe(1);
+  });
+
+  test("freeing the username lets provisioning create the person's own account", async () => {
+    const { t, owner, projectId, scim, person } = await withUsernameOnly();
+    const freed = await owner.mutation(api.organization.freeUsername, { userId: person.userId });
+    expect(freed).toEqual({ username: "cfo-2" });
+    expect((await person.query(api.instance.me, {})).username).toBe("cfo-2");
+    const signedIn = await t.mutation(api.auth.signInWithUsernamePassword, {
+      username: "cfo-2",
+      password: TEST_PASSWORD,
+    });
+    expect(signedIn.status).toBe("complete");
+
+    const created = await scim("POST", "/Users", { userName: "cfo@example.com" });
+    expect(created.status).toBe(201);
+    expect(created.body.id).not.toBe(person.userId);
+    await scim("POST", "/Groups", {
+      displayName: "zelto:demo:admin",
+      members: [{ value: created.body.id }],
+    });
+    expect(await membership(t, projectId, created.body.id)).toBe("admin");
+    expect(await membership(t, projectId, person.userId)).toBeNull();
+    const audit = await t.run(async (ctx) => ctx.db.query("instanceAuditLog").collect());
+    expect(audit.find((row) => row.action === "user.freeUsername")).toMatchObject({
+      targetId: person.userId,
+      details: { from: "cfo@example.com", to: "cfo-2" },
+    });
+  });
+
+  test("an account is linked by the provider's userName, unless another account has it", async () => {
+    const { t, owner, scim } = await setup();
+    const jane = await signUp(t, "jane");
+    await jane.mutation(api.instance.ensureMember, {});
+    const other = await signUp(t, "taken-name");
+    await other.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, other.userId, "verified@example.com");
+    await scim("POST", "/Users", { userName: "provisioned@example.com" });
+    const link = (userName: string) =>
+      owner.mutation(api.organization.linkToScim, { userId: jane.userId, userName });
+    for (const name of ["Taken-Name", "Verified@example.com", "provisioned@example.com"]) {
+      expect(await errorCode(link(name))).toBe("CONFLICT");
+    }
+    expect(await errorCode(link("  "))).toBe("VALIDATION_FAILED");
+
+    await link(" jane.doe@example.com ");
+    const found = await scim("GET", byUserName("Jane.Doe@example.com"));
+    expect(found.body.Resources).toMatchObject([{ id: jane.userId }]);
+    const body = { userName: "Jane.Doe@example.com" };
+    expect((await scim("POST", "/Users", body)).status).toBe(409);
+    expect((await scim("PUT", `/Users/${jane.userId}`, body)).status).toBe(200);
+    expect((await jane.query(api.instance.me, {})).username).toBe("jane");
+  });
+
+  test("the member list suggests a verified email, else the username, for linking", async () => {
+    const { t, owner } = await withUsernameOnly();
+    const jane = await signUp(t, "jane");
+    await jane.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, jane.userId, "jane@example.com");
+    const { members } = await owner.query(api.organization.members, {});
+    const suggestion = (username: string) =>
+      members.find((member) => member.username === username)?.suggestedUserName;
+    expect(suggestion("jane")).toBe("jane@example.com");
+    expect(suggestion("cfo@example.com")).toBe("cfo@example.com");
+  });
+
+  test("unlinking takes an account back from SCIM", async () => {
+    const { t, owner, projectId, scim, person } = await withUsernameOnly();
+    const args = { userId: person.userId };
+    expect(await errorCode(owner.mutation(api.organization.unlinkFromScim, args))).toBe("CONFLICT");
+    await owner.mutation(api.organization.linkToScim, { ...args, userName: "cfo@example.com" });
+    await scim("PUT", `/Users/${person.userId}`, {
+      userName: "cfo@example.com",
+      emails: [{ value: "cfo@example.com", primary: true }],
+    });
+    await scim("POST", "/Groups", {
+      displayName: "zelto:demo:admin",
+      members: [{ value: person.userId }],
+    });
+    expect(await membership(t, projectId, person.userId)).toBe("admin");
+    await t.run(async (ctx) => {
+      const connectionId = await ctx.db.insert("ssoConnections", CONNECTION);
+      await ctx.db.insert("ssoAccounts", {
+        connectionId,
+        subject: "5",
+        userId: person.userId,
+        email: "cfo@example.com",
+      });
+      await ctx.db.insert("authIdentities", {
+        userId: person.userId,
+        method: "sso",
+        accountId: `${CONNECTION.issuer}#5`,
+        email: "cfo@example.com",
+        lastSignInAt: 1,
+      });
+    });
+
+    await owner.mutation(api.organization.unlinkFromScim, args);
+    expect(await membership(t, projectId, person.userId)).toBeNull();
+    expect(await errorCode(person.query(api.instance.me, {}))).toBe("UNAUTHENTICATED");
+    expect((await scim("GET", byUserName("cfo@example.com"))).body.totalResults).toBe(0);
+    const activate = {
+      schemas: [PATCH_OP],
+      Operations: [{ op: "replace", path: "active", value: true }],
+    };
+    expect((await scim("PATCH", `/Users/${person.userId}`, activate)).status).toBe(404);
+    const left = await t.run(async (ctx) => [
+      ...(await ctx.db.query("ssoAccounts").collect()),
+      ...(await ctx.db.query("scimUsers").collect()),
+      ...(await ctx.db.query("scimGroupMembers").collect()),
+    ]);
+    expect(left).toEqual([]);
+    const audit = await t.run(async (ctx) => ctx.db.query("instanceAuditLog").collect());
+    expect(audit.find((row) => row.action === "user.scimUnlink")).toMatchObject({
+      targetId: person.userId,
+      details: { userName: "cfo@example.com" },
+    });
+
+    // The account itself stays, and its username can go to the person SCIM means.
+    const signedIn = await t.mutation(api.auth.signInWithUsernamePassword, {
+      username: "cfo@example.com",
+      password: TEST_PASSWORD,
+    });
+    expect(signedIn.status).toBe("complete");
+    await owner.mutation(api.organization.freeUsername, args);
+    expect((await scim("POST", "/Users", { userName: "cfo@example.com" })).status).toBe(201);
+  });
+
+  test("the member list marks SCIM accounts whose names the person never verified", async () => {
+    const { t, owner, scim, person } = await withUsernameOnly();
+    const jane = await signUp(t, "jane");
+    await jane.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, jane.userId, "jane@example.com");
+    await scim("PUT", `/Users/${jane.userId}`, { userName: "Jane@example.com" });
+    const created = await scim("POST", "/Users", { userName: "new@example.com" });
+    const marked = async () => {
+      const { members } = await owner.query(api.organization.members, {});
+      return members.filter((member) => member.scimUnverified).map((member) => member.userId);
+    };
+    expect(await marked()).toEqual([]);
+    await owner.mutation(api.organization.linkToScim, {
+      userId: person.userId,
+      userName: "cfo@example.com",
+    });
+    expect(await marked()).toEqual([person.userId]);
+    expect(created.status).toBe(201);
+    await verifyEmail(t, person.userId, "cfo@example.com");
+    expect(await marked()).toEqual([]);
+  });
+
+  test("someone SCIM knows only through a group can be deactivated and deleted, no more", async () => {
+    const { t, projectId, scim, person } = await withUsernameOnly();
+    const id = person.userId;
+    const group = await scim("POST", "/Groups", { displayName: "zelto:demo:editor" });
+    const joinGroup = () =>
+      t.run(async (ctx) => {
+        const role = await ctx.db
+          .query("roles")
+          .withIndex("by_project_key", (q) => q.eq("projectId", projectId).eq("key", "editor"))
+          .unique();
+        await ctx.db.insert("scimGroupMembers", { groupId: group.body.id, userId: id });
+        await ctx.db.insert("scimMemberships", { projectId, userId: id });
+        if (role)
+          await ctx.db.insert("projectMembers", { projectId, userId: id, roleId: role._id });
+      });
+    await joinGroup();
+    const patch = (...Operations: object[]) =>
+      scim("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations });
+    const off = { op: "Replace", path: "active", value: "False" };
+    expect((await scim("GET", `/Users/${id}`)).status).toBe(404);
+    expect((await scim("PUT", `/Users/${id}`, { userName: "x", active: false })).status).toBe(404);
+    expect((await patch({ op: "replace", path: "active", value: true })).status).toBe(404);
+    expect((await patch(off, { op: "replace", path: "userName", value: "x" })).status).toBe(404);
+    expect((await patch({ op: "replace", value: {} })).status).toBe(404);
+    expect(await membership(t, projectId, id)).toBe("editor");
+
+    const deactivated = await withJobs(t, () => patch(off));
+    expect(deactivated).toMatchObject({ status: 200, body: { id, active: false } });
+    expect(JSON.stringify(deactivated.body)).not.toContain("cfo@example.com");
+    expect(await membership(t, projectId, id)).toBeNull();
+    expect(await errorCode(person.query(api.instance.me, {}))).toBe("UNAUTHENTICATED");
+
+    expect((await scim("DELETE", `/Users/${id}`)).status).toBe(204);
+    const rows = await t.run(async (ctx) => ctx.db.query("scimGroupMembers").collect());
+    expect(rows).toEqual([]);
+    expect((await scim("DELETE", `/Users/${id}`)).status).toBe(404);
+  });
+
+  test("only instance owners link and unlink accounts and free usernames", async () => {
+    const { t, person } = await withUsernameOnly();
+    const admin = await signUp(t, "admin");
+    await admin.mutation(api.instance.ensureMember, {});
+    await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query("instanceMembers")
+        .withIndex("by_user", (q) => q.eq("userId", admin.userId))
+        .unique();
+      if (row) await ctx.db.patch(row._id, { role: "admin" });
+    });
+    const args = { userId: person.userId };
+    const link = { ...args, userName: "cfo@example.com" };
+    expect(await errorCode(admin.mutation(api.organization.linkToScim, link))).toBe("FORBIDDEN");
+    expect(await errorCode(admin.mutation(api.organization.unlinkFromScim, args))).toBe(
+      "FORBIDDEN",
+    );
+    expect(await errorCode(admin.mutation(api.organization.freeUsername, args))).toBe("FORBIDDEN");
+  });
+});
+
+describe("SCIM and required SSO", () => {
+  async function requireSso(t: Backend) {
+    await t.run(async (ctx) => {
+      await ctx.db.insert("ssoConnections", { ...CONNECTION, requireSso: true });
+    });
+  }
+
+  test("someone with several verified emails is named by the one asked for, else the work one", async () => {
+    const { t, scim } = await setup();
+    await t.run(async (ctx) => {
+      await ctx.db.insert("ssoConnections", CONNECTION);
+    });
+    const jane = await signUp(t, "jane");
+    await jane.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, jane.userId, "jane@home.test");
+    await verifyEmail(t, jane.userId, "jane@example.com");
+    const read = await scim("GET", `/Users/${jane.userId}`);
+    expect(read.body.userName).toBe("jane@example.com");
+    const asked = await scim("GET", byUserName("Jane@home.test"));
+    expect(asked.body.Resources).toMatchObject([{ id: jane.userId, userName: "jane@home.test" }]);
+
+    // A PATCH without a userName doesn't settle which one the provider uses.
+    await scim("PATCH", `/Users/${jane.userId}`, {
+      schemas: [PATCH_OP],
+      Operations: [{ op: "add", path: "externalId", value: "00u9" }],
+    });
+    expect((await scim("GET", byUserName("jane@home.test"))).body.Resources).toMatchObject([
+      { id: jane.userId, userName: "jane@home.test", externalId: "00u9" },
+    ]);
+    await scim("PUT", `/Users/${jane.userId}`, { userName: "jane@home.test" });
+    expect((await scim("GET", byUserName("jane@home.test"))).body.totalResults).toBe(1);
+    expect((await scim("GET", byUserName("jane@example.com"))).body.totalResults).toBe(0);
+    expect((await jane.query(api.instance.me, {})).username).toBe("jane");
+  });
+
+  test.each([
+    ["an email", { userName: "sam@example.org", emails: [{ value: "Sam@example.com" }] }],
+    ["a userName", { userName: "sam@example.com", emails: [{ value: "sam@example.org" }] }],
+  ])("%s in a domain that requires SSO ends the user's sessions", async (_what, body) => {
+    const { t, scim } = await setup();
+    await requireSso(t);
+    const sam = await signUp(t, "sam");
+    await sam.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, sam.userId, "sam@example.org");
+    await scim("PUT", `/Users/${sam.userId}`, { userName: "sam@example.org" });
+    expect((await sam.query(api.instance.me, {})).userId).toBe(sam.userId);
+
+    expect((await scim("PUT", `/Users/${sam.userId}`, body)).status).toBe(200);
+    expect(await errorCode(sam.query(api.instance.me, {}))).toBe("UNAUTHENTICATED");
+  });
+
+  test("a sync that changes nothing about SSO leaves sessions open", async () => {
+    const { t, scim } = await setup();
+    const jane = await signUp(t, "jane");
+    await jane.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, jane.userId, "jane@example.com");
+    await requireSso(t);
+    const body = { userName: "jane@example.com", displayName: "Jane" };
+    expect((await scim("PUT", `/Users/${jane.userId}`, body)).status).toBe(200);
+    expect((await jane.query(api.instance.me, {})).userId).toBe(jane.userId);
+  });
+});
+
 describe("SCIM Groups", () => {
   test("membership changes follow the group; Studio memberships are left alone", async () => {
     const { t, projectId, scim } = await setup();
     const alice = await scim("POST", "/Users", { userName: "alice@example.com" });
     const carol = await signUp(t, "carol");
     await carol.mutation(api.instance.ensureMember, {});
+    await verifyEmail(t, carol.userId, "carol@example.com");
     await t.run(async (ctx) => {
       const editor = await ctx.db
         .query("roles")
@@ -292,5 +741,53 @@ describe("SCIM Groups", () => {
     expect((await scim("DELETE", `/Groups/${groupId}`)).status).toBe(204);
     expect((await scim("GET", `/Groups/${groupId}`)).status).toBe(404);
     expect(await membership(t, projectId, carol.userId)).toBe("editor");
+  });
+
+  test("losing the group that granted a project ends the person's previews there", async () => {
+    const { t, projectId, scim } = await setup();
+    const alice = await scim("POST", "/Users", { userName: "alice@example.com" });
+    const userId: string = alice.body.id;
+    const group = await scim("POST", "/Groups", {
+      displayName: "zelto:demo:editor",
+      members: [{ value: userId }],
+    });
+    const linkOf = () =>
+      t.run(async (ctx) => {
+        const links = await ctx.db
+          .query("apiTokens")
+          .withIndex("by_created_by", (q) => q.eq("createdBy", userId))
+          .collect();
+        return links.map((link) => link.name);
+      });
+    await t.run(async (ctx) => {
+      const environment = await ctx.db.query("environments").first();
+      if (!environment) throw new Error("no environment");
+      await ctx.db.insert("apiTokens", {
+        projectId,
+        environmentId: environment._id,
+        name: "Shared link",
+        prefix: "zlt_none",
+        hash: "none",
+        permissions: ["content:read"],
+        stages: ["DRAFT"],
+        createdBy: userId,
+        kind: "previewLink",
+      });
+    });
+    // Syncing the same access changes nothing.
+    const change = (op: "add" | "remove") =>
+      scim("PATCH", `/Groups/${group.body.id}`, {
+        schemas: [PATCH_OP],
+        Operations: [
+          op === "add"
+            ? { op, path: "members", value: [{ value: userId }] }
+            : { op, path: `members[value eq "${userId}"]` },
+        ],
+      });
+    await change("add");
+    expect(await linkOf()).toEqual(["Shared link"]);
+    await withJobs(t, () => change("remove"));
+    expect(await membership(t, projectId, userId)).toBeNull();
+    expect(await linkOf()).toEqual([]);
   });
 });

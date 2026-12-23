@@ -12,12 +12,15 @@ export const INVERSE_LIST_LIMIT = 100;
 
 /**
  * Whether `scope`'s reader may follow `pair` from its inverse side: it reads the owning model
- * in the stage, and the owning field isn't hidden from its role.
+ * in the stage, and neither the inverse field nor the owning one is hidden from its role.
  */
 export function inverseReadable(scope: QueryScope, pair: ReferencePair): boolean {
+  const hidden = (model: ModelDef, field: FieldDef) =>
+    scope.guard?.fields(model.id)[field.apiId] === "hidden";
   return (
     scope.readable?.(pair.ownerModel.apiId, scope.stage) !== false &&
-    scope.guard?.fields(pair.ownerModel.id)[pair.owner.apiId] !== "hidden"
+    !hidden(pair.inverseModel, pair.inverse) &&
+    !hidden(pair.ownerModel, pair.owner)
   );
 }
 

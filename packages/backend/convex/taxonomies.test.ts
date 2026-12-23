@@ -2,6 +2,7 @@ import { mockModel } from "@convex-dev/agent";
 import type { ModelDef } from "@zelto/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
@@ -197,17 +198,24 @@ describe("taxonomy fields", () => {
 
   it("refuses deleting a term in use, and deletes an unused one with its subtree", async () => {
     const t = newBackend();
-    const { owner, environmentId, article, terms } = await setup(t);
+    const { owner, projectId, environmentId, article, terms } = await setup(t);
     await article("Signals", { topic: "frontend" });
     const deleteTerm = (termId: string) =>
       owner.mutation(api.taxonomies.deleteTerm, { environmentId, termId });
     // In use below it, too.
     expect(await errorCode(deleteTerm(terms.web))).toBe("CONFLICT");
-    expect(await owner.query(api.taxonomies.usage, { environmentId, termId: terms.tech })).toEqual({
+    const usage = { environmentId, termId: terms.tech };
+    expect(await owner.query(api.taxonomies.usage, usage)).toEqual({
       entries: 1,
       fields: [],
       terms: 4,
     });
+    // Counting them all would tell a limited role about entries it can't read.
+    const limited = await addRoleMember(t, owner, projectId, "limited", {
+      permissions: ["content:read"],
+      contentRules: [{ actions: ["read"], locales: ["en"] }],
+    });
+    expect((await limited.query(api.taxonomies.usage, usage)).entries).toBeNull();
     await deleteTerm(terms.lifestyle);
     await deleteTerm(terms.hardware);
     const left = await owner.query(api.taxonomies.terms, {

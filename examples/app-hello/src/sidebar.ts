@@ -44,6 +44,6 @@ if (sdk && entry) {
       ),
     );
   };
-  render(entry.data());
+  render(entry.data() ?? {});
   sdk.on("entry.data", ({ data }) => render(data));
 }

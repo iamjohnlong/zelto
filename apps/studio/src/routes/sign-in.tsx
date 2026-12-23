@@ -32,14 +32,11 @@ import { DEFAULT_PRODUCT_NAME, productName, studioTheme } from "~/lib/branding";
 import { api } from "~/lib/convex";
 import { toAppError } from "~/lib/errors";
 import { createForm } from "~/lib/form";
+import { localPath } from "~/lib/localPath";
 
 /** Only paths inside the Studio, so a crafted link can't send people elsewhere after sign-in. */
 const searchSchema = z.object({
-  redirect: z
-    .string()
-    .optional()
-    .transform((path) => (path?.startsWith("/") && !path.startsWith("//") ? path : undefined))
-    .catch(undefined),
+  redirect: z.string().optional().transform(localPath).catch(undefined),
 });
 
 export const Route = createFileRoute("/sign-in")({
@@ -85,7 +82,13 @@ function SignInPage() {
   const invited = () => search().redirect?.startsWith("/invite/") ?? false;
   const invite = () => inviteOf(search().redirect);
   const [mode, setMode] = createSignal<Mode>("signIn");
+  const [setupCode, setSetupCode] = createSignal("");
   const [formError, setFormError] = createSignal("");
+  /** What a sign-up presents: the invitation, and the code the install's first account needs. */
+  const signupArgs = () => ({
+    ...inviteArgs(invite()),
+    ...(setupCode().trim() ? { setupCode: setupCode().trim() } : {}),
+  });
   /** Which non-form action is running: a passkey ceremony or a returning redirect. */
   const [busy, setBusy] = createSignal<"passkey" | "redirect" | null>(null);
   // Someone already signed in goes straight on, once a returning email link (which may link
@@ -124,7 +127,7 @@ function SignInPage() {
           mode() === "signUp"
             ? await auth.signIn(api.auth.signUpWithUsernamePassword, {
                 ...values,
-                ...inviteArgs(invite()),
+                ...signupArgs(),
               })
             : await auth.signIn(api.auth.signInWithUsernamePassword, values);
         // Once the session is in, the effect above moves on.
@@ -156,7 +159,10 @@ function SignInPage() {
         if (result.status === "error") setFormError(describeAuthError(result.userError));
         return;
       }
-      const start = await convex.mutation(api.auth.startSignInWithUsernamePasskey, { username });
+      const start = await convex.mutation(api.auth.startSignInWithUsernamePasskey, {
+        username,
+        ...signupArgs(),
+      });
       if (!start.success) return setFormError(describeAuthError(start.userError));
       if (start.step === "authenticate") {
         return setFormError(describeAuthError({ error: "USERNAME_TAKEN" }));
@@ -165,7 +171,7 @@ function SignInPage() {
       const result = await auth.signIn(api.auth.finishSignUpWithUsernamePasskey, {
         username,
         response,
-        ...inviteArgs(invite()),
+        ...signupArgs(),
       });
       if (result.status === "error") setFormError(describeAuthError(result.userError));
     } catch (error) {
@@ -242,6 +248,11 @@ function SignInPage() {
                 onValueChange={(value) => form.setValue("password", value)}
                 error={form.errors().password}
               />
+              <Show when={mode() === "signUp"}>
+                <Loading fallback={null}>
+                  <SetupCodeField value={setupCode()} onValueChange={setSetupCode} />
+                </Loading>
+              </Show>
               <Show when={formError()}>
                 <p role="alert" class={errorClass}>
                   <Icon name="x" class="mt-0.5 size-3.5 shrink-0" />
@@ -338,7 +349,27 @@ function ModeChoice(props: { mode: Mode; invited: boolean; onModeChange: (mode: 
   );
 }
 
-/** The OAuth providers and the email link: only those the deployment has configured. */
+/** The code the install's first account needs, on a deployment that sets one (docs/AUTH.md). */
+function SetupCodeField(props: { value: string; onValueChange: (value: string) => void }) {
+  const policy = useQuery(() => convexQuery(api.instance.signupPolicy, {}));
+  return (
+    <Show when={policy.data.setupCode}>
+      <TextField
+        label={t("signIn.setupCode")}
+        description={t("signIn.theFirstAccountNeedsTheSetupCode")}
+        name="setupCode"
+        autocomplete="off"
+        value={props.value}
+        onValueChange={props.onValueChange}
+      />
+    </Show>
+  );
+}
+
+/**
+ * The OAuth providers, SSO and the email link: only those the deployment has configured. None can
+ * create the first account of an install that needs a setup code.
+ */
 function OtherMethods(props: {
   disabled: boolean;
   destination: string;
@@ -348,6 +379,7 @@ function OtherMethods(props: {
 }) {
   const auth = useConvexAuth();
   const methods = useQuery(() => convexQuery(api.auth.methods, {}));
+  const policy = useQuery(() => convexQuery(api.instance.signupPolicy, {}));
   const providers = () => OAUTH_PROVIDERS.filter((provider) => methods.data[provider.key]);
   const [email, setEmail] = createSignal("");
   const [sentTo, setSentTo] = createSignal<string | null>(null);
@@ -386,7 +418,12 @@ function OtherMethods(props: {
   };
 
   return (
-    <>
+    <Show
+      when={!policy.data.setupCode}
+      fallback={
+        <p class="text-[0.8125rem] text-muted">{t("signIn.otherMethodsWorkOnceTheFirst")}</p>
+      }
+    >
       <Show when={providers().length > 0}>
         <div class={`grid gap-2 ${providers().length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
           <For each={providers()}>
@@ -455,7 +492,7 @@ function OtherMethods(props: {
           )}
         </Show>
       </Show>
-    </>
+    </Show>
   );
 }
 

@@ -25,7 +25,8 @@ Primary and aliases are separate ideas: _primary_ is the project's home for edit
 
   Entries in the trash aren't copied. Neither are webhooks (they'd deliver twice), API tokens, personal views, comments, the change feed or persisted queries. A card above the table shows the clone's progress. A clone that failed, or stopped making progress, can be **resumed**; it continues where it stopped and skips what it already copied. Wait for a clone to finish before editing in the copy, and don't change the source's schema meanwhile.
 - **Rename** changes the name and, except for the primary environment, the API ID. Clients that name the environment by its API ID need the new one; aliases and tokens keep working.
-- **Delete** removes the environment with its schema, content, assets (files still used by another environment stay), settings and the API tokens made for it. It's refused for the primary environment, for an environment an alias points at, and while another environment is being cloned from it.
+- Changing an API ID and cloning aren't possible with a role that has [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up). Such a role can still change the name, create an empty environment and manage aliases: rules follow the environment itself, whichever alias points at it.
+- **Delete** removes the environment with its schema, content, assets (files still used by another environment stay), settings and the API tokens made for it. It's refused for the primary environment, for an environment an alias points at, while another environment is being cloned from it, and for a role [limited to some content](./PERMISSIONS.md#what-a-limited-role-cant-set-up).
 
 ## Aliases and promotion
 

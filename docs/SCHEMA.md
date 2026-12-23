@@ -133,7 +133,7 @@ The same check is available to:
 1. **Source**: a starter template (Blog, Docs, Marketing site, Ecommerce, Multi-brand), or another project and environment you can read.
 2. **Items**: tick what you want. Whatever the picked items reference (models, components, enumerations, taxonomies) comes along and is listed as needed by them.
 3. **Conflicts**: where a name is already taken here, **rename** the copy (it gets a number suffix, like `Post2`, or the apiId you type) or **merge** it into the existing element. Merging is offered when the shapes agree (same kind, and fields with the same apiId have the same type and list setting); it adds only the missing fields, or for an enumeration the missing values.
-4. **Plan**: what the import will do, and any problem with it. **Propose changes** stores it as one draft changeset under **Proposed changes**; nothing changes until someone applies it.
+4. **Plan**: what the import will do, and any problem with it. **Propose changes** stores it as one draft changeset under **Proposed changes**; nothing changes until someone applies it, which takes `schema:write` and a role without [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up).
 
 Copies get new ids, so they're independent of their source: later changes on either side don't affect the other. References between the imported items point at the copies (or at the elements they merged into). Content isn't copied, and neither are taxonomy terms; to copy content too, use an environment clone ([ENVIRONMENTS.md](./ENVIRONMENTS.md)) or an export bundle ([IMPORT-EXPORT.md](./IMPORT-EXPORT.md)). Reading another project's schema needs read access to it; proposing needs schema:write here.
 
@@ -168,6 +168,8 @@ The server fills the slug when an entry is created or saved:
 - while it **still equals the template's last output**, so it follows edits of the fields it reads.
 
 The last output is stored with the entry's draft (not part of its content, and never in the API), so the test is exact: a slug someone typed or changed is never overwritten, even when it happens to look like something the template could make, and clearing it hands it back to the template. A placeholder without a value (no category yet, a deleted or trashed reference) leaves the slug as it was rather than half-made. Referenced entries are read in their draft, in the locale being saved with its fallbacks.
+
+A slug is made only from values the person saving can read, since the slug shows them. When a [limited role](./PERMISSIONS.md) can't read the referenced entry, or a field the slug is built from is hidden from it, the slug stays as it was (empty on a new entry); this goes for **Generate from** too. Someone who can read them all fills it with their next save, or the writer types one.
 
 **Editing a referenced entry never rewrites the slugs built from it.** Renaming a category's slug leaves every post's slug (its URL) as it is. A post picks the new value up on its own next save, and only if its slug still follows the template; a slug that was typed or changed by hand stays for good. To move many entries at once, use find and replace or a migration script.
 

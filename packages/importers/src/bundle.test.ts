@@ -41,7 +41,7 @@ describe("bundles", () => {
     expect(read.files).toEqual({ [`assets/${sha}`]: bytes });
     expect(read.manifest).toMatchObject({
       format: "zelto-bundle",
-      version: 4,
+      version: 5,
       counts: { models: 2, enumerations: 1, entries: 3, assets: 1 },
     });
   });
@@ -55,7 +55,7 @@ describe("bundles", () => {
     const manifest = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
     const newer = {
       ...files,
-      "manifest.json": new TextEncoder().encode(JSON.stringify({ ...manifest, version: 5 })),
+      "manifest.json": new TextEncoder().encode(JSON.stringify({ ...manifest, version: 6 })),
     };
     expect(() => readBundle(newer)).toThrow(BundleError);
     expect(() => readBundle({ ...files, "schema.json": new TextEncoder().encode("{}") })).toThrow(
@@ -132,6 +132,22 @@ describe("bundles", () => {
     expect(() =>
       readBundle({ ...files, "entries.jsonl": new TextEncoder().encode(`${broken}\n`) }),
     ).toThrow("entries.jsonl line 1 has variants");
+  });
+
+  it("carry who may fetch an asset (v5), and refuse a visibility they don't know", () => {
+    const [first, ...rest] = contentful.assets;
+    if (!first) throw new Error("fixture has assets");
+    const files = bundleFiles({
+      ...structuredClone(contentful),
+      assets: [{ ...first, visibility: "private" }, ...rest],
+    });
+    const read = readBundle(files);
+    expect(read.assets[0]?.visibility).toBe("private");
+    expect(read.assets.slice(1).every((asset) => asset.visibility === undefined)).toBe(true);
+    const unknown = JSON.stringify({ ...first, visibility: "secret" });
+    expect(() =>
+      readBundle({ ...files, "assets.jsonl": new TextEncoder().encode(`${unknown}\n`) }),
+    ).toThrow("assets.jsonl line 1 has a visibility");
   });
 
   it("carry translated components (v4), and give older bundles' items ids by position", () => {
@@ -380,6 +396,7 @@ describe("links", () => {
           kind: "component",
           fields: [
             { ...field("f6", "link", "reference"), config: { allowedModelIds: ["mdl_page"] } },
+            field("f7", "photo", "asset"),
           ],
         },
       ],
@@ -400,15 +417,44 @@ describe("links", () => {
       image: "img",
       hero: { component: "Hero", data: { link: "a" } },
     };
+    const ids: Record<string, string> = { a: "new_a", img: "new_img" };
+    const maps = { entry: (id: string) => ids[id], asset: (id: string) => ids[id] };
+    const embeds = {
+      body: {
+        type: "doc",
+        content: [
+          { type: "assetEmbed", attrs: { assetId: "img", alt: "A cat" } },
+          { type: "assetEmbed", attrs: { assetId: "gone" } },
+          {
+            type: "componentEmbed",
+            attrs: { id: "cmp_1", component: "Hero", data: { link: "a", photo: "img" } },
+          },
+        ],
+      },
+    };
+    expect(collectLinks(page, schema, embeds)).toEqual({
+      entries: ["a"],
+      assets: ["img", "gone", "img"],
+      terms: [],
+    });
+    expect(mapLinks(page, schema, embeds, maps)).toEqual({
+      body: {
+        type: "doc",
+        content: [
+          { type: "assetEmbed", attrs: { assetId: "new_img", alt: "A cat" } },
+          {
+            type: "componentEmbed",
+            attrs: { id: "cmp_1", component: "Hero", data: { link: "new_a", photo: "new_img" } },
+          },
+        ],
+      },
+    });
     expect(collectLinks(page, schema, data)).toEqual({
       entries: ["a", "a", "gone", "gone", "a"],
       assets: ["img"],
       terms: [],
     });
-    const ids: Record<string, string> = { a: "new_a", img: "new_img" };
-    expect(
-      mapLinks(page, schema, data, { entry: (id) => ids[id], asset: (id) => ids[id] }),
-    ).toEqual({
+    expect(mapLinks(page, schema, data, maps)).toEqual({
       parent: "new_a",
       related: ["new_a"],
       body: {

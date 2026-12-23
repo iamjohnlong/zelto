@@ -9,7 +9,7 @@ Manage stages under **Settings → Stages** (it needs _Change settings_):
 - **Add stage:** a name, a color, and an API ID such as `QA` (upper case: a letter, then letters, digits or underscores, at most 32). The API ID names the stage in the APIs and can't change later.
 - **Edit:** rename or recolor any stage, system stages included.
 - **Move up / down:** change the order the Studio shows the stages in. Draft stays first.
-- **Delete stage** (⋯ menu): custom stages only. If entries are still in the stage, you're asked to confirm. The entries are then taken out of the stage in the background; their drafts and other stages are kept. Versions published to the stage stay in the entries' history. API tokens, webhooks and public API access that list the stage can't use it any more.
+- **Delete stage** (⋯ menu): custom stages only. If entries are still in the stage, you're asked to confirm, and deleting it also takes `content:publish` in that stage and a role that isn't [limited to some content](./PERMISSIONS.md). The entries are then taken out of the stage in the background; their drafts and other stages are kept. Versions published to the stage stay in the entries' history. API tokens, webhooks and public API access that list the stage can't use it any more.
 
 Every change is recorded in the audit log.
 
@@ -36,7 +36,15 @@ The _Publish_ permission lets a role publish and unpublish. A **custom role** ca
 - Nobody can give a role stages they can't publish to themselves, or give a role that publishes everywhere while they're limited.
 - A blocked publish fails with `FORBIDDEN` ("Your role can't publish to the PUBLISHED stage").
 
-API tokens aren't limited by roles: they publish only to stages they can read (see API tokens in [CONTENT-API.md](./CONTENT-API.md)).
+API tokens publish to, and unpublish from, only the stages they can read, and only when they read Draft too, which holds what they publish. Creating a publishing token that could publish nowhere is refused. These limits apply as well:
+
+- **Its creator's limit** when the token was made: a member who publishes only to QA can't make a token that publishes to Published. This covers tokens from the settings page, the playground, the Management API and apps. The token still reads every stage chosen for it.
+- **The role it follows**, as that role is now.
+- **The person who approved it**, for an [MCP connection](./MCP.md), as their role is now.
+
+**Settings → API tokens** shows where each token may publish and who made it.
+
+Tokens made before Zelto kept the creator's limit don't have one. [After an upgrade](./SELF-HOSTING.md#upgrading), each of them gets the limit its creator has then, and an [app](./APPS.md)'s token keeps only the permissions its scopes give. That can't cover tokens whose creator has left the project, or that were made with a token that's since been revoked: they keep publishing to every stage they read. Look through **Settings → API tokens** and replace the ones you don't want to publish everywhere.
 
 ### When publishing is blocked
 
@@ -63,7 +71,7 @@ When the time comes, the action runs **as the person who scheduled it** (or the 
 - `VALIDATION_FAILED`: the draft has errors (all of them are kept with the schedule: every locale's, unique values already taken in the stage, and references to entries that are gone).
 - `CONTENT_FROZEN`, or `NOT_FOUND` when the entry was deleted.
 
-Rescheduling hands the schedule over to whoever moved it.
+Rescheduling hands the schedule over to whoever moved it. You can move or cancel someone else's schedule only if you could do its action yourself: your role's stages and [content rules](./PERMISSIONS.md) apply. They get a [notification](./NOTIFICATIONS.md) saying what happened and who did it.
 
 ## Releases
 
@@ -75,15 +83,23 @@ A release is a named group of actions that go live together: publish an entry (t
 - **Run now**, or **Schedule…** it for a time (in your time zone). A scheduled release can be unscheduled. It runs as whoever ran or scheduled it, and that person's permission to publish is checked for every item when it runs.
 - **Merge into…** moves every entry into another open release and deletes this one. Where both releases have the same entry, the other release's action wins.
 
+**You add only what you could do yourself.** Adding an entry, changing its action and merging a release check that you may publish it to (or unpublish it from) that stage in those locales: your role's stages and [content rules](./PERMISSIONS.md) apply.
+
+**A scheduled release holds what its scheduler chose.** Whoever scheduled it can keep changing it. When anyone else (or an API token) adds, changes, removes or merges entries, or changes **Allow a non-atomic run**, the release goes back to **Open** and won't run at its time. The Studio tells the person who made the change, and the scheduler gets a [notification](./NOTIFICATIONS.md) naming the release and who changed it. Deleting one of its entries for good has the same effect. Schedule the release again when it's ready.
+
+**You run only what you could do yourself.** Running or scheduling a release takes the right to do everything in it that hasn't run. So does changing, unscheduling or merging away a release someone else scheduled, and deleting a release someone else made. An API token's stages and its role's content rules count the same way. Whoever had scheduled the release is told when someone else runs, moves, unschedules or deletes it.
+
 ### All or nothing
 
 A release runs in **one transaction** when it fits: every item applies, or none does. If one item fails, the release is marked **Failed** with that item's reason ("Nothing was published: …"), the item is marked, and nothing changes. Fix it and run the release again.
 
 Whether it fits is estimated from each entry's documents before the run: the documents and versions written, the filter-index and reference rows replaced, the schema read, the audit entry and the webhook deliveries. A release may use three quarters of Convex's per-transaction limits (16,000 writes, 16 MiB written, 32,000 documents and 16 MiB read). Typical entries fit about 500 to a release; large entries or big schemas fewer.
 
-A bigger release runs only if **Allow a non-atomic run** is on (edit the release). It then runs in batches, each its own transaction, with progress on the release page. Items that fail are listed with their reason and the release ends **Partly failed**; the others stay published. Running it again retries only the failed items. Without the setting, a too-big release fails with `TOO_LARGE` before changing anything.
+A bigger release runs only if **Allow a non-atomic run** is on (edit the release). It then runs in batches, each its own transaction, with progress on the release page. Items that fail are listed with their reason and the release ends **Partly failed**; the others stay published. Running it again retries only the failed items, as the person who runs it then. Without the setting, a too-big release fails with `TOO_LARGE` before changing anything.
 
 Statuses: **Open** → **Scheduled** → **Running** → **Done**, **Failed** or **Partly failed**.
+
+A release leaves out entries your role [can't read](./PERMISSIONS.md#content-rules) and says how many there are. A release too big to list in full (more than about 1,000 entries) shows the first ones, entries with problems before the others, and says how many more there are. All of them run. The reasons shown for entries that failed leave out problems with fields hidden from you and in locales you can't read, and say so. A role with content rules or field access sees why a run failed on the entry, not on the release.
 
 ### Release perspective
 
@@ -98,11 +114,11 @@ Preview what a release will publish before it runs. The GraphQL API takes a `rel
 }
 ```
 
-In the release's stage, its publish items read from the draft (the locales it publishes, plus shared fields) and its unpublish items are hidden; everything else reads as usual. Filters, ordering and references all apply to the result. It shows drafts, so it needs a token that can read the `DRAFT` stage (preview tokens can; the Studio's API playground always can). Items that already ran are read from the stage itself. The REST API doesn't take a release.
+In the release's stage, its publish items read from the draft (the locales it publishes, plus shared fields) and its unpublish items are hidden; everything else reads as usual. Filters, ordering and references all apply to the result. It shows drafts, so it needs a token that can read the `DRAFT` stage (preview tokens can; the Studio's API playground always can). Items that already ran are read from the stage itself. A publish item reads from the draft only for a role that may read that content in `DRAFT` too; others see what the stage holds now. The REST API doesn't take a release.
 
 ## Scheduled view
 
-**Scheduled** (under Content in the sidebar) shows a month calendar of scheduled publishes, unpublishes and releases, each linking to its entry or release, colored by status. Below it, the agenda lists them as **Upcoming**, **Completed** or **Failed**, with the reason for failures; upcoming ones can be rescheduled or cancelled from their ⋯ menu. The project's home page shows the next five in its **Scheduled** card.
+**Scheduled** (under Content in the sidebar) shows a month calendar of scheduled publishes, unpublishes and releases, each linking to its entry or release, colored by status. Below it, the agenda lists them as **Upcoming**, **Completed** or **Failed**, with the reason for failures; upcoming ones can be rescheduled or cancelled from their ⋯ menu. The project's home page shows the next five in its **Scheduled** card. Entries your role can't read aren't listed.
 
 ## Version history
 
@@ -113,6 +129,8 @@ Every publish records a version of the entry: what it copied to the stage, per l
 ## API
 
 - GraphQL: `schedulePublish<Model>(where, locales, to, at)` and `scheduleUnpublish<Model>(where, locales, from, at)`, with `at` an ISO-8601 UTC date-time; see [CONTENT-API.md](./CONTENT-API.md#mutations).
-- Management API, with an API token: `GET /management/v1/releases` (releases with their items; needs content read), `GET /management/v1/schedules` (pending scheduled actions), and `POST /management/v1/releases/run` with `{ "releaseId": "…" }` (needs publish; runs as the token).
+- Management API, with an API token: `GET /management/v1/releases` (releases with their items; needs content read), `GET /management/v1/schedules` (pending scheduled actions), and `POST /management/v1/releases/run` with `{ "releaseId": "…" }` (needs publish; runs as the token). Both lists leave out entries the token's role can't read, and a release's `hidden` counts them. One request reads a limited number of items (at most 1,000 per release for a token whose role limits reading): releases still to run are filled first, and a release with `truncated: true` has more items than were looked at.
 
-Every schedule and release change is recorded in the audit log (`schedule.*`, `release.*`), as is each publish they make.
+`locales` names the locales to publish or unpublish: at least one, each configured in the environment. An empty list or an unknown code fails with `VALIDATION_FAILED`. Leave `locales` out for every locale.
+
+Every schedule and release change is recorded in the audit log (`schedule.*`, `release.*`, with `release.item.add` and `release.item.remove` for its entries), as is each publish they make.

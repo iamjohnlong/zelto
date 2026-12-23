@@ -203,6 +203,9 @@ function MemoryCard() {
                             <RowMenu label={t("translationsSection.rememberedTranslationActions")}>
                               <MenuItem
                                 class="text-red-600 dark:text-red-400"
+                                data-agent-confirm={t(
+                                  "translationsSection.deletesThisRememberedTranslation",
+                                )}
                                 onSelect={() =>
                                   void removeRow({ rowId: row._id }).catch((error: unknown) =>
                                     toast(t("common.couldntDeleteIt"), {

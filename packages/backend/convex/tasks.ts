@@ -28,7 +28,7 @@ const MAX_DESCRIPTION = 5000;
 export const TASK_LIST_LIMIT = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Tasks the due-date cron handles per run; it continues in a follow-up run past that. */
-const NOTIFY_BATCH = 200;
+const NOTIFY_BATCH = 100;
 const MENTION = /(^|[^\w@])@([A-Za-z0-9_.-]{3,64})/g;
 
 async function loadEnvironment(ctx: QueryCtx, environmentId: Id<"environments">) {
@@ -635,7 +635,8 @@ export const assignable = query({
 /**
  * The daily due-date reminders (crons.ts): assignees (the creator when nobody is assigned) of
  * open tasks due within the next 24 hours get `taskDue`, those past due get `taskOverdue`, each
- * once per due date. Runs on in follow-up runs while a batch comes back full.
+ * once per due date. Each task's reminders go out on their own (`remind`), so none holds up the
+ * others. Runs on in follow-up runs while a batch comes back full.
  */
 export const notifyDue = internalMutation({
   args: {},
@@ -643,8 +644,13 @@ export const notifyDue = internalMutation({
   handler: async (ctx) => {
     const now = Date.now();
     let full = false;
-    const recipients = (task: Doc<"tasks">) =>
-      task.assigneeIds.length > 0 ? task.assigneeIds : [task.createdBy];
+    const start = async (tasks: Doc<"tasks">[], notice: "dueSoon" | "overdue") => {
+      for (const task of tasks) {
+        await ctx.db.patch(task._id, { dueNotice: notice });
+        await ctx.scheduler.runAfter(0, internal.tasks.remind, { taskId: task._id, notice });
+      }
+      full ||= tasks.length === NOTIFY_BATCH;
+    };
     for (const notice of ["none", "dueSoon"] as const) {
       const overdue = await ctx.db
         .query("tasks")
@@ -652,11 +658,7 @@ export const notifyDue = internalMutation({
           q.eq("status", "open").eq("dueNotice", notice).gt("dueAt", 0).lt("dueAt", now),
         )
         .take(NOTIFY_BATCH);
-      for (const task of overdue) {
-        await notify(ctx, task, "taskOverdue", recipients(task), task.createdBy);
-        await ctx.db.patch(task._id, { dueNotice: "overdue" });
-      }
-      full ||= overdue.length === NOTIFY_BATCH;
+      await start(overdue, "overdue");
     }
     const dueSoon = await ctx.db
       .query("tasks")
@@ -668,13 +670,25 @@ export const notifyDue = internalMutation({
           .lte("dueAt", now + DAY_MS),
       )
       .take(NOTIFY_BATCH);
-    for (const task of dueSoon) {
-      await notify(ctx, task, "taskDue", recipients(task), task.createdBy);
-      await ctx.db.patch(task._id, { dueNotice: "dueSoon" });
-    }
-    if (full || dueSoon.length === NOTIFY_BATCH) {
-      await ctx.scheduler.runAfter(0, internal.tasks.notifyDue, {});
-    }
+    await start(dueSoon, "dueSoon");
+    if (full) await ctx.scheduler.runAfter(0, internal.tasks.notifyDue, {});
+    return null;
+  },
+});
+
+/** One task's reminders; none when it was completed or got another due date meanwhile. */
+export const remind = internalMutation({
+  args: {
+    taskId: v.id("tasks"),
+    notice: v.union(v.literal("dueSoon"), v.literal("overdue")),
+  },
+  returns: v.null(),
+  handler: async (ctx, { taskId, notice }) => {
+    const task = await ctx.db.get(taskId);
+    if (task?.status !== "open" || task.dueNotice !== notice) return null;
+    const recipients = task.assigneeIds.length > 0 ? task.assigneeIds : [task.createdBy];
+    const kind = notice === "overdue" ? "taskOverdue" : "taskDue";
+    await notify(ctx, task, kind, recipients, task.createdBy);
     return null;
   },
 });

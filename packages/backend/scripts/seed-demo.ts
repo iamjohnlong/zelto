@@ -12,6 +12,8 @@
  * (matched by apiId and slug) and preview URLs are kept, and nothing is deleted.
  *
  *   ZELTO_USERNAME=owner ZELTO_PASSWORD=… pnpm --filter @zelto/backend seed:demo [slug]
+ *
+ * A fresh install with a setup code (docs/AUTH.md) needs it too, as ZELTO_SETUP_TOKEN.
  */
 
 import { crc32, deflateSync } from "node:zlib";
@@ -40,7 +42,11 @@ const credentials = { username, password };
 let session = await client.mutation(api.auth.signInWithUsernamePassword, credentials);
 if (session.status !== "complete") {
   // A fresh install: nobody to sign in as yet.
-  const signUp = await client.mutation(api.auth.signUpWithUsernamePassword, credentials);
+  const setupCode = process.env.ZELTO_SETUP_TOKEN;
+  const signUp = await client.mutation(api.auth.signUpWithUsernamePassword, {
+    ...credentials,
+    ...(setupCode ? { setupCode } : {}),
+  });
   if (signUp.status !== "complete") {
     throw new Error(
       `Sign-in failed (${JSON.stringify(session.userError)}) and so did sign-up (${JSON.stringify(signUp.userError)})`,

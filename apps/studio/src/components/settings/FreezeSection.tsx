@@ -232,7 +232,12 @@ export function FreezeSection() {
                                 label={t("freezeSection.actionsForFreeze", { name: freeze.name })}
                               >
                                 <Show when={stateOf(freeze) !== "ended"}>
-                                  <MenuItem onSelect={() => void onEnd(freeze)}>
+                                  <MenuItem
+                                    data-agent-confirm={t(
+                                      "freezeSection.theFreezeNoLongerBlocksChanges",
+                                    )}
+                                    onSelect={() => void onEnd(freeze)}
+                                  >
                                     <MenuItemIcon>
                                       <Icon name="check" class="size-4" />
                                     </MenuItemIcon>

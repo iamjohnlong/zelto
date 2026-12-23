@@ -4,19 +4,28 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { actorGuard, type ContentGuard } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { notifyPublishFailed } from "./lib/notify";
 import {
+  assertCanPlan,
+  assertCanTakeOver,
   assertRunnable,
   checkPlan,
   checkRunAt,
   entrySummaryV,
   jobCrashed,
+  readableError,
+  readableItem,
+  readableReleaseError,
+  releaseChanging,
   runErrorOf,
   runPlannedAction,
   startRelease,
   summarizeEntries,
+  tellReleaseScheduler,
+  unscheduleRelease,
 } from "./lib/publishing";
 import {
   entryActionV,
@@ -43,9 +52,10 @@ import { usernamesOf } from "./lib/users";
 /**
  * Releases (PUB-05): named groups of publishes and unpublishes that run together, now or at a
  * set time, as the person who ran or scheduled them (their permission is checked per item when
- * it runs). A release that fits one transaction runs atomically: every item applies or none
- * does. A bigger one runs only when `allowBatched`, in batches that each commit on their own,
- * with a per-item failure report. A check runs every item's publish checks without writing.
+ * it runs), so a scheduled one whose items someone else changes is open again. A release that
+ * fits one transaction runs atomically: every item applies or none does. A bigger one runs only
+ * when `allowBatched`, in batches that each commit on their own, with a per-item failure report.
+ * A check runs every item's publish checks without writing.
  */
 
 const WHO = "The person who ran this release";
@@ -97,8 +107,14 @@ function countItems(items: Doc<"releaseItems">[]) {
   return counts;
 }
 
-/** A release as the Studio shows it; a run whose job died reads as failed. */
-async function present(ctx: QueryCtx, release: Doc<"releases">, items: Doc<"releaseItems">[]) {
+/** A release as the Studio shows it to `guard`'s reader; a run whose job died reads as failed. */
+async function present(
+  ctx: QueryCtx,
+  guard: ContentGuard,
+  release: Doc<"releases">,
+  items: Doc<"releaseItems">[],
+) {
+  const error = readableReleaseError(guard, release);
   const crashed =
     release.status === "scheduled" || release.status === "running"
       ? await jobCrashed(ctx, release.jobId)
@@ -115,11 +131,7 @@ async function present(ctx: QueryCtx, release: Doc<"releases">, items: Doc<"rele
     ...(release.mode ? { mode: release.mode } : {}),
     ...(release.startedAt !== undefined ? { startedAt: release.startedAt } : {}),
     ...(release.finishedAt !== undefined ? { finishedAt: release.finishedAt } : {}),
-    ...(crashed
-      ? { error: { code: "CRASHED", message: crashed } }
-      : release.error
-        ? { error: release.error }
-        : {}),
+    ...(crashed ? { error: { code: "CRASHED", message: crashed } } : error ? { error } : {}),
     ...(release.checkedAt !== undefined ? { checkedAt: release.checkedAt } : {}),
     ...(release.estimate ? { estimate: release.estimate } : {}),
     ...(release.notes ? { notes: release.notes } : {}),
@@ -157,13 +169,16 @@ export const list = query({
   handler: async (ctx, { environmentId }) => {
     const environment = await ctx.db.get(environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
+    const guard = await actorGuard(ctx, environment, userId);
     const releases = await ctx.db
       .query("releases")
       .withIndex("by_env_runAt", (q) => q.eq("environmentId", environmentId))
       .take(200);
     const presented = await Promise.all(
-      releases.map(async (release) => present(ctx, release, await itemsOf(ctx, release._id))),
+      releases.map(async (release) =>
+        present(ctx, guard, release, await itemsOf(ctx, release._id)),
+      ),
     );
     return presented.sort((a, b) => b.updatedAt - a.updatedAt);
   },
@@ -191,6 +206,10 @@ export const get = query({
           problem: v.optional(runErrorV),
         }),
       ),
+      /** How many items are on entries the caller can't read, left out of `items`. */
+      hidden: v.number(),
+      /** How many more items there are than one read can show; ones with problems come first. */
+      more: v.number(),
     }),
   ),
   handler: async (ctx, { releaseId }) => {
@@ -198,25 +217,34 @@ export const get = query({
     if (!release) return null;
     const environment = await ctx.db.get(release.environmentId);
     if (!environment) return null;
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
     const items = await itemsOf(ctx, releaseId);
-    const snapshot = await loadSnapshot(ctx, environment._id);
+    const urgent = items.filter((item) => item.error || item.problem);
     const entries = await summarizeEntries(
       ctx,
       environment,
-      snapshot,
-      items.map((item) => item.entryId),
+      userId,
+      [...urgent, ...items].map((item) => item.entryId),
     );
+    const guard = await actorGuard(ctx, environment, userId);
+    const read = items.filter((item) => entries.has(item.entryId));
+    const shown: (Doc<"releaseItems"> & { entry: Infer<typeof entrySummaryV> | null })[] = [];
+    for (const item of read) {
+      const entry = entries.get(item.entryId) ?? null;
+      if (entry !== "hidden") shown.push({ ...(await readableItem(ctx, guard, item)), entry });
+    }
     const runBy = release.runBy ?? release.createdBy;
     const names = await usernamesOf(ctx, [runBy]);
     return {
-      release: await present(ctx, release, items),
+      release: await present(ctx, guard, release, items),
       runBy: names.get(runBy) ?? null,
       budget: { writes: WRITE_BUDGET, reads: READ_BUDGET, bytes: BYTE_BUDGET },
-      items: items.map((item) => ({
+      hidden: read.length - shown.length,
+      more: items.length - read.length,
+      items: shown.map((item) => ({
         _id: item._id,
         entryId: item.entryId,
-        entry: entries.get(item.entryId) ?? null,
+        entry: item.entry,
         action: item.action,
         stage: item.stage,
         ...(item.locales ? { locales: item.locales } : {}),
@@ -281,7 +309,10 @@ export const create = mutation({
   },
 });
 
-/** Renames the release, or changes its description or whether it may run in batches. */
+/**
+ * Renames the release, or changes its description or whether it may run in batches: that one
+ * changes how it runs, so `unscheduled` as for adding.
+ */
 export const update = mutation({
   args: {
     releaseId: v.id("releases"),
@@ -289,11 +320,21 @@ export const update = mutation({
     description: v.optional(v.string()),
     allowBatched: v.optional(v.boolean()),
   },
-  returns: v.null(),
+  returns: v.object({ unscheduled: v.boolean() }),
   handler: async (ctx, args) => {
     const { release } = await loadRelease(ctx, args.releaseId);
     const { userId } = await requirePermission(ctx, release.projectId, "content:publish");
     if (release.status === "running") fail("CONFLICT", "The release is running");
+    let unscheduled = false;
+    if (args.allowBatched !== undefined && args.allowBatched !== release.allowBatched) {
+      if (release.status === "scheduled") await assertCanTakeOver(ctx, release, userId);
+      unscheduled = await releaseChanging(
+        ctx,
+        release,
+        userId,
+        (who) => `${who} changed whether it may run in batches`,
+      );
+    }
     const name = args.name === undefined ? release.name : cleanName(args.name);
     await ctx.db.patch(release._id, {
       name,
@@ -313,7 +354,7 @@ export const update = mutation({
         ...(args.allowBatched !== undefined ? { allowBatched: args.allowBatched } : {}),
       },
     });
-    return null;
+    return { unscheduled };
   },
 });
 
@@ -326,7 +367,9 @@ export const remove = mutation({
     if (release.status === "running" && !(await jobCrashed(ctx, release.jobId))) {
       fail("CONFLICT", "The release is running");
     }
+    await assertCanTakeOver(ctx, release, userId);
     if (release.status === "scheduled" && release.jobId) await ctx.scheduler.cancel(release.jobId);
+    await tellReleaseScheduler(ctx, release, userId, (who) => `${who} deleted it`);
     for (const item of await itemsOf(ctx, releaseId)) await ctx.db.delete(item._id);
     await ctx.db.delete(releaseId);
     await audit(ctx, {
@@ -351,22 +394,27 @@ const addItemsArgs = {
 const addItemsV = v.object(addItemsArgs);
 
 /**
- * Adds entries to the release with one action (publish to, or unpublish from, `stage`;
- * PUBLISHED by default), optionally for some locales. An entry already in the release has its
- * action replaced. The caller checks content:publish.
+ * Adds entries to the release as `actorId` with one action (publish to, or unpublish from,
+ * `stage`; PUBLISHED by default), optionally for some locales, that they may do themselves. An
+ * entry already in the release has its action replaced. `unscheduled`: someone else had
+ * scheduled the release, and it's open again; that takes the right to do all of it. The caller
+ * checks content:publish.
  */
 export async function addReleaseItems(
   ctx: MutationCtx,
   release: Doc<"releases">,
   environment: Doc<"environments">,
+  actorId: string,
   args: Infer<typeof addItemsV>,
-): Promise<{ added: number; updated: number }> {
+): Promise<{ added: number; updated: number; unscheduled: boolean }> {
   assertEditable(release);
+  if (args.entryIds.length === 0) return { added: 0, updated: 0, unscheduled: false };
   if (args.entryIds.length > MAX_ADD) {
     fail("VALIDATION_FAILED", `Add at most ${MAX_ADD} entries at once`);
   }
   const plan = { stage: args.stage ?? "PUBLISHED", locales: args.locales };
   checkPlan(environment, plan);
+  if (release.status === "scheduled") await assertCanTakeOver(ctx, release, actorId);
   const existing = new Map(
     (await itemsOf(ctx, release._id)).map((item) => [item.entryId, item] as const),
   );
@@ -377,6 +425,7 @@ export async function addReleaseItems(
     if (!entry || entry.environmentId !== environment._id) {
       fail("NOT_FOUND", "An entry to add isn't in this environment");
     }
+    await assertCanPlan(ctx, environment, actorId, { entry, action: args.action, ...plan });
     const fields = {
       action: args.action,
       stage: plan.stage,
@@ -400,8 +449,29 @@ export async function addReleaseItems(
       added += 1;
     }
   }
+  const unscheduled = await releaseChanging(
+    ctx,
+    release,
+    actorId,
+    (who) => `${who} added or changed entries in it`,
+  );
   await itemsChanged(ctx, release._id);
-  return { added, updated };
+  await audit(ctx, {
+    projectId: release.projectId,
+    environmentId: release.environmentId,
+    actorId,
+    action: "release.item.add",
+    targetType: "release",
+    targetId: release._id,
+    details: {
+      name: release.name,
+      entries: [...new Set(args.entryIds)],
+      action: args.action,
+      stage: plan.stage,
+      ...(plan.locales ? { locales: plan.locales } : {}),
+    },
+  });
+  return { added, updated, unscheduled };
 }
 
 /** Marks a release's items as changed: the last check no longer describes them. */
@@ -415,46 +485,67 @@ async function itemsChanged(ctx: MutationCtx, releaseId: Id<"releases">) {
 
 export const addItems = mutation({
   args: { releaseId: v.id("releases"), ...addItemsArgs },
-  returns: v.object({ added: v.number(), updated: v.number() }),
+  returns: v.object({ added: v.number(), updated: v.number(), unscheduled: v.boolean() }),
   handler: async (ctx, { releaseId, ...args }) => {
     const { release, environment } = await loadRelease(ctx, releaseId);
-    await requirePermission(ctx, release.projectId, "content:publish");
-    return await addReleaseItems(ctx, release, environment, args);
+    const { userId } = await requirePermission(ctx, release.projectId, "content:publish");
+    return await addReleaseItems(ctx, release, environment, userId, args);
   },
 });
 
+/** Takes an entry out of the release; `unscheduled` as for adding. */
 export const removeItem = mutation({
   args: { itemId: v.id("releaseItems") },
-  returns: v.null(),
+  returns: v.object({ unscheduled: v.boolean() }),
   handler: async (ctx, { itemId }) => {
     const item = await ctx.db.get(itemId);
     if (!item) fail("NOT_FOUND", "Release item not found");
     const { release } = await loadRelease(ctx, item.releaseId);
-    await requirePermission(ctx, release.projectId, "content:publish");
+    const { userId } = await requirePermission(ctx, release.projectId, "content:publish");
     assertEditable(release);
+    if (release.status === "scheduled") await assertCanTakeOver(ctx, release, userId);
     await ctx.db.delete(itemId);
+    const unscheduled = await releaseChanging(
+      ctx,
+      release,
+      userId,
+      (who) => `${who} removed an entry from it`,
+    );
     await itemsChanged(ctx, release._id);
-    return null;
+    await audit(ctx, {
+      projectId: release.projectId,
+      environmentId: release.environmentId,
+      actorId: userId,
+      action: "release.item.remove",
+      targetType: "release",
+      targetId: release._id,
+      details: { name: release.name, entryId: item.entryId },
+    });
+    return { unscheduled };
   },
 });
 
 /**
  * Moves every item of `sourceId` into `targetId` and deletes the source. Where both have the
- * same entry, the target's item stays and the source's is dropped (`skipped`).
+ * same entry, the target's item stays and the source's is dropped (`skipped`). Each moved item
+ * needs the rights adding it does, and the source the rights deleting it does; `unscheduled`
+ * says so of the target.
  */
 export const merge = mutation({
   args: { sourceId: v.id("releases"), targetId: v.id("releases") },
-  returns: v.object({ moved: v.number(), skipped: v.number() }),
+  returns: v.object({ moved: v.number(), skipped: v.number(), unscheduled: v.boolean() }),
   handler: async (ctx, { sourceId, targetId }) => {
     if (sourceId === targetId) fail("VALIDATION_FAILED", "Choose another release to merge into");
     const { release: source } = await loadRelease(ctx, sourceId);
-    const { release: target } = await loadRelease(ctx, targetId);
+    const { release: target, environment } = await loadRelease(ctx, targetId);
     if (source.environmentId !== target.environmentId) {
       fail("VALIDATION_FAILED", "Releases can only merge within one environment");
     }
     const { userId } = await requirePermission(ctx, source.projectId, "content:publish");
     assertEditable(source);
     assertEditable(target);
+    await assertCanTakeOver(ctx, source, userId);
+    if (target.status === "scheduled") await assertCanTakeOver(ctx, target, userId);
     const taken = new Set((await itemsOf(ctx, targetId)).map((item) => item.entryId));
     let moved = 0;
     let skipped = 0;
@@ -463,6 +554,9 @@ export const merge = mutation({
         await ctx.db.delete(item._id);
         skipped += 1;
       } else {
+        const entry = await ctx.db.get(item.entryId);
+        if (!entry) fail("NOT_FOUND", "An entry in the release no longer exists");
+        await assertCanPlan(ctx, environment, userId, { ...item, entry });
         await ctx.db.patch(item._id, {
           releaseId: targetId,
           status: "pending",
@@ -472,8 +566,22 @@ export const merge = mutation({
         moved += 1;
       }
     }
+    await tellReleaseScheduler(
+      ctx,
+      source,
+      userId,
+      (who) => `${who} merged it into “${target.name}”`,
+    );
     if (source.status === "scheduled" && source.jobId) await ctx.scheduler.cancel(source.jobId);
     await ctx.db.delete(sourceId);
+    const unscheduled =
+      moved > 0 &&
+      (await releaseChanging(
+        ctx,
+        target,
+        userId,
+        (who) => `${who} merged “${source.name}” into it`,
+      ));
     await itemsChanged(ctx, targetId);
     await audit(ctx, {
       projectId: target.projectId,
@@ -484,7 +592,7 @@ export const merge = mutation({
       targetId,
       details: { from: source.name, into: target.name, moved, skipped },
     });
-    return { moved, skipped };
+    return { moved, skipped, unscheduled };
   },
 });
 
@@ -649,6 +757,12 @@ export async function scheduleRelease(
   await assertRunnable(ctx, release, actorId);
   checkRunAt(runAt);
   if (release.status === "scheduled" && release.jobId) await ctx.scheduler.cancel(release.jobId);
+  await tellReleaseScheduler(
+    ctx,
+    release,
+    actorId,
+    (who) => `${who} scheduled it for another time, and it runs as them`,
+  );
   const jobId = await ctx.scheduler.runAt(runAt, internal.releases.execute, {
     releaseId: release._id,
   });
@@ -691,23 +805,9 @@ export const unschedule = mutation({
     const { release } = await loadRelease(ctx, releaseId);
     const { userId } = await requirePermission(ctx, release.projectId, "content:publish");
     if (release.status !== "scheduled") fail("CONFLICT", "The release isn't scheduled");
-    if (release.jobId) await ctx.scheduler.cancel(release.jobId);
-    await ctx.db.patch(releaseId, {
-      status: "open",
-      runAt: undefined,
-      timezone: undefined,
-      jobId: undefined,
-      updatedAt: Date.now(),
-    });
-    await audit(ctx, {
-      projectId: release.projectId,
-      environmentId: release.environmentId,
-      actorId: userId,
-      action: "release.schedule",
-      targetType: "release",
-      targetId: releaseId,
-      details: { name: release.name, runAt: null },
-    });
+    await assertCanTakeOver(ctx, release, userId);
+    await unscheduleRelease(ctx, release, userId);
+    await tellReleaseScheduler(ctx, release, userId, (who) => `${who} took it off the schedule`);
     return null;
   },
 });
@@ -762,6 +862,11 @@ export const execute = internalMutation({
           ? plan.items.find((candidate) => candidate._id === failed.itemId)
           : undefined;
         if (item && failed) await ctx.db.patch(item._id, { status: "failed", error: failed.error });
+        const guard = await actorGuard(ctx, environment, actorId);
+        const told =
+          item && failed
+            ? await readableError(ctx, guard, item.entryId, failed.error)
+            : (failed?.error ?? error);
         await ctx.db.patch(releaseId, {
           ...start,
           mode: "atomic",
@@ -775,7 +880,7 @@ export const execute = internalMutation({
         await notifyPublishFailed(ctx, {
           projectId: release.projectId,
           userId: actorId,
-          message: `Release “${release.name}” failed. Nothing was published: ${failed?.error.message ?? error.message}`,
+          message: `Release “${release.name}” failed. Nothing was published: ${told.message}`,
         });
       }
       return null;

@@ -119,7 +119,7 @@ ZELTO_USERNAME=owner ZELTO_PASSWORD='choose-a-password' \
   pnpm --filter @zelto/backend seed:demo
 ```
 
-It signs up that user if the install has none, creates the `demo` project, and only adds what's missing, so it's safe to run again. Then sign in to the Studio as that user and open the starter at http://localhost:3001.
+It signs up that user if the install has none (set `ZELTO_SETUP_TOKEN` too when the deployment has a [setup code](docs/AUTH.md#setup-code)), creates the `demo` project, and only adds what's missing, so it's safe to run again. Then sign in to the Studio as that user and open the starter at http://localhost:3001.
 
 To use the AI features locally, set your Anthropic key with `pnpm ai:key` (it isn't shown on screen). Other providers are in [docs/AI.md](docs/AI.md).
 
@@ -150,6 +150,8 @@ cp docker/env.example .env   # set your URLs and ports
 ./docker/setup.sh
 ```
 
+It prints the Studio's address and a setup code. Create the first account with that code: it owns the install.
+
 TLS with Caddy, Postgres, upgrades and the deployment settings are in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md); scheduled backups and restore in [docs/BACKUPS.md](docs/BACKUPS.md).
 
 ### Deploying to Convex Cloud
@@ -163,7 +165,7 @@ export CONVEX_DEPLOY_KEY='prod:…'
 pnpm deploy:cloud --host vercel
 ```
 
-It checks the deploy key and the host login first, then prints the Studio URL and the deployment settings to set next (`SITE_URL`, AI and OAuth keys). Deploy buttons, Git-connected builds and a GitHub Actions workflow are in [docs/DEPLOY.md](docs/DEPLOY.md).
+It checks the deploy key and the host login first, then prints the Studio URL, the setup code a new install's first account needs, and the deployment settings to set next (`SITE_URL`, AI and OAuth keys). Deploy buttons, Git-connected builds and a GitHub Actions workflow are in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Using Zelto from your own app
 

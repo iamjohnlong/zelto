@@ -1,32 +1,40 @@
 import {
+  type ApiData,
   localizationDrift,
   type ModelDef,
+  mergeLocalized,
   pruneOverlays,
   replayLocalizedToggles,
   type SchemaSnapshot,
   type StoredData,
+  toApi,
 } from "@zelto/core";
-import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { requirePermission } from "./access";
 import { audit } from "./audit";
 import { recordPurge, recordRestore } from "./changes";
+import { actorGuard, type ContentGuard, deny } from "./contentRules";
 import { cacheTag, enqueuePurge } from "./delivery";
 import {
-  assertUnique,
   deleteDocument,
   deleteEntryEverywhere,
   mergeLocales,
   NEUTRAL_LOCALE,
   stageDocuments,
+  uniqueConflicts,
   writeDocument,
 } from "./entryStore";
+import { localeChain } from "./entryView";
 import type { EntryAction } from "./entryWrites";
 import { fail } from "./errors";
+import { assertWritable } from "./freezes";
 import { pairedTargets } from "./inverseRefs";
 import { forgetPurgedEntry } from "./publishing";
 import { loadSnapshot } from "./snapshot";
+import { assertCanPublishToStage } from "./stages";
 import { emitWebhookEvent } from "./webhooks";
+import { assertPublishAllowed } from "./workflows";
 
 /**
  * The trash. Deleting an entry moves its documents (every stage and locale) into
@@ -178,6 +186,165 @@ function layOut(
   return laid;
 }
 
+/** A trashed entry's documents, every stage and locale. */
+export async function trashedDocs(
+  ctx: QueryCtx | MutationCtx,
+  entryId: Id<"entries">,
+): Promise<Doc<"trashedDocuments">[]> {
+  return await ctx.db
+    .query("trashedDocuments")
+    .withIndex("by_entry", (q) => q.eq("entryId", entryId))
+    .collect();
+}
+
+/** A trashed entry's content in one stage and locale, as content rules judge it. */
+interface TrashedContent {
+  /** Undefined when the stage has no locale's document. */
+  locale: string | undefined;
+  /** By apiId, as a restore would lay it out; empty when the model is gone. */
+  shown: ApiData;
+  /**
+   * `shown` for rules to judge. Undefined when the entry holds values of a deleted field (or the
+   * model is gone): a condition may be on that field, so only rules without conditions can allow
+   * anything on it.
+   */
+  data: ApiData | undefined;
+}
+
+/** One stage of a trashed entry (`docs`: that stage's documents), per locale. */
+function trashedContents(
+  model: ModelDef | undefined,
+  snapshot: SchemaSnapshot,
+  docs: readonly Doc<"trashedDocuments">[],
+  environment: Doc<"environments">,
+  withFallbacks: boolean,
+): TrashedContent[] {
+  const codes = docs.map((doc) => doc.locale).filter((locale) => locale !== NEUTRAL_LOCALE);
+  const locales = codes.length > 0 ? codes : [undefined];
+  if (!model) return locales.map((locale) => ({ locale, shown: {}, data: undefined }));
+  const known = docs.every((doc) =>
+    Object.keys(doc.data).every((id) => model.fields.some((field) => field.id === id)),
+  );
+  const laid = layOut(model, snapshot, docs, environment);
+  const neutral = laid.get(NEUTRAL_LOCALE) ?? {};
+  return locales.map((locale) => {
+    const chain = !locale ? [] : withFallbacks ? localeChain(environment, locale) : [locale];
+    const layers = chain.flatMap((code) => {
+      const data = laid.get(code);
+      return data ? [{ locale: code, data }] : [];
+    });
+    const shown = toApi(model, snapshot, mergeLocalized(model, snapshot, neutral, layers));
+    return { locale, shown, data: known ? shown : undefined };
+  });
+}
+
+/**
+ * What a restricted reader sees of a trashed entry with these `docs`: null when they can't read
+ * its draft (or, without a draft, another stage) in any locale; else its title from the first
+ * locale they can, null when it's hidden from them.
+ */
+export function readTrashed(args: {
+  row: Doc<"trash">;
+  docs: readonly Doc<"trashedDocuments">[];
+  environment: Doc<"environments">;
+  snapshot: SchemaSnapshot;
+  guard: ContentGuard;
+}): { title: string | null } | null {
+  const { row, docs, environment, snapshot, guard } = args;
+  const model = snapshot.models.find((candidate) => candidate.id === row.modelId);
+  const own = new Set(docs.map((doc) => doc.stage));
+  const order = [environment.defaultLocale, ...environment.locales.map((locale) => locale.code)];
+  const rank = (locale: string | undefined) => {
+    const index = locale === undefined ? -1 : order.indexOf(locale);
+    return index < 0 ? order.length : index;
+  };
+  for (const stage of own.has(DRAFT) ? [DRAFT] : own) {
+    const readable = trashedContents(
+      model,
+      snapshot,
+      docs.filter((doc) => doc.stage === stage),
+      environment,
+      true,
+    )
+      .filter(({ locale, data }) =>
+        guard.allows("read", { modelId: row.modelId, stage, locale, data }),
+      )
+      .sort((a, b) => rank(a.locale) - rank(b.locale));
+    if (readable.length === 0) continue;
+    const titleField = model?.fields.find((field) => field.id === model.titleFieldId);
+    const titles = readable.map(({ shown }) =>
+      titleField ? guard.strip(row.modelId, shown)[titleField.apiId] : undefined,
+    );
+    const title = titles.find((value) => typeof value === "string" && value !== "");
+    return { title: typeof title === "string" ? title : null };
+  }
+  return null;
+}
+
+/**
+ * Restoring and purging need what deleting the entry did: the rules must allow `delete` in every
+ * locale of its draft (lib/entryWrites.ts `removeEntry`).
+ */
+export async function assertCanDeleteTrashed(ctx: MutationCtx, args: EntryAction): Promise<void> {
+  const { entry, environment, userId } = args;
+  const guard = await actorGuard(ctx, environment, userId);
+  const { snapshot } = guard;
+  if (!snapshot) return;
+  const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
+  const docs = (await trashedDocs(ctx, entry._id)).filter((doc) => doc.stage === DRAFT);
+  for (const { locale, data } of trashedContents(model, snapshot, docs, environment, false)) {
+    if (!guard.allows("delete", { modelId: entry.modelId, locale, data })) {
+      deny("delete", model, { locale });
+    }
+  }
+}
+
+/**
+ * Putting a trashed entry back into the stages it was published to needs what publishing it
+ * there does: the permission, the role's stages, no freeze, a workflow step that publishes there
+ * (the one the entry comes back in, or an override role), and rules that allow `publish` in every
+ * locale that comes back, judged on the content that does.
+ */
+async function assertCanRepublish(
+  ctx: MutationCtx,
+  args: EntryAction & {
+    model: ModelDef;
+    snapshot: SchemaSnapshot;
+    stages: readonly { stage: string; docs: Doc<"trashedDocuments">[] }[];
+  },
+): Promise<void> {
+  const { entry, environment, userId, model, snapshot } = args;
+  if (args.stages.length === 0) return;
+  await requirePermission(ctx, entry.projectId, "content:publish");
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
+  for (const { stage, docs } of args.stages) {
+    await assertCanPublishToStage(ctx, { projectId: entry.projectId, userId, stage });
+    await assertWritable(ctx, {
+      environment,
+      modelId: model.id,
+      action: "publish",
+      stage,
+      userId,
+      entryId: entry._id,
+    });
+    const codes = docs.map((doc) => doc.locale).filter((locale) => locale !== NEUTRAL_LOCALE);
+    await assertPublishAllowed(ctx, {
+      entry,
+      environment,
+      userId,
+      toStage: stage,
+      // Content without a locale of its own is every locale's.
+      locales: codes.length > 0 ? codes : environment.locales.map((locale) => locale.code),
+    });
+    if (!guard.restricted) continue;
+    for (const { locale, data } of trashedContents(model, snapshot, docs, environment, false)) {
+      if (!guard.allows("publish", { modelId: model.id, locale, stage, data })) {
+        deny("publish", model, { locale, stage });
+      }
+    }
+  }
+}
+
 export interface RestoreResult {
   /** Unique values another published entry took meanwhile: the draft needs a change. */
   conflicts: { field: string; value: string | number }[];
@@ -187,47 +354,12 @@ export interface RestoreResult {
   stages: string[];
 }
 
-/** The UNIQUE_VIOLATION `assertUnique` raises for `data`, or null when the values are free. */
-async function uniqueConflict(
-  ctx: MutationCtx,
-  args: {
-    model: ModelDef;
-    environmentId: Id<"environments">;
-    stage: string;
-    locale: string;
-    data: StoredData;
-    entryId: Id<"entries">;
-  },
-): Promise<{ field: string; value: string | number } | null> {
-  try {
-    await assertUnique(ctx, args);
-    return null;
-  } catch (error) {
-    if (!(error instanceof ConvexError)) throw error;
-    const data: unknown = error.data;
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      "code" in data &&
-      data.code === "UNIQUE_VIOLATION" &&
-      "details" in data &&
-      typeof data.details === "object" &&
-      data.details !== null &&
-      "field" in data.details &&
-      "value" in data.details
-    ) {
-      const { field, value } = data.details;
-      return { field: String(field), value: typeof value === "number" ? value : String(value) };
-    }
-    throw error;
-  }
-}
-
 /**
  * Restores a trashed entry under its old id: always its draft, and with `published` the other
  * stages it was in (e.g. PUBLISHED) exactly as they were. Restoring a published state whose
  * unique values another entry took meanwhile fails with UNIQUE_VIOLATION before anything is
- * written; a draft-only restore succeeds and reports those conflicts instead.
+ * written; a draft-only restore succeeds and reports those conflicts instead. The draft coming
+ * back counts as editing for content freezes; the other stages need what publishing does.
  */
 export async function restoreFromTrash(
   ctx: MutationCtx,
@@ -255,10 +387,7 @@ export async function restoreFromTrash(
     }
   }
 
-  const trashed = await ctx.db
-    .query("trashedDocuments")
-    .withIndex("by_entry", (q) => q.eq("entryId", entry._id))
-    .collect();
+  const trashed = await trashedDocs(ctx, entry._id);
   const configured = new Set(environment.locales.map((locale) => locale.code));
   const droppedLocales = [
     ...new Set(
@@ -286,19 +415,68 @@ export async function restoreFromTrash(
   });
 
   // Every check runs before anything is written.
+  await assertWritable(ctx, {
+    environment,
+    modelId: model.id,
+    action: "edit",
+    userId,
+    entryId: entry._id,
+  });
+  await assertCanRepublish(ctx, {
+    ...args,
+    model,
+    snapshot,
+    stages: stages
+      .filter((stage) => stage !== DRAFT)
+      .map((stage) => ({
+        stage,
+        docs: trashed.filter((doc) => doc.stage === stage && !droppedLocales.includes(doc.locale)),
+      })),
+  });
   const unique = { model, environmentId: environment._id, entryId: entry._id };
+  // Content permissions: a conflict names the field and its value, so only to who can see them.
+  const guard = await actorGuard(ctx, environment, userId, snapshot);
+  const readable = new Map<string, (string | undefined)[]>();
+  const sees = (stage: string, locale: string, field: ModelDef["fields"][number]): boolean => {
+    let locales = readable.get(stage);
+    if (!locales) {
+      const docs = trashed.filter((doc) => doc.stage === stage);
+      locales = trashedContents(model, snapshot, docs, environment, true)
+        .filter((content) =>
+          guard.allows("read", {
+            modelId: model.id,
+            stage,
+            locale: content.locale,
+            data: content.data,
+          }),
+        )
+        .map((content) => content.locale);
+      readable.set(stage, locales);
+    }
+    if (guard.fields(model.id)[field.apiId] === "hidden") return false;
+    return locale === NEUTRAL_LOCALE ? locales.length > 0 : locales.includes(locale);
+  };
   for (const plan of plans) {
     if (plan.stage === DRAFT) continue;
     for (const [locale, data] of plan.laid) {
-      await assertUnique(ctx, { ...unique, stage: plan.stage, locale, data });
+      const taken = await uniqueConflicts(ctx, { ...unique, stage: plan.stage, locale, data });
+      const conflict = taken.find(({ field }) => sees(plan.stage, locale, field)) ?? taken[0];
+      if (!conflict) continue;
+      const { field, value, message } = conflict;
+      if (sees(plan.stage, locale, field)) {
+        fail("UNIQUE_VIOLATION", message, { field: field.apiId, value });
+      }
+      fail("UNIQUE_VIOLATION", "Another entry already uses one of this entry's unique values");
     }
   }
   const conflicts: RestoreResult["conflicts"] = [];
   const draft = plans.find((plan) => plan.stage === DRAFT);
   if (!args.published && draft && stageExists("PUBLISHED")) {
     for (const [locale, data] of draft.laid) {
-      const conflict = await uniqueConflict(ctx, { ...unique, stage: "PUBLISHED", locale, data });
-      if (conflict) conflicts.push(conflict);
+      const taken = await uniqueConflicts(ctx, { ...unique, stage: "PUBLISHED", locale, data });
+      for (const { field, value } of taken) {
+        if (sees(DRAFT, locale, field)) conflicts.push({ field: field.apiId, value });
+      }
     }
   }
 

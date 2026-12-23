@@ -14,7 +14,7 @@ import { searchProxy } from "./lib/externalSearchHttp";
 import { registerHealthRoutes } from "./lib/healthHttp";
 import { instrumented } from "./lib/httpObservability";
 import { registerManagementRoutes } from "./lib/managementHttp";
-import { handleMcp } from "./lib/mcp";
+import { handleMcp, MAX_BATCH_MESSAGES } from "./lib/mcp";
 import { bearerChallenge } from "./lib/oauth";
 import { MCP_CORS_HEADERS, mcpUnauthorized, registerOAuthRoutes } from "./lib/oauthHttp";
 import { HASH_PATTERN, sha256Hex } from "./lib/persistedQueries";
@@ -231,13 +231,17 @@ const handleGraphql = async (ctx: ActionCtx, request: Request): Promise<Response
   // Remote fields (docs/REMOTE-CONTENT.md): the query runs again with the remote data it asked
   // for, fetched here (lib/remoteResolve.ts).
   if (target) {
-    const result = await withRemoteData(ctx, "graphql", (remoteResults) =>
-      ctx.runQuery(internal.graphql.executePublic, {
-        target,
-        ...args,
-        ...(locales ? { locales } : {}),
-        ...(remoteResults ? { remoteResults } : {}),
-      }),
+    const result = await withRemoteData(
+      ctx,
+      "graphql",
+      (remoteResults) =>
+        ctx.runQuery(internal.graphql.executePublic, {
+          target,
+          ...args,
+          ...(locales ? { locales } : {}),
+          ...(remoteResults ? { remoteResults } : {}),
+        }),
+      request,
     );
     return await deliveryResponse(request, result, CORS_HEADERS);
   }
@@ -417,15 +421,19 @@ const handleRest = async (ctx: ActionCtx, request: Request): Promise<Response> =
   } = Object.fromEntries(url.searchParams);
   if (request.method === "GET") {
     // Remote fields and external records: fetched here, then the read runs again with them.
-    const result = await withRemoteData(ctx, "rest", (remoteResults) =>
-      ctx.runQuery(internal.rest.read, {
-        ...caller,
-        ...inEnvironment,
-        ...(locales ? { locales } : {}),
-        path,
-        params,
-        ...(remoteResults ? { remoteResults } : {}),
-      }),
+    const result = await withRemoteData(
+      ctx,
+      "rest",
+      (remoteResults) =>
+        ctx.runQuery(internal.rest.read, {
+          ...caller,
+          ...inEnvironment,
+          ...(locales ? { locales } : {}),
+          path,
+          params,
+          ...(remoteResults ? { remoteResults } : {}),
+        }),
+      token ? undefined : request,
     );
     if (result.touchTokenId) {
       await ctx.runMutation(internal.apiTokens.touch, { tokenId: result.touchTokenId });
@@ -603,21 +611,26 @@ http.route({
  * MCP server for AI clients; see `lib/mcp.ts`. Only POST: there's no server-sent stream. A
  * request without a usable token gets 401 with the OAuth challenge (lib/oauthHttp.ts), so
  * clients find the authorization server; a tool call beyond an OAuth token's access level gets
- * 403 `insufficient_scope` naming the level to ask for.
+ * 403 `insufficient_scope` naming the level to ask for. Every message of a batch counts as a
+ * request.
  */
 const handleMcpPost = async (ctx: ActionCtx, request: Request): Promise<Response> => {
   const token = bearerToken(request);
   if (!token) return mcpUnauthorized("Authorization required");
+  const limitMessages = async (count: number) => {
+    const limited = await limitContentRequest(ctx, request, token, { kind: "mcp", count });
+    return limited
+      ? rateLimited(limited.retryAfterMs, (message) => ({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32029, message, data: { code: "RATE_LIMITED" } },
+        }))
+      : null;
+  };
+  const limited = await limitMessages(1);
+  if (limited) return limited;
   if ((await ctx.runQuery(internal.oauth.mcpTokenStatus, { token })) === "invalid") {
     return mcpUnauthorized("Invalid or expired token");
-  }
-  const limited = await limitContentRequest(ctx, request, token, { kind: "mcp" });
-  if (limited) {
-    return rateLimited(limited.retryAfterMs, (message) => ({
-      jsonrpc: "2.0",
-      id: null,
-      error: { code: -32029, message, data: { code: "RATE_LIMITED" } },
-    }));
   }
   let body: unknown;
   try {
@@ -631,6 +644,24 @@ const handleMcpPost = async (ctx: ActionCtx, request: Request): Promise<Response
         error: { code: -32700, message: "Parse error" },
       }),
     );
+  }
+  if (Array.isArray(body) && body.length > 1) {
+    if (body.length > MAX_BATCH_MESSAGES) {
+      return json(
+        400,
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32600,
+            message: `A batch has at most ${MAX_BATCH_MESSAGES} messages`,
+          },
+        }),
+      );
+    }
+    // The request itself counted as the first message.
+    const batchLimited = await limitMessages(body.length - 1);
+    if (batchLimited) return batchLimited;
   }
   const { reply, insufficientScope } = await handleMcp(ctx, token, body);
   if (insufficientScope) {

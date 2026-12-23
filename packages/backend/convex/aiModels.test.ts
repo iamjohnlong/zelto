@@ -1,5 +1,5 @@
 import { mockModel } from "@convex-dev/agent";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { addMember, newBackend, setupProject } from "../test/setup";
 import { api, internal } from "./_generated/api";
 import { anthropicModel, openAiModel } from "./lib/aiProviders";
@@ -84,6 +84,25 @@ describe("model lists", () => {
     options = await owner.query(api.aiModels.options, { projectId });
     expect(options.providers.find((provider) => provider.id === "anthropic")?.error).toMatch(/401/);
     expect(options.models.map((model) => model.ref)).toContain("anthropic:claude-opus-5-5");
+  });
+
+  it("says a provider didn't answer without its address, which only the log has", async () => {
+    const { t, owner, projectId } = await setup();
+    vi.stubEnv("ZELTO_AI_COMPATIBLE_URL", "http://models.intranet.example:11434/v1");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        throw new TypeError(`connect ECONNREFUSED ${url}`);
+      }),
+    );
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    await t.action(internal.aiModels.fetchCatalogs, {});
+    const options = await owner.query(api.aiModels.options, { projectId });
+    const compatible = options.providers.find((provider) => provider.id === "compatible");
+    expect(compatible).toMatchObject({ configured: true, error: "The provider didn't answer" });
+    expect(JSON.stringify(options)).not.toContain("intranet");
+    expect(JSON.stringify(log.mock.calls)).toContain("models.intranet.example");
   });
 });
 
@@ -185,5 +204,77 @@ describe("the Copilot's model", () => {
         model: "openai:gpt-5",
       }),
     ).rejects.toThrow(/doesn't allow/);
+  });
+
+  it("gives way to the project's default once the project stops allowing it", async () => {
+    const { owner, projectId, environmentId, settle } = await setup();
+    const send = (model?: string) =>
+      owner.mutation(api.copilot.send, {
+        environmentId,
+        prompt: "Hello",
+        pageTools: [],
+        ...(model ? { model } : {}),
+      });
+    const allow = (copilot: string, allowed: string[]) =>
+      owner.mutation(api.aiModels.save, { projectId, copilot, assist: null, allowed });
+    const state = () => owner.query(api.copilot.state, { environmentId });
+
+    await send("anthropic:claude-opus-5-5");
+    await settle();
+    // Still allowed: it keeps its model.
+    await allow("anthropic:claude-sonnet-5-5", ["anthropic:claude-opus-5-5"]);
+    expect((await state())?.modelAllowed).toBe(true);
+    await send();
+    await settle();
+    expect(asked.at(-1)).toBe("anthropic:claude-opus-5-5");
+
+    // Not any more, also for a turn that's already waiting to run.
+    await send();
+    await allow("anthropic:claude-sonnet-5-5", ["anthropic:claude-haiku-5-5"]);
+    await settle();
+    expect(asked.at(-1)).toBe("anthropic:claude-sonnet-5-5");
+    expect(await state()).toMatchObject({
+      model: "anthropic:claude-opus-5-5",
+      modelAllowed: false,
+    });
+    await send();
+    await settle();
+    expect(asked.at(-1)).toBe("anthropic:claude-sonnet-5-5");
+    expect(await state()).toMatchObject({
+      model: "anthropic:claude-sonnet-5-5",
+      modelAllowed: true,
+    });
+  });
+
+  it("asks for a new chat when the default is another provider's", async () => {
+    const { owner, projectId, environmentId, settle } = await setup();
+    const send = (model?: string) =>
+      owner.mutation(api.copilot.send, {
+        environmentId,
+        prompt: "Hello",
+        pageTools: [],
+        ...(model ? { model } : {}),
+      });
+    await send("anthropic:claude-opus-5-5");
+    await settle();
+    await send();
+    await owner.mutation(api.aiModels.save, {
+      projectId,
+      copilot: "openai:gpt-5",
+      assist: null,
+      allowed: ["openai:gpt-5", "anthropic:claude-haiku-5-5"],
+    });
+    // The waiting turn ends with the reason instead of running on either model.
+    await settle();
+    expect(asked).toEqual(["anthropic:claude-opus-5-5"]);
+    expect(await owner.query(api.copilot.state, { environmentId })).toMatchObject({
+      status: "idle",
+      error: expect.stringMatching(/Start a new chat/),
+    });
+    await expect(send()).rejects.toThrow(/Start a new chat/);
+    // An allowed model of the conversation's own provider carries it on.
+    await send("anthropic:claude-haiku-5-5");
+    await settle();
+    expect(asked.at(-1)).toBe("anthropic:claude-haiku-5-5");
   });
 });

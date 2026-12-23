@@ -1,13 +1,32 @@
 import { useQuery } from "@tanstack/solid-query";
 import { createConfirm } from "@ui-sdk/solid/alert-dialog";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/solid/dialog";
 import { MenuItem, MenuItemIcon } from "@ui-sdk/solid/menu";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexMutation } from "@zelto/convex-solid";
-import { Avatar, Badge, Card, EmptyState, Icon, RelativeTime, tableClasses } from "@zelto/ui";
-import { For, Loading, Show } from "solid-js";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Icon,
+  RelativeTime,
+  TextField,
+  tableClasses,
+} from "@zelto/ui";
+import { createSignal, For, Loading, Show, untrack } from "solid-js";
 import {
   type Confirmation,
   ConfirmDialog,
+  FormError,
   RowMenu,
   RowsSkeleton,
   SettingsSection,
@@ -49,7 +68,10 @@ function MembersTable() {
   const data = useQuery(() => convexQuery(api.organization.members, {}));
   const deactivate = useConvexMutation(api.organization.deactivate);
   const reactivate = useConvexMutation(api.organization.reactivate);
+  const unlinkFromScim = useConvexMutation(api.organization.unlinkFromScim);
+  const freeUsername = useConvexMutation(api.organization.freeUsername);
   const confirm = createConfirm<Confirmation>();
+  const [linking, setLinking] = createSignal<LinkTarget | null>(null);
 
   const onDeactivate = async (userId: string, name: string) => {
     const confirmed = await confirm({
@@ -74,6 +96,61 @@ function MembersTable() {
       toast(t("instanceMembersSection.memberReactivated"), { description: name });
     } catch (error) {
       toast(t("instanceMembersSection.couldntReactivate"), {
+        description: toAppError(error).message,
+      });
+    }
+  };
+
+  const onUnlinkFromScim = async (userId: string, name: string) => {
+    const confirmed = await confirm({
+      title: t("instanceMembersSection.unlinkFromScimTitle", { name }),
+      description: t("instanceMembersSection.unlinkFromScimCheck"),
+      action: t("instanceMembersSection.unlinkFromScim"),
+    });
+    if (!confirmed) return;
+    try {
+      await unlinkFromScim({ userId });
+      toast(t("instanceMembersSection.accountUnlinkedFromScim"), { description: name });
+    } catch (error) {
+      toast(t("instanceMembersSection.couldntUnlinkFromScim"), {
+        description: toAppError(error).message,
+      });
+    }
+  };
+
+  const resetPassword = useConvexMutation(api.organization.resetPassword);
+  const [resetLink, setResetLink] = createSignal<ResetLink | null>(null);
+  const onResetPassword = async (userId: string, name: string) => {
+    const confirmed = await confirm({
+      title: t("instanceMembersSection.resetPasswordTitle", { name }),
+      description: t("instanceMembersSection.resetPasswordCheck", { name }),
+      action: t("instanceMembersSection.createResetLink"),
+    });
+    if (!confirmed) return;
+    try {
+      const { secret } = await resetPassword({ userId });
+      setResetLink({ name, url: `${window.location.origin}/reset/${secret}` });
+    } catch (error) {
+      toast(t("instanceMembersSection.couldntResetPassword"), {
+        description: toAppError(error).message,
+      });
+    }
+  };
+
+  const onFreeUsername = async (userId: string, name: string) => {
+    const confirmed = await confirm({
+      title: t("instanceMembersSection.freeUsernameTitle", { name }),
+      description: t("instanceMembersSection.freeUsernameCheck", { name }),
+      action: t("instanceMembersSection.freeUsername"),
+    });
+    if (!confirmed) return;
+    try {
+      const { username } = await freeUsername({ userId });
+      toast(t("instanceMembersSection.usernameFreed"), {
+        description: t("instanceMembersSection.theirUsernameIsNow", { username }),
+      });
+    } catch (error) {
+      toast(t("instanceMembersSection.couldntFreeUsername"), {
         description: toAppError(error).message,
       });
     }
@@ -154,6 +231,13 @@ function MembersTable() {
                         <Show when={member.scim}>
                           <Badge>SCIM</Badge>
                         </Show>
+                        <Show when={member.scimUnverified}>
+                          <Badge tone="warning">
+                            <span title={t("instanceMembersSection.checkOwnerHint")}>
+                              {t("instanceMembersSection.checkOwner")}
+                            </span>
+                          </Badge>
+                        </Show>
                         <Show when={member.sso}>
                           <Badge>SSO</Badge>
                         </Show>
@@ -173,6 +257,75 @@ function MembersTable() {
                       <Show when={manageable}>
                         <div class="flex justify-end">
                           <RowMenu label={t("instanceMembersSection.actionsFor", { name })}>
+                            <Show when={data.data.callerRole === "owner"}>
+                              <Show
+                                when={!member.scim}
+                                fallback={
+                                  <MenuItem
+                                    destructive
+                                    data-agent-confirm
+                                    aria-label={t("instanceMembersSection.unlinkNameFromScim", {
+                                      name,
+                                    })}
+                                    onSelect={() => void onUnlinkFromScim(member.userId, name)}
+                                  >
+                                    <MenuItemIcon>
+                                      <Icon name="link" class="size-4" />
+                                    </MenuItemIcon>
+                                    {t("instanceMembersSection.unlinkFromScim")}
+                                  </MenuItem>
+                                }
+                              >
+                                <MenuItem
+                                  data-agent-confirm
+                                  aria-label={t("instanceMembersSection.linkNameToScim", { name })}
+                                  onSelect={() =>
+                                    setLinking({
+                                      userId: member.userId,
+                                      name,
+                                      userName: member.suggestedUserName ?? "",
+                                    })
+                                  }
+                                >
+                                  <MenuItemIcon>
+                                    <Icon name="link" class="size-4" />
+                                  </MenuItemIcon>
+                                  {t("instanceMembersSection.linkToScim")}
+                                </MenuItem>
+                              </Show>
+                              <Show
+                                when={
+                                  member.username &&
+                                  member.role !== "owner" &&
+                                  !member.deactivatedAt
+                                }
+                              >
+                                <MenuItem
+                                  data-agent-confirm
+                                  aria-label={t("instanceMembersSection.resetThePasswordOf", {
+                                    name,
+                                  })}
+                                  onSelect={() => void onResetPassword(member.userId, name)}
+                                >
+                                  <MenuItemIcon>
+                                    <Icon name="key" class="size-4" />
+                                  </MenuItemIcon>
+                                  {t("instanceMembersSection.resetPassword")}
+                                </MenuItem>
+                              </Show>
+                              <Show when={member.username && !member.scimUsername}>
+                                <MenuItem
+                                  data-agent-confirm
+                                  aria-label={t("instanceMembersSection.freeTheUsername", { name })}
+                                  onSelect={() => void onFreeUsername(member.userId, name)}
+                                >
+                                  <MenuItemIcon>
+                                    <Icon name="pencil" class="size-4" />
+                                  </MenuItemIcon>
+                                  {t("instanceMembersSection.freeUsername")}
+                                </MenuItem>
+                              </Show>
+                            </Show>
                             <Show
                               when={member.deactivatedAt}
                               fallback={
@@ -190,6 +343,7 @@ function MembersTable() {
                               }
                             >
                               <MenuItem
+                                data-agent-confirm={t("instanceMembersSection.letsThemSignInAgain")}
                                 aria-label={t("instanceMembersSection.reactivate", { name })}
                                 onSelect={() => void onReactivate(member.userId, name)}
                               >
@@ -211,6 +365,120 @@ function MembersTable() {
         </table>
       </div>
       <ConfirmDialog controller={confirm.controller} />
+      <ResetLinkDialog link={resetLink()} onClose={() => setResetLink(null)} />
+      <Dialog open={linking() !== null} onOpenChange={(open) => !open && setLinking(null)}>
+        <DialogBackdrop />
+        <DialogContent class="w-full max-w-md">
+          <Show when={linking()}>
+            {(target) => <LinkForm target={target()} onDone={() => setLinking(null)} />}
+          </Show>
+        </DialogContent>
+      </Dialog>
     </Show>
+  );
+}
+
+interface ResetLink {
+  name: string;
+  url: string;
+}
+
+/** The link that lets someone set a new password: shown once, for the owner to hand over. */
+function ResetLinkDialog(props: { link: ResetLink | null; onClose: () => void }) {
+  return (
+    <Dialog open={props.link !== null} onOpenChange={(open) => !open && props.onClose()}>
+      <DialogBackdrop />
+      <DialogContent class="w-full max-w-lg">
+        <Show when={props.link}>
+          {(link) => (
+            <div class="flex flex-col gap-4">
+              <div class="flex flex-col gap-1.5">
+                <DialogTitle class="text-base font-semibold">
+                  {t("instanceMembersSection.giveThisLinkTo", { name: link().name })}
+                </DialogTitle>
+                <DialogDescription class="text-[0.8125rem] text-muted">
+                  {t("instanceMembersSection.whoeverOpensItSetsThePassword")}
+                </DialogDescription>
+              </div>
+              <div class="flex items-center rounded-lg border border-line bg-canvas px-3 py-2.5">
+                <code class="min-w-0 flex-1 font-mono text-xs break-all select-all">
+                  {link().url}
+                </code>
+              </div>
+              <div class="flex justify-end gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(link().url);
+                    toast(t("common.linkCopied"));
+                  }}
+                >
+                  {t("common.copyLink")}
+                </Button>
+                <DialogClose data-variant="solid">{t("common.done")}</DialogClose>
+              </div>
+            </div>
+          )}
+        </Show>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface LinkTarget {
+  userId: string;
+  name: string;
+  /** What the field starts with. */
+  userName: string;
+}
+
+/** Links an account to SCIM under the `userName` the identity provider has for the person. */
+function LinkForm(props: { target: LinkTarget; onDone: () => void }) {
+  const linkToScim = useConvexMutation(api.organization.linkToScim);
+  const [userName, setUserName] = createSignal(untrack(() => props.target.userName));
+  const [error, setError] = createSignal<string | null>(null);
+  const [saving, setSaving] = createSignal(false);
+
+  const onSubmit = async (event: SubmitEvent) => {
+    event.preventDefault();
+    const { userId, name } = props.target;
+    setError(null);
+    setSaving(true);
+    try {
+      await linkToScim({ userId, userName: userName() });
+      props.onDone();
+      toast(t("instanceMembersSection.accountLinkedToScim"), { description: name });
+    } catch (cause) {
+      setError(toAppError(cause).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form class="flex flex-col gap-4" onSubmit={(event) => void onSubmit(event)}>
+      <div class="flex flex-col gap-1.5">
+        <DialogTitle class="text-base font-semibold">
+          {t("instanceMembersSection.linkToScimTitle", { name: props.target.name })}
+        </DialogTitle>
+        <DialogDescription class="text-[0.8125rem] text-muted">
+          {t("instanceMembersSection.linkToScimCheck", { name: props.target.name })}
+        </DialogDescription>
+      </div>
+      <TextField
+        label={t("instanceMembersSection.providerUserName")}
+        description={t("instanceMembersSection.providerUserNameHint")}
+        required
+        value={userName()}
+        onValueChange={setUserName}
+      />
+      <FormError message={error()} />
+      <div class="flex justify-end gap-2">
+        <DialogClose>{t("common.cancel")}</DialogClose>
+        <Button type="submit" variant="solid" disabled={saving()} data-agent-confirm>
+          {t("instanceMembersSection.linkToScim")}
+        </Button>
+      </div>
+    </form>
   );
 }

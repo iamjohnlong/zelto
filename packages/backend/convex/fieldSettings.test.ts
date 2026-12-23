@@ -1,12 +1,14 @@
 import { ConvexError } from "convex/values";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
   field,
   newBackend,
   postModel,
+  type SessionClient,
   setupProject,
 } from "../test/setup";
 import { api } from "./_generated/api";
@@ -333,6 +335,59 @@ describe("migration values (FS-05)", () => {
 });
 
 describe("slug templates: the stored last output", () => {
+  it("builds a slug only from what the writer can read", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, create, get } = await setup(t);
+    const open = await create("Category", { name: "Open", slug: "open" });
+    const secret = await create("Category", { name: "Secret", slug: "secret" });
+    const permissions = ["content:read", "content:create", "content:update"];
+    const limited = await addRoleMember(t, owner, projectId, "limited", {
+      permissions,
+      contentRules: [
+        {
+          actions: ["read"],
+          modelIds: ["mdl_cat"],
+          where: [{ fieldId: "fld_cat_slug", op: "not", value: "secret" }],
+        },
+        { actions: ["read"], modelIds: [postModel.id] },
+      ],
+    });
+    const noSlugs = await addRoleMember(t, owner, projectId, "no-slugs", {
+      permissions,
+      fieldAccess: [{ modelId: "mdl_cat", fieldId: "fld_cat_slug", access: "hidden" }],
+    });
+    const noTitles = await addRoleMember(t, owner, projectId, "no-titles", {
+      permissions,
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_title", access: "hidden" }],
+    });
+    const write = async (client: SessionClient, section: Id<"entries">) =>
+      await get(
+        await client.mutation(api.entries.create, {
+          environmentId,
+          modelApiId: "Post",
+          data: { title: "Hello", section, settings: { columns: 1 } },
+        }),
+      );
+    expect((await write(limited, open))?.path).toBe("open/hello");
+    expect((await write(limited, secret))?.path ?? null).toBeNull();
+    expect((await write(noSlugs, open))?.path ?? null).toBeNull();
+    expect((await write(owner, secret))?.path).toBe("secret/hello");
+
+    // Nor from the entry's own fields, when an emptied slug is made again.
+    const entryId = await create("Post", { title: "Private", section: open });
+    const clear = (client: SessionClient) =>
+      client.mutation(api.entries.update, {
+        entryId,
+        locale: "en",
+        data: { path: null, slug: null },
+      });
+    await clear(noTitles);
+    const cleared = await get(entryId);
+    expect([cleared?.path ?? null, cleared?.slug ?? null]).toEqual([null, null]);
+    await clear(owner);
+    expect(await get(entryId)).toMatchObject({ path: "open/private", slug: "private" });
+  });
+
   it("keeps following after the referenced entry changed, without rewriting referrers", async () => {
     const t = newBackend();
     const { owner, create, get } = await setup(t);

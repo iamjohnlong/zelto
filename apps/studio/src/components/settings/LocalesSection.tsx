@@ -171,6 +171,7 @@ export function LocalesSection() {
                                 label={t("localesSection.actionsForLocale", { code: locale.code })}
                               >
                                 <MenuItem
+                                  data-agent-confirm={t("localesSection.changesTheDefaultLocale")}
                                   onSelect={() =>
                                     void save(
                                       environment().locales,

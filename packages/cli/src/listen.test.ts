@@ -1,10 +1,32 @@
 import { verifyWebhook } from "@zelto/core";
-import { describe, expect, it, vi } from "vitest";
-import { forwardDelivery } from "./listen";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { forwardDelivery, runListen } from "./listen";
 
 describe("zelto listen", () => {
   const secret = "whsec_listen_test_secret";
   const delivery = { _id: "d1", event: "entry.publish", body: '{"type":"entry.publish"}' };
+
+  it("says what the token lacks when the deployment refuses it", async () => {
+    const message = "zelto listen needs a token with settings:write and content:read";
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ error: { code: "FORBIDDEN", message } }, { status: 403 }),
+    );
+    vi.stubGlobal("fetch", fetchImpl);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    await expect(
+      runListen([
+        "--forward",
+        "http://localhost:3001/hook",
+        "--url",
+        "https://demo.convex.site",
+        "--token",
+        "zlt_test",
+      ]),
+    ).rejects.toThrow(message);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
 
   it("forwards deliveries signed with the session's secret", async () => {
     let request: Request | undefined;

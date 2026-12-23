@@ -110,6 +110,45 @@ describe("component presets", () => {
     ).toBe("VALIDATION_FAILED");
   });
 
+  it("show a public picture's file, and a signed link to any other", async () => {
+    const { t, owner, projectId, environmentId } = await setup();
+    const storageId = await t.run((ctx) =>
+      ctx.storage.store(new Blob(["x"], { type: "image/png" })),
+    );
+    const assetId = await t.run((ctx) =>
+      ctx.db.insert("assets", {
+        projectId,
+        environmentId,
+        storageId,
+        fileName: "hero.png",
+        mimeType: "image/png",
+        kind: "image",
+        size: 1,
+        sha256: "x",
+        alt: {},
+        title: {},
+        searchText: "hero.png",
+        createdBy: "test",
+        updatedAt: 0,
+      }),
+    );
+    await owner.mutation(api.presets.create, {
+      environmentId,
+      component: "Hero",
+      name: "Hero",
+      imageAssetId: assetId,
+      data: heroData,
+    });
+    const imageUrl = async () =>
+      (await owner.query(api.presets.list, { environmentId }))[0]?.imageUrl ?? "";
+    const fileAddress = await t.run((ctx) => ctx.storage.getUrl(storageId));
+    expect(await imageUrl()).toBe(fileAddress);
+    for (const visibility of ["private", "draft"] as const) {
+      await owner.mutation(api.assets.update, { assetId, visibility });
+      expect(await imageUrl()).toContain(`/assets/signed/${assetId}/hero.png?exp=`);
+    }
+  });
+
   it("go away with their component; viewers can't create them", async () => {
     vi.useFakeTimers();
     const { t, owner, projectId, environmentId } = await setup();

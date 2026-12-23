@@ -10,6 +10,7 @@ import {
 } from "./_generated/server";
 import { getInstanceRole, permissionsOf, requirePermission } from "./lib/access";
 import {
+  authenticateToken,
   findToken,
   generateSecret,
   hashToken,
@@ -43,6 +44,7 @@ import {
   siteUrl,
   VERIFIER_PATTERN,
 } from "./lib/oauth";
+import { publishableStages, publishLimitOf } from "./lib/stages";
 import { createApiToken, revokeApiToken } from "./lib/tokenAdmin";
 
 /**
@@ -446,13 +448,9 @@ export const exchangeCode = internalMutation({
     const client = await clientRow(ctx, row.clientId);
     const clientName = client?.clientName ?? "MCP client";
     // A custom role's content rules and field access apply to the token too.
-    const member = await ctx.db
-      .query("projectMembers")
-      .withIndex("by_project_user", (q) =>
-        q.eq("projectId", row.projectId).eq("userId", row.userId),
-      )
-      .unique();
-    const role = member ? await ctx.db.get(member.roleId) : null;
+    const roleId = await restrictingRoleId(ctx, row.projectId, row.userId);
+    // Someone who may publish to none of the stages here connects without publishing.
+    const publishes = (await publishableStages(ctx, environment, row.userId)).length > 0;
     let access: { tokenId: Id<"apiTokens">; token: string };
     try {
       access = await createApiToken(
@@ -462,10 +460,12 @@ export const exchangeCode = internalMutation({
         null,
         {
           name: `MCP: ${clientName}`.slice(0, 100),
-          permissions: grant.granted,
+          permissions: grant.granted.filter(
+            (permission) => permission !== "content:publish" || publishes,
+          ),
           stages: environment.stages.map((stage) => stage.apiId),
           expiresAt: Date.now() + ACCESS_TOKEN_TTL_MS,
-          ...(role && !role.system ? { roleId: role._id } : {}),
+          ...(roleId ? { roleId } : {}),
         },
       );
     } catch (cause) {
@@ -521,9 +521,9 @@ async function grantOfRefresh(ctx: QueryCtx, secret: string) {
 
 /**
  * `grant_type=refresh_token`: a new access token and a new refresh token (the old one stops
- * working), with the person's permissions and custom role as they are now. A grant whose person
- * lost access ends here, and so does one whose retired refresh token comes back (a copy of it
- * is in someone else's hands).
+ * working), with the person's permissions, publish stages and custom role as they are now. A
+ * grant whose person lost access ends here, and so does one whose retired refresh token comes
+ * back (a copy of it is in someone else's hands).
  */
 export const refresh = internalMutation({
   args: { refreshToken: v.string(), clientId: v.string() },
@@ -558,6 +558,9 @@ export const refresh = internalMutation({
       hash: await hashToken(secret),
       expiresAt: Date.now() + ACCESS_TOKEN_TTL_MS,
       permissions: now.granted,
+      publishStages: now.granted.includes("content:publish")
+        ? await publishLimitOf(ctx, token.projectId, grant.userId)
+        : undefined,
       // The custom role the person holds now; none once they aren't restricted.
       roleId: await restrictingRoleId(ctx, token.projectId, grant.userId),
       oauth: {
@@ -595,13 +598,14 @@ export const revoke = internalMutation({
 
 /**
  * Whether `/mcp` may take a bearer token: a valid API token, and for an OAuth one, issued for
- * this MCP server. Anything else gets a 401 with the OAuth challenge.
+ * this MCP server by someone who still has access. Anything else gets a 401 with the OAuth
+ * challenge.
  */
 export const mcpTokenStatus = internalQuery({
   args: { token: v.string() },
   returns: v.union(v.literal("valid"), v.literal("invalid")),
   handler: async (ctx, { token }) => {
-    const row = await findToken(ctx.db, token, "mcp");
+    const row = await authenticateToken(ctx, token, "mcp");
     return row && (!row.oauth || isMcpResource(row.oauth.resource)) ? "valid" : "invalid";
   },
 });

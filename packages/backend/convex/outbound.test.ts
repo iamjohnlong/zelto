@@ -1,3 +1,4 @@
+import { blockedHostReason } from "@zelto/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { directOutbound, errorCode, newBackend, setupProject } from "../test/setup";
 import { api } from "./_generated/api";
@@ -7,8 +8,9 @@ import { EDGE_SECRET_PURPOSE, sendPurge } from "./lib/delivery";
 import { webhookConnector } from "./lib/machineTranslation";
 import { fetchClientMetadata } from "./lib/oauth";
 import { resolveHost, send } from "./lib/outboundNet";
-import { blockedHostReason, safeFetch } from "./lib/remoteFetch";
+import { safeFetch } from "./lib/remoteFetch";
 import { sealSecret } from "./lib/secrets";
+import { MAX_ATTEMPTS } from "./webhooks";
 
 /**
  * The guarded fetch (convex/outbound.ts, lib/remoteFetch.ts): address checks on literal and
@@ -74,14 +76,32 @@ describe("guarded fetch", () => {
     });
     const fetched = vi.fn(async () => new Response("secret"));
     vi.stubGlobal("fetch", fetched);
-    await expect(get("http://127.0.0.1.nip.io/")).rejects.toThrow(/resolves to 127\.0\.0\.1/);
-    await expect(get("http://localtest.me:3210/")).rejects.toThrow(/resolves to ::1/);
-    await expect(get("https://mixed.example/")).rejects.toThrow(/resolves to 10\.0\.0\.7/);
+    const notPublic = /doesn't lead to a public address/;
+    await expect(get("http://127.0.0.1.nip.io/")).rejects.toThrow(notPublic);
+    await expect(get("http://localtest.me:3210/")).rejects.toThrow(notPublic);
+    await expect(get("https://mixed.example/")).rejects.toThrow(notPublic);
     expect(fetched).not.toHaveBeenCalled();
 
     // The escape hatch, for local development only.
     vi.stubEnv("ZELTO_REMOTE_ALLOW_PRIVATE", "1");
     expect((await get("http://127.0.0.1.nip.io/")).text).toBe("secret");
+  });
+
+  it("answers the same for a private name and a missing one, without the address", async () => {
+    const failure = (url: string) =>
+      get(url).then(
+        () => null,
+        (error) => ({ code: error.code, message: error.message }),
+      );
+    resolveAs({ "db.example": ["10.2.3.4"] });
+    const privateName = await failure("https://db.example/");
+    expect(privateName).toMatchObject({ code: "REMOTE_UNREACHABLE" });
+    expect(privateName?.message).not.toContain("10.2.3.4");
+
+    resolver.mockRejectedValue(new Error("getaddrinfo ENOTFOUND db.example"));
+    expect(await failure("https://db.example/")).toEqual(privateName);
+    resolveAs({ "db.example": [] });
+    expect(await failure("https://db.example/")).toEqual(privateName);
   });
 
   it("re-checks every redirect hop", async () => {
@@ -94,7 +114,9 @@ describe("guarded fetch", () => {
           : new Response("internal"),
       ),
     );
-    await expect(get("https://start.example/")).rejects.toThrow(/resolves to 10\.1\.2\.3/);
+    await expect(get("https://start.example/")).rejects.toThrow(
+      /internal\.example doesn't lead to a public address/,
+    );
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -103,6 +125,110 @@ describe("guarded fetch", () => {
       ),
     );
     await expect(get("https://start.example/")).rejects.toThrow(/private address/);
+  });
+
+  describe("redirects", () => {
+    /** Answers `start.example` with a redirect; returns what every address received. */
+    function redirecting(status: number, location: string) {
+      const seen: {
+        url: string;
+        method: string;
+        headers: Record<string, string>;
+        body: unknown;
+      }[] = [];
+      vi.stubGlobal(
+        "fetch",
+        async (
+          url: string,
+          init: { method: string; headers: Record<string, string>; body?: unknown },
+        ) => {
+          const headers = Object.fromEntries(new Headers(init.headers));
+          seen.push({ url, method: init.method, headers, body: init.body });
+          return seen.length === 1
+            ? new Response(null, { status, headers: { Location: location } })
+            : new Response("ok");
+        },
+      );
+      return seen;
+    }
+    const headers = {
+      Accept: "application/json",
+      "Accept-Language": "de",
+      "User-Agent": "Zelto",
+      "Content-Type": "application/json",
+      Authorization: "Bearer key",
+      "X-Api-Key": "key",
+    };
+    const post = () =>
+      safeFetch(
+        directOutbound,
+        "https://start.example/a",
+        { method: "POST", headers, body: "{}" },
+        { timeoutMs: 1000 },
+      );
+    const fetchIt = () =>
+      safeFetch(
+        directOutbound,
+        "https://start.example/a",
+        { method: "GET", headers },
+        { timeoutMs: 1000 },
+      );
+    const lowercase = Object.fromEntries(new Headers(headers));
+
+    it("on the same origin keep the headers and the body", async () => {
+      const seen = redirecting(307, "/b");
+      await post();
+      expect(seen[1]).toEqual({
+        url: "https://start.example/b",
+        method: "POST",
+        headers: lowercase,
+        body: "{}",
+      });
+    });
+
+    it("to another origin keep only headers that say nothing about the caller", async () => {
+      for (const location of [
+        "https://other.example/",
+        "http://start.example/",
+        "https://start.example:8443/",
+      ]) {
+        const seen = redirecting(302, location);
+        expect((await fetchIt()).text).toBe("ok");
+        expect(seen[1], location).toEqual({
+          url: location,
+          method: "GET",
+          headers: { accept: "application/json", "accept-language": "de", "user-agent": "Zelto" },
+          body: undefined,
+        });
+      }
+    });
+
+    it("to another origin never resend a body", async () => {
+      for (const status of [307, 308]) {
+        const seen = redirecting(status, "https://other.example/");
+        await expect(post()).rejects.toMatchObject({ code: "REMOTE_URL_REFUSED" });
+        expect(seen).toHaveLength(1);
+      }
+      // A POST answered with 303 goes on as a GET without its body.
+      const seen = redirecting(303, "https://other.example/");
+      await post();
+      expect(seen[1]).toMatchObject({ method: "GET", body: undefined });
+    });
+  });
+
+  it("leaves the connection's own headers to the client", async () => {
+    const received = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", received);
+    await safeFetch(
+      directOutbound,
+      "https://api.example/",
+      { method: "POST", headers: { Host: "other", "content-length": "1", "X-A": "1" }, body: "{}" },
+      { timeoutMs: 1000 },
+    );
+    expect(received).toHaveBeenCalledWith(
+      "https://api.example/",
+      expect.objectContaining({ headers: { "X-A": "1" } }),
+    );
   });
 
   it("connects to the address it checked, so a second lookup can't rebind it", async () => {
@@ -141,13 +267,17 @@ describe("guarded fetch", () => {
     const fetched = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetched);
     const sneaky = "https://127.0.0.1.nip.io/x";
+    const notPublic = /doesn't lead to a public address/;
 
     // Copilot URL import, MCP client metadata, link checker, edge purge, translation webhooks.
-    await expect(fetchText(directOutbound, sneaky)).rejects.toThrow(/private address/);
+    await expect(fetchText(directOutbound, sneaky)).rejects.toThrow(notPublic);
     await expect(fetchClientMetadata(directOutbound, sneaky)).rejects.toThrow(
       /couldn't be fetched/,
     );
-    expect(await checkLink(directOutbound, sneaky)).toMatchObject({ state: "refused" });
+    expect(await checkLink(directOutbound, sneaky)).toMatchObject({
+      state: "broken",
+      message: expect.stringMatching(notPublic),
+    });
     const [purge] = await sendPurge(directOutbound, {
       tags: ["p:demo"],
       edgePurgeUrl: sneaky,
@@ -156,7 +286,7 @@ describe("guarded fetch", () => {
     expect(purge).toMatchObject({
       target: "edge",
       ok: false,
-      error: expect.stringMatching(/private/),
+      error: expect.stringMatching(notPublic),
     });
     const connector = webhookConnector(
       { name: "Vendor", url: sneaky, secret: "s".repeat(32) },
@@ -169,7 +299,7 @@ describe("guarded fetch", () => {
         segments: [{ id: "a", tokens: [{ text: "Hello" }] }],
         doNotTranslate: [],
       }),
-    ).rejects.toThrow(/private address/);
+    ).rejects.toThrow(notPublic);
 
     // Asset import from a URL (the Studio action; MCP's upload_from_url shares the function),
     // app manifests and webhooks, through the deployment.
@@ -184,7 +314,7 @@ describe("guarded fetch", () => {
     ).rejects.toThrow(/private address/);
     await expect(
       owner.action(api.assets.importFromUrl, { environmentId, url: sneaky }),
-    ).rejects.toThrow(/resolves to 127\.0\.0\.1/);
+    ).rejects.toThrow(notPublic);
     expect(
       await errorCode(owner.action(api.apps.previewManifest, { projectId, url: sneaky })),
     ).toBe("VALIDATION_FAILED");
@@ -199,7 +329,7 @@ describe("guarded fetch", () => {
         stages: [],
         includePayload: true,
       });
-    // Deliveries check the address the name resolves to (and aren't retried once refused).
+    // Deliveries check the address the name resolves to at every attempt.
     const webhookId = await webhook(sneaky);
     await owner.mutation(api.webhooks.sendTest, { webhookId });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -208,7 +338,7 @@ describe("guarded fetch", () => {
       paginationOpts: { numItems: 10, cursor: null },
     });
     expect(deliveries.page).toMatchObject([
-      { status: "failed", attempts: 1, responseText: expect.stringMatching(/private address/) },
+      { status: "failed", attempts: MAX_ATTEMPTS, responseText: expect.stringMatching(notPublic) },
     ]);
     expect(fetched).not.toHaveBeenCalled();
   });

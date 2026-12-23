@@ -41,6 +41,10 @@ Each source map entry is `{ entry, model, path, locale, type, href }`.
   editor. In schema-as-code, set `stega: false`. In the API this is `config.stega: false`. Do this
   for text used as an id, a class name or an HTML attribute.
 
+- **No other markers.** Stega that was typed or pasted into content is removed from a read that
+  asks for stega or a source map, from every value: text, rich text, JSON, asset names. So each
+  marker in the response is one Zelto wrote.
+
 Source-mapped responses are never stored by caches: they're sent with `Cache-Control: no-store`.
 
 ### The format (Vercel Content Link compatible)
@@ -89,8 +93,15 @@ The overlay also strips them from text copied off the page.
    ```ts
    import { enableVisualEditing } from "@zelto/visual-editing";
    // overlay.disable() when leaving preview mode
-   const overlay = enableVisualEditing();
+   const overlay = enableVisualEditing({
+     studioOrigins: ["https://studio.example.com"],
+   });
    ```
+
+   `studioOrigins` is your Studio's address (or several). The overlay works with those only, and
+   the edit links it shows outside the Studio open nowhere else. Without it the overlay still
+   works in the Studio's preview frame, but shows no edit links: a page can't tell by itself
+   which Studio is yours.
 
    Without a bundler, serve `dist/zelto-visual-editing.js` from your site
    ([script files](./INSTALLING.md#script-files)) and load it with a script tag. It starts by
@@ -116,6 +127,8 @@ The overlay also strips them from text copied off the page.
 The starter (`examples/starter`) does all three: `src/lib/zelto.ts`, the overlay in
 `src/routes/__root.tsx`, and `src/lib/visualEditing.ts` (the `useSourceAttributes` helper used by
 `Blocks`, `PostCard` and the post page). Its published site has no stega and no attributes.
+Every starter reads its Studio's address from an environment variable
+(`VITE_ZELTO_STUDIO_URL`, `NEXT_PUBLIC_ZELTO_STUDIO_URL`, …).
 
 ## In the Studio
 
@@ -142,7 +155,7 @@ Open an entry and press **Preview**. Once the overlay in the frame has connected
   change never acts on old positions. The Studio also refuses a move or removal when the form
   holds a different block type at that position than the preview showed.
 - Outside the Studio (a shared preview link, or the preview opened in its own tab), the hover
-  label links to the field instead: **Edit in Zelto ↗**.
+  label links to the field instead: **Edit in Zelto ↗**. This needs `studioOrigins`.
 
 ## The bridge protocol
 
@@ -165,9 +178,11 @@ drop anything else.
   that frame's origin. After `ready`, it also requires the session it handed out.
 - The overlay sends `ready` only to its parent window, and only to the Studio origins it trusts.
   These are `studioOrigins` (or `data-studio-origin` on the script tag) when given, otherwise
-  the Studio origin named in the page's own stega. It accepts `hello` and `highlight` only from
+  the Studio origins named in the page's own stega. It accepts `hello` and `highlight` only from
   the parent window and a trusted origin. After the handshake it accepts messages only from that
   origin with that session.
+- With `studioOrigins`, content whose stega names another origin isn't outlined or linked.
+  Without it there are no edit links at all, since text on the page may come from anywhere.
 - Block operations apply only to the entry open in the editor, and only to its block list
   fields. Indices and block types are checked against the form. Every change then goes through
   the normal save path, with the editor's permissions, content freezes and workflow locks.

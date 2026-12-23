@@ -204,6 +204,7 @@ export function SelectField(
   return (
     <FieldShell {...props}>
       <Select<string>
+        items={[...props.options]}
         value={props.value}
         onValueChange={(value) => props.onValueChange(value as string | null)}
         placeholder={props.placeholder ?? uiStrings().choose}
@@ -235,6 +236,7 @@ export function MultiSelectField(
     <FieldShell {...props}>
       <Select<string>
         multiple
+        items={[...props.options]}
         value={props.value}
         onValueChange={(value) => props.onValueChange((value as string[] | null) ?? [])}
         placeholder={props.placeholder ?? uiStrings().choose}

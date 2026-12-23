@@ -1,7 +1,17 @@
 import { type SchemaSnapshot, schemaOpV } from "@zelto/core";
 import { ConvexError, v } from "convex/values";
 import { validate } from "convex-helpers/validators";
-import { buildSchema, GraphQLError, type GraphQLSchema, graphql, printSchema } from "graphql";
+import {
+  buildSchema,
+  type DocumentNode,
+  GraphQLError,
+  type GraphQLSchema,
+  graphql,
+  Kind,
+  type OperationDefinitionNode,
+  printSchema,
+  type SelectionSetNode,
+} from "graphql";
 import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { SETTINGS_SECTIONS, type SettingsChange, settingsChangeV } from "./configSettings";
@@ -118,6 +128,9 @@ type ApiToken {
   prefix: String!
   permissions: [String!]!
   stages: [String!]!
+  """The stages it may publish to now; empty when it can't publish."""
+  publishStages: [String!]!
+  createdBy: TokenCreator!
   """The custom role whose content rules the token follows."""
   role: String
   """The environment alias the token follows."""
@@ -127,6 +140,14 @@ type ApiToken {
   createdAt: String!
   expiresAt: String
   lastUsedAt: String
+}
+
+type TokenCreator {
+  """user (a member) or token (it was made with another token)."""
+  kind: String!
+  id: ID!
+  """The username, or the token's name; null once they're gone."""
+  name: String
 }
 
 input CreateTokenInput {
@@ -552,6 +573,8 @@ type Release {
   allowBatched: Boolean!
   error: String
   items: [ReleaseItem!]!
+  "How many items are on entries the token's role can't read, and so aren't in items."
+  hidden: Int!
 }
 
 type ReleaseItem {
@@ -911,6 +934,36 @@ export interface ManagementRequest {
   query: string;
   variables?: Record<string, unknown> | undefined;
   operationName?: string | undefined;
+}
+
+/** Root fields one request may run: each is a call of its own. */
+export const MAX_ROOT_FIELDS = 20;
+
+/** The root fields `operation` runs, by response name: a field asked for twice runs once. */
+export function rootFieldCount(document: DocumentNode, operation: OperationDefinitionNode): number {
+  const fragments = new Map(
+    document.definitions.flatMap((definition) =>
+      definition.kind === Kind.FRAGMENT_DEFINITION
+        ? [[definition.name.value, definition] as const]
+        : [],
+    ),
+  );
+  const names = new Set<string>();
+  const seen = new Set<string>();
+  const collect = (selectionSet: SelectionSetNode | undefined) => {
+    for (const selection of selectionSet?.selections ?? []) {
+      if (selection.kind === Kind.FIELD) {
+        names.add(selection.alias?.value ?? selection.name.value);
+      } else if (selection.kind === Kind.INLINE_FRAGMENT) {
+        collect(selection.selectionSet);
+      } else if (!seen.has(selection.name.value)) {
+        seen.add(selection.name.value);
+        collect(fragments.get(selection.name.value)?.selectionSet);
+      }
+    }
+  };
+  collect(operation.selectionSet);
+  return names.size;
 }
 
 /** Executes one request as the token; mutations run in order, each its own transaction. */

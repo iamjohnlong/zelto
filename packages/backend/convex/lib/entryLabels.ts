@@ -2,7 +2,7 @@ import type { ModelDef, SchemaSnapshot } from "@zelto/core";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { allowedLocales, type ContentGuard, contentGuard } from "./contentRules";
-import { describeEntry, localeChain } from "./entryView";
+import { describeContent, localeChain } from "./entryView";
 import { DRAFT } from "./entryWrites";
 import { loadSnapshot } from "./snapshot";
 import { usernamesOf } from "./users";
@@ -69,13 +69,12 @@ export async function entryLabeler(
       const locales = await allowedLocales(ctx, guard, { entry, action: "read", stage: DRAFT });
       if (locales && locales.length === 0) return null;
     }
-    const described = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain });
-    const view = described ? guard.view(described) : null;
+    const read = await describeContent(ctx, { entry, snapshot, stage: DRAFT, chain, guard });
     return {
       id: entryId,
       modelApiId: model?.apiId ?? "",
       modelName: model?.displayName ?? "Entry",
-      title: view && model ? titleOf(model, view.data) : null,
+      title: read ? titleOf(read.model, read.view.data) : null,
       deleted: entry.deletedAt !== undefined,
     };
   };

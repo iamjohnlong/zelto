@@ -8,6 +8,7 @@ import {
   type AppError,
   appEnvelope,
   type DialogSize,
+  ENTRY_DATA_SCOPE,
   type EventName,
   type Events,
   type FieldContext,
@@ -95,8 +96,9 @@ export interface AppSdk {
   readonly entry: {
     readonly id: string | null;
     readonly modelApiId: string;
-    data(): JsonObject;
-    /** Fresh data from the editor. */
+    /** The entry's data, live as it's edited; undefined without the `content:read` scope. */
+    data(): JsonObject | undefined;
+    /** Fresh data from the editor; needs the `content:read` scope. */
     getData(): Promise<JsonObject>;
     /** Sets one field (by apiId); the editor saves the draft. */
     setField(field: string, value: JsonValue): Promise<void>;
@@ -162,7 +164,7 @@ export function createAppClient(
   const state = {
     locale: context.locale,
     theme: context.theme,
-    entryData: context.entry?.data ?? {},
+    entryData: context.scopes.includes(ENTRY_DATA_SCOPE) ? context.entry?.data : undefined,
   };
   let session: { url: string; token: string; expiresAt: number } | undefined;
 
@@ -236,14 +238,16 @@ export function createAppClient(
   };
 
   const apiFetch = async (path: string, init: RequestInit = {}) => {
-    // Only paths: the token goes to the API's origin and nowhere else.
-    if (!path.startsWith("/") || path.startsWith("//")) {
+    const { url, token } = await apiSession();
+    // The token goes to the API's origin and nowhere else. Only the parsed URL tells where a path
+    // leads: `\` counts as `/`, and tabs and line breaks are dropped.
+    const target = path.startsWith("/") && URL.canParse(path, url) ? new URL(path, url) : null;
+    if (target?.origin !== new URL(url).origin) {
       throw new AppRequestError({ code: "INVALID_REQUEST", message: "Pass a path, like /graphql" });
     }
-    const { url, token } = await apiSession();
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${token}`);
-    return await fetch(new URL(path, url), { ...init, headers });
+    return await fetch(target, { ...init, headers });
   };
 
   const sdk: AppSdk = {

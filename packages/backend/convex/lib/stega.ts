@@ -1,6 +1,8 @@
 import { type FieldDef, isComponentValue, type SchemaSnapshot } from "@zelto/core";
 import {
+  clean,
   encodeSource,
+  hasStega,
   isStegaField,
   type SourceRef,
   sourceHref,
@@ -16,6 +18,9 @@ import type { QueryCtx } from "../_generated/server";
  *
  * They apply only to reads with an API token, and only to stages other than PUBLISHED: a public
  * or published read is never encoded, whatever it asks for.
+ *
+ * A read that asks for them carries no other markers: stega found in stored text (or in anything
+ * else the response holds) is removed, so a marker always comes from here.
  */
 
 /** What a read asks for. */
@@ -103,6 +108,8 @@ export class SourceMaps {
   /** The plain source map, by response path; present when the read asked for it. */
   readonly map: Record<string, SourceMapEntry> | undefined;
   readonly #base: Pick<SourceRef, "studio" | "project" | "environment">;
+  /** The texts encoded so far, which {@link SourceMaps.clean} keeps. */
+  readonly #encoded = new Set<string>();
 
   constructor(
     base: Pick<SourceRef, "studio" | "project" | "environment">,
@@ -111,6 +118,28 @@ export class SourceMaps {
     this.#base = base;
     this.stega = request.stega === true;
     this.map = request.sourceMap ? {} : undefined;
+  }
+
+  #encode(text: string, ref: SourceRef): string {
+    const encoded = encodeSource(text, ref);
+    this.#encoded.add(encoded);
+    return encoded;
+  }
+
+  /**
+   * Response data without any stega but this read's own: run it over the finished response, so
+   * rich text, JSON, asset names and every other value {@link SourceMaps.field} leaves alone is
+   * covered.
+   */
+  clean(value: unknown): unknown {
+    if (typeof value === "string") {
+      return hasStega(value) && !this.#encoded.has(value) ? clean(value) : value;
+    }
+    if (Array.isArray(value)) return value.map((item) => this.clean(item));
+    if (typeof value !== "object" || value === null) return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [clean(key), this.clean(item)]),
+    );
   }
 
   /**
@@ -139,10 +168,10 @@ export class SourceMaps {
     });
     if (isStegaField(field)) {
       if (!this.stega) return value;
-      if (typeof value === "string") return encodeSource(value, ref());
+      if (typeof value === "string") return this.#encode(value, ref());
       if (Array.isArray(value)) {
         return value.map((item, index) =>
-          typeof item === "string" ? encodeSource(item, ref(index)) : item,
+          typeof item === "string" ? this.#encode(item, ref(index)) : item,
         );
       }
       return value;
@@ -264,7 +293,8 @@ export const restSourceMapRequest = (params: Record<string, string>): SourceMapR
 
 /**
  * A REST read's body (`data`: one entry or a list) with its sources: text values encoded in
- * place, and with `sourceMap` asked for, the plain source map by JSON path (`data[0].fields.x`).
+ * place, any other stega removed, and with `sourceMap` asked for, the plain source map by JSON
+ * path (`data[0].fields.x`).
  */
 export function sourceMapRestBody(
   maps: SourceMaps,
@@ -279,5 +309,8 @@ export function sourceMapRestBody(
   } else {
     sourceMapRestEntry(maps, snapshot, data, "data");
   }
-  return maps.map ? { ...body, sourceMap: maps.map } : body;
+  const cleaned = Object.fromEntries(
+    Object.entries(body).map(([key, value]) => [key, maps.clean(value)]),
+  );
+  return maps.map ? { ...cleaned, sourceMap: maps.map } : cleaned;
 }

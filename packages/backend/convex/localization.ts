@@ -1,4 +1,5 @@
 import {
+  type FieldDef,
   hasLocalizedInner,
   innerValueKey,
   isDeepEqual,
@@ -11,7 +12,9 @@ import {
 import { v } from "convex/values";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { actorGuard, allowedLocales } from "./lib/contentRules";
 import { getDocument, NEUTRAL_LOCALE } from "./lib/entryStore";
+import { describeEntry, localeChain } from "./lib/entryView";
 import { DRAFT, modelById, PUBLISHED, updateDraft } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
@@ -65,11 +68,17 @@ export const localeStatus = query({
     if (!entry) return [];
     const environment = await ctx.db.get(entry.environmentId);
     if (!environment) return [];
-    await requirePermission(ctx, environment.projectId, "content:read");
+    const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
     const snapshot = await loadSnapshot(ctx, environment._id);
     const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
-    const fields = model?.fields.filter((field) => field.localized);
-    const sharedFields = model?.fields.filter((field) => hasLocalizedInner(snapshot, field)) ?? [];
+    // Content permissions: only locales the caller can read, and no hidden fields.
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const readable = await allowedLocales(ctx, guard, { entry, action: "read", stage: DRAFT });
+    if (readable?.length === 0) return [];
+    const hidden = (field: FieldDef) => guard.fields(entry.modelId)[field.apiId] === "hidden";
+    const fields = model?.fields.filter((field) => field.localized && !hidden(field));
+    const sharedFields =
+      model?.fields.filter((field) => hasLocalizedInner(snapshot, field) && !hidden(field)) ?? [];
     const docs = await ctx.db
       .query("entryDocuments")
       .withIndex("by_entry_stage_locale", (q) => q.eq("entryId", entryId))
@@ -77,10 +86,17 @@ export const localeStatus = query({
     const docOf = (stage: string, locale: string) =>
       docs.find((doc) => doc.stage === stage && doc.locale === locale);
     const liveShared = docOf(PUBLISHED, NEUTRAL_LOCALE);
+    // A change in a hidden field isn't told: the values are compared without those.
+    const hiddenIds = new Set(model?.fields.filter(hidden).map((field) => field.id));
+    const seen = (data: Record<string, unknown>) =>
+      Object.fromEntries(Object.entries(data).filter(([fieldId]) => !hiddenIds.has(fieldId)));
     const sharedChanged =
       liveShared !== undefined &&
-      !isDeepEqual(docOf(DRAFT, NEUTRAL_LOCALE)?.data ?? {}, liveShared.data);
-    return environment.locales.map(({ code }) => {
+      !isDeepEqual(seen(docOf(DRAFT, NEUTRAL_LOCALE)?.data ?? {}), seen(liveShared.data));
+    const shown = environment.locales.filter(
+      ({ code }) => !readable || readable.includes(code) || !docOf(DRAFT, code),
+    );
+    return shown.map(({ code }) => {
       const draft = docOf(DRAFT, code);
       const live = liveShared ? docOf(PUBLISHED, code) : undefined;
       const translated = (fields ?? [])
@@ -114,7 +130,7 @@ export const localeStatus = query({
       };
       if (!draft) return { ...base, status: "missing" as const };
       if (!live) return { ...base, status: "draft" as const };
-      const changed = sharedChanged || !isDeepEqual(draft.data, live.data);
+      const changed = sharedChanged || !isDeepEqual(seen(draft.data), seen(live.data));
       return { ...base, status: changed ? ("changed" as const) : ("published" as const) };
     });
   },
@@ -124,9 +140,10 @@ export const localeStatus = query({
  * Copies the default locale's draft values of localized fields into other locales' drafts:
  * every other locale, or `locales`. A shared component field copies its items' localized inner
  * values, item by item (by id). `fill` writes only where a locale has no value of its own;
- * `overwrite` replaces what's there. Fields without a default-locale value are skipped. Each
- * locale is written through the regular draft update, so it's validated, indexed and recorded
- * in its history. Returns the fields (by apiId) written per locale.
+ * `overwrite` replaces what's there. Fields without a default-locale value are skipped. The
+ * caller must be able to read the fields in the default locale. Each locale is written through
+ * the regular draft update, so it's validated, indexed and recorded in its history. Returns the
+ * fields (by apiId) written per locale.
  */
 export const copyToLocales = mutation({
   args: {
@@ -144,9 +161,16 @@ export const copyToLocales = mutation({
     const { userId } = await requirePermission(ctx, environment.projectId, "content:update");
     const snapshot = await loadSnapshot(ctx, environment._id);
     const model = modelById(snapshot, entry.modelId);
+    const source = environment.defaultLocale;
+    // Content permissions: copying a locale's values reads them (lib/contentRules.ts).
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const read = { entry, snapshot, stage: DRAFT, chain: localeChain(environment, source), guard };
+    if (guard.limitsRead && !(await describeEntry(ctx, read))) fail("NOT_FOUND", "Entry not found");
+    const limited = guard.fields(model.id);
     const fields = args.fieldApiIds.map((apiId) => {
       const field = model.fields.find((candidate) => candidate.apiId === apiId);
-      if (!field) fail("NOT_FOUND", `${model.displayName} has no field "${apiId}"`);
+      if (!field || limited[apiId] === "hidden")
+        fail("NOT_FOUND", `${model.displayName} has no field "${apiId}"`);
       if (!field.localized && !hasLocalizedInner(snapshot, field)) {
         fail(
           "VALIDATION_FAILED",
@@ -155,7 +179,6 @@ export const copyToLocales = mutation({
       }
       return field;
     });
-    const source = environment.defaultLocale;
     const targets =
       args.locales ??
       environment.locales.map((locale) => locale.code).filter((code) => code !== source);

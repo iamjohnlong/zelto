@@ -1,15 +1,18 @@
+import { APICallError } from "@ai-sdk/provider";
 import type { ContentRule } from "@zelto/core";
 import { MockEmbeddingModelV4 } from "ai/test";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
   newBackend,
   postModel,
+  type SessionClient,
   setupProject,
 } from "../test/setup";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
 const DIMENSION = 128;
@@ -246,10 +249,116 @@ describe("semantic search", () => {
       permissions: ["content:read"],
       contentRules: rules,
     });
+    // Nor do they take a place among the closest, which would say something about them.
     const result = await client(t, await token(roleId)).graphql(
-      `{ posts(where: { _similar: { text: "cat dog pets" } }) { title } }`,
+      `{ posts(where: { _similar: { text: "cat dog pets", limit: 1 } }) { title } }`,
     );
     expect(titles(result.data.posts)).toEqual(["Engines"]);
+  });
+
+  it("isn't for readers whose role hides some of the text it compares", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, settle, post, token } = await setup(t);
+    const pets = await post(POSTS.pets);
+    await post(POSTS.kittens);
+    await settle();
+    const limits = (fieldId: string) => ({
+      permissions: ["content:read"],
+      fieldAccess: [{ modelId: postModel.id, fieldId, access: "hidden" as const }],
+    });
+    const ask = async (fieldId: string) => {
+      const roleId = await owner.mutation(api.roles.create, {
+        projectId,
+        name: fieldId,
+        ...limits(fieldId),
+      });
+      const site = client(t, await token(roleId));
+      const query = `{ posts(where: { id: "${pets}" }) { related(first: 1) { ... on Post { title } } } }`;
+      return {
+        similar: await site.rest("posts", { _similar: "cat pets" }),
+        related: await site.graphql(query),
+      };
+    };
+    const without = await ask("fld_body");
+    expect(without.similar.status).toBe(400);
+    expect(without.related.errors[0].extensions.code).toBe("SEMANTIC_SEARCH_DISABLED");
+    // A hidden field that isn't searched makes no difference.
+    const others = await ask("fld_rating");
+    expect(titles(others.similar.body.data)).toHaveLength(2);
+    expect(titles(others.related.data.posts[0].related)).toEqual(["Kittens"]);
+
+    const member = await addRoleMember(t, owner, projectId, "reader", limits("fld_body"));
+    expect(await member.query(api.semantic.status, { environmentId })).toMatchObject({
+      enabled: false,
+      modelIds: [],
+    });
+    const search = { environmentId, text: "cat", locale: "en" };
+    expect(await member.action(api.semantic.search, search)).toEqual([]);
+    expect(await owner.action(api.semantic.search, search)).not.toEqual([]);
+  });
+
+  it("suggests nothing for an entry the member can't read", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId, settle, post } = await setup(t);
+    const pets = await post(POSTS.pets);
+    const kittens = await post(POSTS.kittens);
+    await settle();
+    const member = await addRoleMember(t, owner, projectId, "reader", {
+      permissions: ["content:read"],
+      contentRules: [
+        {
+          actions: ["read"],
+          modelIds: [postModel.id],
+          where: [{ fieldId: "fld_title", op: "in", value: [POSTS.kittens.title] }],
+        },
+      ],
+    });
+    const suggested = (who: SessionClient, entryId: string) =>
+      who.action(api.semantic.suggestRelated, {
+        environmentId,
+        entryId,
+        modelIds: [postModel.id],
+        locale: "en",
+      });
+    expect((await suggested(owner, pets)).map((hit) => hit.id)).toEqual([kittens]);
+    expect(await suggested(member, pets)).toEqual([]);
+  });
+
+  it("limits the lookups of a request, and those of an address without a token", async () => {
+    vi.stubEnv("ZELTO_RATE_LIMIT_PUBLIC_SEMANTIC", "2");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const t = newBackend();
+    const { owner, environmentId, settle, post, token } = await setup(t);
+    await post(POSTS.pets);
+    await settle();
+    const lookups = Array.from(
+      { length: 26 },
+      (_, index) => `q${index}: posts(where: { _similar: { text: "cat ${index}" } }) { title }`,
+    );
+    const many = await client(t, await token()).graphql(`{ ${lookups.join(" ")} }`);
+    expect(many.errors).toHaveLength(1);
+    expect(many.errors[0].extensions.code).toBe("SEMANTIC_SEARCH_LIMITED");
+
+    await owner.mutation(api.publicAccess.update, {
+      environmentId,
+      models: [{ modelId: postModel.id, stages: ["PUBLISHED"] }],
+    });
+    const publicly = async (text: string) => {
+      const where = encodeURIComponent(JSON.stringify({ _similar: text }));
+      const response = await t.fetch(`/rest/v1/posts?project=demo&where=${where}`);
+      return { status: response.status, body: await response.json() };
+    };
+    expect((await publicly("cat")).status).toBe(200);
+    expect((await publicly("dog")).status).toBe(200);
+    const third = await publicly("pets");
+    expect(third.status).toBe(429);
+    expect(third.body.error.code).toBe("SEMANTIC_SEARCH_LIMITED");
+    // Other reads without a token go on, and tokens have no part in it.
+    expect((await t.fetch("/rest/v1/posts?project=demo")).status).toBe(200);
+    const own = await client(t, await token()).rest("posts", { _similar: "pets" });
+    expect(own.status).toBe(200);
   });
 
   it("is off with a clear error without a provider or when turned off, and in live queries", async () => {
@@ -364,5 +473,33 @@ describe("semantic search", () => {
     });
     await settle();
     expect(await indexed()).toHaveLength(0);
+  });
+
+  it("shows that the provider failed, and logs where and why", async () => {
+    const t = newBackend();
+    const { owner, environmentId, settle, post } = await setup(t);
+    await settle();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const embed = vi.spyOn(model, "doEmbed").mockRejectedValue(
+      new APICallError({
+        message: "connect ECONNREFUSED embeddings.intranet.example",
+        url: "http://embeddings.intranet.example/v1/embeddings",
+        requestBodyValues: {},
+        isRetryable: false,
+      }),
+    );
+    onTestFinished(() => {
+      log.mockRestore();
+      embed.mockRestore();
+    });
+    await post(POSTS.pets);
+    await t.action(internal.semantic.sync, { environmentId });
+    const failed = await owner.query(api.semantic.overview, { environmentId });
+    expect(failed.lastError).toBe("The AI provider didn't answer");
+    expect(JSON.stringify(log.mock.calls)).toContain("embeddings.intranet.example");
+
+    embed.mockRestore();
+    await settle();
+    expect((await owner.query(api.semantic.overview, { environmentId })).lastError).toBeNull();
   });
 });

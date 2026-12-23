@@ -82,6 +82,10 @@ const MESSAGES: Record<EmailLocale, Messages> = {
         label: "Failed scheduled publishing",
         headline: () => "A scheduled publish failed",
       },
+      scheduleChanged: {
+        label: "Changed schedules",
+        headline: () => "Something you scheduled was changed",
+      },
       aiBudget: { label: "AI budget warnings", headline: () => "AI usage is almost used up" },
     },
     someone: "Someone",

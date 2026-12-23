@@ -9,11 +9,20 @@ import {
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
-import { authenticateToken, type TokenAudience } from "./lib/apiTokens";
+import { authenticateToken, stageRefusal, type TokenAudience } from "./lib/apiTokens";
 import { applyChangeset, proposeChangeset } from "./lib/changesets";
+import { actorGuard, principalOf, restrictionsOf } from "./lib/contentRules";
 import { tokenEnvironment } from "./lib/environments";
-import { runErrorOf, startRelease } from "./lib/publishing";
+import {
+  entryReader,
+  findRows,
+  listReleaseItems,
+  readableReleaseError,
+  runErrorOf,
+  startRelease,
+} from "./lib/publishing";
 import { loadSnapshot } from "./lib/snapshot";
+import { publishableStages } from "./lib/stages";
 import { MAX_TERMS } from "./lib/taxonomies";
 import { TOKEN_ACTOR } from "./lib/webhooks";
 
@@ -99,6 +108,13 @@ export const applySchema = internalMutation({
     if (!token.permissions.includes("schema:write")) {
       return error("FORBIDDEN", "This token can't change the schema: give it schema:write");
     }
+    const userId = `${TOKEN_ACTOR}${token._id}`;
+    if (await restrictionsOf(ctx, environment.projectId, principalOf(userId))) {
+      return error(
+        "FORBIDDEN",
+        "This token follows a role limited to some content, so it can't change the schema",
+      );
+    }
     if (environment.schemaVersion !== args.baseSchemaVersion) {
       return error("STALE_CHANGESET", "The schema changed since this plan was made: plan again", {
         baseSchemaVersion: args.baseSchemaVersion,
@@ -128,7 +144,6 @@ export const applySchema = internalMutation({
         { ops: destructive },
       );
     }
-    const userId = `${TOKEN_ACTOR}${token._id}`;
     const changesetId = await proposeChangeset(ctx, {
       environment,
       userId,
@@ -185,8 +200,9 @@ export const context = internalQuery({
     v.object({
       permissions: v.array(v.string()),
       environment: v.string(),
-      /** The environment's stages the token may read and publish to (MCP stage choices). */
+      /** The environment's stages the token may read, and those it may publish to. */
       stages: v.array(v.string()),
+      publishStages: v.array(v.string()),
       snapshot: schemaSnapshotV,
       /** By taxonomy apiId; `truncated` when it has more than these. */
       taxonomies: v.array(
@@ -220,6 +236,11 @@ export const context = internalQuery({
       stages: auth.environment.stages
         .map((stage) => stage.apiId)
         .filter((stage) => auth.token.stages.includes(stage)),
+      publishStages: await publishableStages(
+        ctx,
+        auth.environment,
+        `${TOKEN_ACTOR}${auth.token._id}`,
+      ),
       snapshot,
       taxonomies,
     };
@@ -300,6 +321,9 @@ export const proposeSchema = internalMutation({
  * Releases and scheduled actions for the management API (`GET /management/v1/releases`,
  * `GET /management/v1/schedules`, `POST /management/v1/releases/run`); see docs/PUBLISHING.md.
  * Reading needs content:read, running a release content:publish; a release runs as the token.
+ * They plan what happens to drafts, so reading them takes a token that reads DRAFT. Items in other
+ * stages than it reads, and on entries its role can't read, are left out; a release says how many,
+ * and whether it has more items than one request looks at (`truncated`).
  */
 export const releases = internalQuery({
   args: { token: v.string() },
@@ -310,24 +334,28 @@ export const releases = internalQuery({
     if (!auth.token.permissions.includes("content:read")) {
       return error("FORBIDDEN", "This token can't read content");
     }
+    const refusal = stageRefusal(auth.token, "DRAFT");
+    if (refusal) return error("FORBIDDEN", refusal);
     const rows = await ctx.db
       .query("releases")
       .withIndex("by_env_runAt", (q) => q.eq("environmentId", auth.environment._id))
       .take(200);
-    const releases = await Promise.all(
-      rows.map(async (release) => ({
+    const guard = await actorGuard(ctx, auth.environment, `${TOKEN_ACTOR}${auth.token._id}`);
+    const itemsOf = await listReleaseItems(ctx, {
+      guard,
+      stages: auth.token.stages,
+      releases: rows,
+    });
+    const releases = rows.map((release) => {
+      const { items, hidden, truncated } = itemsOf(release);
+      return {
         id: release._id,
         name: release.name,
         status: release.status,
         runAt: release.runAt === undefined ? null : new Date(release.runAt).toISOString(),
         allowBatched: release.allowBatched,
-        error: release.error ?? null,
-        items: (
-          await ctx.db
-            .query("releaseItems")
-            .withIndex("by_release", (q) => q.eq("releaseId", release._id))
-            .collect()
-        ).map((item) => ({
+        error: readableReleaseError(guard, release) ?? null,
+        items: items.map((item) => ({
           entryId: item.entryId,
           action: item.action,
           stage: item.stage,
@@ -335,11 +363,17 @@ export const releases = internalQuery({
           status: item.status,
           error: item.error ?? null,
         })),
-      })),
-    );
+        hidden,
+        truncated,
+      };
+    });
     return json(200, { releases });
   },
 });
+
+/** Pending scheduled actions in one answer, and looked at for ones the token can read. */
+const MAX_SCHEDULES = 200;
+const SCHEDULE_SCAN = 1000;
 
 export const schedules = internalQuery({
   args: { token: v.string() },
@@ -350,14 +384,23 @@ export const schedules = internalQuery({
     if (!auth.token.permissions.includes("content:read")) {
       return error("FORBIDDEN", "This token can't read content");
     }
-    const rows = await ctx.db
-      .query("scheduledActions")
-      .withIndex("by_env_status_runAt", (q) =>
-        q.eq("environmentId", auth.environment._id).eq("status", "pending"),
-      )
-      .take(200);
+    const refusal = stageRefusal(auth.token, "DRAFT");
+    if (refusal) return error("FORBIDDEN", refusal);
+    const guard = await actorGuard(ctx, auth.environment, `${TOKEN_ACTOR}${auth.token._id}`);
+    const canRead = entryReader(ctx, guard);
+    const shown = await findRows(
+      ctx,
+      ctx.db
+        .query("scheduledActions")
+        .withIndex("by_env_status_runAt", (q) =>
+          q.eq("environmentId", auth.environment._id).eq("status", "pending"),
+        ),
+      { take: MAX_SCHEDULES, scan: SCHEDULE_SCAN },
+      async (row) =>
+        auth.token.stages.includes(row.stage) && (await canRead(row.entryId)) ? [row] : [],
+    );
     return json(200, {
-      schedules: rows.map((schedule) => ({
+      schedules: shown.map((schedule) => ({
         id: schedule._id,
         entryId: schedule.entryId,
         action: schedule.action,

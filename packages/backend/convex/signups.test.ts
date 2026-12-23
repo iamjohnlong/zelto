@@ -1,6 +1,7 @@
 import { sessionIdentity } from "@convex-dev/auth/test";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  addMember,
   type Backend,
   errorCode,
   newBackend,
@@ -33,6 +34,10 @@ async function invited(t: Backend) {
   return { owner, projectId, invitationId, secret };
 }
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 const signUpWith = (t: Backend, username: string, invite?: string) =>
   t.mutation(api.auth.signUpWithUsernamePassword, {
     username,
@@ -46,12 +51,14 @@ describe("sign-up policy", () => {
     expect(await t.query(api.instance.signupPolicy, {})).toEqual({
       signups: "invite",
       firstAccount: true,
+      setupCode: false,
     });
     const result = await signUpWith(t, "first");
     expect(result.status).toBe("complete");
     expect(await t.query(api.instance.signupPolicy, {})).toEqual({
       signups: "invite",
       firstAccount: false,
+      setupCode: false,
     });
   });
 
@@ -61,15 +68,6 @@ describe("sign-up policy", () => {
     expect(await errorCode(signUpWith(t, "stranger"))).toBe("SIGNUPS_CLOSED");
     // A taken username gets the same refusal, not USERNAME_TAKEN.
     expect(await errorCode(signUpWith(t, "owner"))).toBe("SIGNUPS_CLOSED");
-    // The method's own mutation creates no account either.
-    expect(
-      await errorCode(
-        t.mutation(api.auth.rawSignUpWithUsernamePassword, {
-          username: "stranger",
-          password: TEST_PASSWORD,
-        }),
-      ),
-    ).toBe("SIGNUPS_CLOSED");
   });
 
   test("invite-only refuses a new OAuth account, and still links known ones", async () => {
@@ -123,6 +121,50 @@ describe("sign-up policy", () => {
     expect(await errorCode(signUpWith(t, "revoked", secret))).toBe("SIGNUPS_CLOSED");
   });
 
+  test("an invitation creates an account only while its sender may still give its role", async () => {
+    const t = newBackend();
+    const { owner, projectId } = await setupProject(t);
+    const senders = {
+      stays: await addMember(t, projectId, "stays", "admin"),
+      demoted: await addMember(t, projectId, "demoted", "admin"),
+      removed: await addMember(t, projectId, "removed", "admin"),
+      deactivated: await addMember(t, projectId, "deactivated", "admin"),
+    };
+    await setSignupPolicy(t, "invite");
+    const roles = await owner.query(api.roles.list, { projectId });
+    const roleOf = (key: string) => {
+      const role = roles.find((candidate) => candidate.key === key);
+      if (!role) throw new Error(`no ${key} role`);
+      return role._id;
+    };
+    const links: Record<string, string> = {};
+    for (const [name, sender] of Object.entries(senders)) {
+      const { secret } = await sender.mutation(api.invitations.create, {
+        projectId,
+        roleId: roleOf("admin"),
+      });
+      links[name] = secret;
+    }
+    await owner.mutation(api.members.changeRole, {
+      projectId,
+      userId: senders.demoted.userId,
+      roleId: roleOf("editor"),
+    });
+    await owner.mutation(api.members.remove, { projectId, userId: senders.removed.userId });
+    await owner.mutation(api.organization.deactivate, { userId: senders.deactivated.userId });
+
+    for (const name of ["demoted", "removed", "deactivated"]) {
+      expect(await errorCode(signUpWith(t, `from-${name}`, links[name]))).toBe("SIGNUPS_CLOSED");
+    }
+    const result = await signUpWith(t, "from-stays", links.stays);
+    if (result.status !== "complete") throw new Error("sign-up failed");
+    const joined = t.withIdentity(sessionIdentity(result.tokens));
+    await joined.mutation(api.instance.ensureMember, {});
+    expect(await joined.mutation(api.invitations.accept, { secret: links.stays ?? "" })).toBe(
+      "demo",
+    );
+  });
+
   test("open sign-ups allow anyone", async () => {
     const t = newBackend();
     const { owner } = await invited(t);
@@ -169,5 +211,91 @@ describe("sign-up policy", () => {
       action: "signups.update",
       details: { signups: "invite", previous: "open" },
     });
+  });
+});
+
+describe("setup code", () => {
+  const signUpFirst = (t: Backend, setupCode?: string) =>
+    t.mutation(api.auth.signUpWithUsernamePassword, {
+      username: "first",
+      password: TEST_PASSWORD,
+      ...(setupCode === undefined ? {} : { setupCode }),
+    });
+
+  test("the first account needs it when the deployment sets one", async () => {
+    const t = newBackend();
+    vi.stubEnv("ZELTO_SETUP_TOKEN", "a-long-setup-code");
+    expect(await t.query(api.instance.signupPolicy, {})).toMatchObject({
+      firstAccount: true,
+      setupCode: true,
+    });
+    expect(await errorCode(signUpFirst(t))).toBe("SETUP_CODE_REQUIRED");
+    for (const wrong of ["a-long-setup-cod3", ""]) {
+      expect(await errorCode(signUpFirst(t, wrong))).toBe("SETUP_CODE_REQUIRED");
+    }
+    // Open sign-ups don't change that.
+    await setSignupPolicy(t, "open");
+    expect(await errorCode(signUpFirst(t))).toBe("SETUP_CODE_REQUIRED");
+
+    const result = await signUpFirst(t, " a-long-setup-code ");
+    if (result.status !== "complete") throw new Error("sign-up failed");
+    const first = t.withIdentity(sessionIdentity(result.tokens));
+    expect(await first.mutation(api.instance.ensureMember, {})).toBe("owner");
+    expect(await t.run((ctx) => ctx.db.query("signupGrants").collect())).toEqual([]);
+  });
+
+  test("wrong codes never keep the right one out", async () => {
+    const t = newBackend();
+    vi.stubEnv("ZELTO_SETUP_TOKEN", "a-long-setup-code");
+    for (let i = 0; i < 30; i++) {
+      expect(await errorCode(signUpFirst(t, `guess-${i}`))).toBe("SETUP_CODE_REQUIRED");
+    }
+    expect((await signUpFirst(t, "a-long-setup-code")).status).toBe("complete");
+  });
+
+  test("one shorter than 16 characters creates nothing, and the error names the variable", async () => {
+    const t = newBackend();
+    vi.stubEnv("ZELTO_SETUP_TOKEN", "fifteen-letters");
+    for (const code of [undefined, "fifteen-letters"]) {
+      expect(await errorCode(signUpFirst(t, code))).toBe("SETUP_CODE_TOO_SHORT");
+    }
+    await expect(signUpFirst(t)).rejects.toThrow(/ZELTO_SETUP_TOKEN/);
+    vi.stubEnv("ZELTO_SETUP_TOKEN", "sixteen-letters!");
+    expect((await signUpFirst(t, "sixteen-letters!")).status).toBe("complete");
+  });
+
+  test("other sign-in methods can't create the first account then", async () => {
+    const t = newBackend();
+    vi.stubEnv("ZELTO_SETUP_TOKEN", "a-long-setup-code");
+    const create = (method: "github" | "sso") =>
+      t.mutation(internal.users.createUser, {
+        method:
+          method === "github"
+            ? { name: "github", profile: githubProfile }
+            : {
+                name: "sso",
+                profile: {
+                  id: "https://idp.example#sub-1",
+                  issuer: "https://idp.example",
+                  email: "sso@example.com",
+                  emailVerified: true,
+                },
+              },
+      });
+    expect(await errorCode(create("github"))).toBe("SETUP_CODE_REQUIRED");
+    expect(await errorCode(create("sso"))).toBe("SETUP_CODE_REQUIRED");
+  });
+
+  test("it has no effect once an account exists", async () => {
+    const t = newBackend();
+    const { secret } = await invited(t);
+    vi.stubEnv("ZELTO_SETUP_TOKEN", "a-long-setup-code");
+    expect(await t.query(api.instance.signupPolicy, {})).toEqual({
+      signups: "invite",
+      firstAccount: false,
+      setupCode: false,
+    });
+    expect(await errorCode(signUpFirst(t, "a-long-setup-code"))).toBe("SIGNUPS_CLOSED");
+    expect((await signUpWith(t, "invitee", secret)).status).toBe("complete");
   });
 });

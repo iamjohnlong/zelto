@@ -64,17 +64,15 @@ export function parseSourceHref(href: string): SourceRef | null {
   const environment = url.searchParams.get("env");
   const locale = url.searchParams.get("locale");
   const path = url.searchParams.get("focus");
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   if (!match || !environment || !locale || !path) return null;
-  const [, prefix = "", project = "", model = "", entry = ""] = match;
-  return {
-    studio: `${url.origin}${prefix}`,
-    project: decodeURIComponent(project),
-    environment,
-    model: decodeURIComponent(model),
-    entry: decodeURIComponent(entry),
-    path,
-    locale,
-  };
+  const [, prefix = "", ...segments] = match;
+  try {
+    const [project = "", model = "", entry = ""] = segments.map(decodeURIComponent);
+    return { studio: `${url.origin}${prefix}`, project, environment, model, entry, path, locale };
+  } catch {
+    return null;
+  }
 }
 
 /** Field types whose text is encoded. Every other type (slug, url, email, color, json, enum, ids,
@@ -93,13 +91,15 @@ export const isStegaField = (field: StegaField): boolean =>
   ENCODED_TYPES[field.type] === true && field.config?.stega !== false;
 
 /**
- * `text` with `ref` encoded into it. Empty strings, URLs and ISO dates stay as they are: the
- * invisible characters would make an empty value truthy or break a link or a date.
+ * `text` with `ref` encoded into it, and no other stega: whatever the text already carried is
+ * removed first. Empty strings, URLs and ISO dates get no source: the invisible characters
+ * would make an empty value truthy or break a link or a date.
  */
 export function encodeSource(text: string, ref: SourceRef): string {
-  if (text === "") return text;
+  const visible = clean(text);
+  if (visible === "") return visible;
   const payload: StegaPayload = { origin: STEGA_ORIGIN, href: sourceHref(ref) };
-  return vercelStegaCombine(text, payload, "auto");
+  return vercelStegaCombine(visible, payload, "auto");
 }
 
 /** Whether `text` carries stega (anyone's). */
@@ -108,10 +108,18 @@ export const hasStega = (text: string): boolean => {
   return VERCEL_STEGA_REGEX.test(text);
 };
 
+/** The payloads in one run of invisible characters; none when it isn't stega at all. */
+function decodeRun(run: string): unknown[] {
+  try {
+    return vercelStegaDecodeAll<unknown>(run) ?? [];
+  } catch {
+    return [];
+  }
+}
+
 /** The Zelto sources encoded in `text`, in order; other tools' payloads are skipped. */
 export function decodeSources(text: string): SourceRef[] {
-  if (!hasStega(text)) return [];
-  return vercelStegaDecodeAll<unknown>(text).flatMap((payload) => {
+  return (text.match(VERCEL_STEGA_REGEX) ?? []).flatMap(decodeRun).flatMap((payload) => {
     if (typeof payload !== "object" || payload === null) return [];
     if (!("origin" in payload) || payload.origin !== STEGA_ORIGIN) return [];
     const ref =

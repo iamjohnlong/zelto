@@ -14,6 +14,7 @@ import type { Doc, Id, TableNames } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { setAssetTags } from "./assetLibrary";
 import { audit } from "./audit";
+import { assertUnrestricted } from "./contentRules";
 import { loadValidators } from "./customValidators";
 import { NEUTRAL_LOCALE, writeDocument } from "./entryStore";
 import { assertNameFree } from "./environments";
@@ -91,13 +92,15 @@ export interface CloneOptions {
 /**
  * Creates the environment `apiId` as a copy of `source`'s schema and settings (locales, stages,
  * glossary, brand kit, public access, workflows, preview URLs, shared views and optionally
- * content freezes), and starts copying its content when `includeContent`.
+ * content freezes), and starts copying its content when `includeContent`. Content rules name
+ * environments, and don't follow content into a copy, so a role they limit can't make one.
  */
 export async function startClone(
   ctx: MutationCtx,
   options: CloneOptions,
 ): Promise<{ environmentId: Id<"environments">; cloneId: Id<"environmentClones"> }> {
   const { source, userId } = options;
+  await assertUnrestricted(ctx, source.projectId, userId, "copy an environment");
   const projectId = options.targetProjectId ?? source.projectId;
   await assertNameFree(ctx, projectId, options.apiId);
   const displayName = options.displayName.trim() || options.apiId;
@@ -357,6 +360,10 @@ export async function cloneBatch(
       if (asset.locationCheck === "pending") {
         await ctx.scheduler.runAfter(0, internal.assets.analyze, { assetId });
       }
+      // So does a file still waiting for a new address.
+      if (asset.retiring) {
+        await ctx.scheduler.runAfter(0, internal.assetMigration.relocate, { assetId });
+      }
       await map.save("asset", _id, assetId);
       copied.assets += 1;
     }
@@ -504,7 +511,9 @@ export async function cloneBatch(
       const variantCopies = await copyEntryVariants(ctx, {
         sourceEntryId: source._id,
         target: entry,
+        model,
         segments,
+        mapData: (data) => mapStored(snapshot, entry.modelId, data, map),
         includeVersions: clone.includeVersions,
       });
       copied.documents += variantCopies.documents;

@@ -18,7 +18,7 @@ In the default locale, values go the other way:
 - **Copy to all locales** (beside a localized field, shown on hover) writes the field's value into the other locales' drafts.
 - **⋯ → Copy all fields to every locale…** does the same for every localized field.
 
-Both ask first. The dialog lists the target locales and what happens in each. You choose **Only fill empty values** (the default for the whole entry) or **Overwrite** (the default for one field); locales that would lose a value of their own are flagged. Fields without a default-locale value are skipped. Unsaved changes are saved first. The `localization.copyToLocales` mutation does the copying and needs `content:update`.
+Both ask first. The dialog lists the target locales and what happens in each. You choose **Only fill empty values** (the default for the whole entry) or **Overwrite** (the default for one field); locales that would lose a value of their own are flagged. Fields without a default-locale value are skipped. Unsaved changes are saved first. Copying needs a role that can read the entry in the default locale and the fields copied. The `localization.copyToLocales` mutation does the copying and needs `content:update`.
 
 ## Side by side
 
@@ -38,6 +38,8 @@ The **Details** card lists each locale's status (the `localization.localeStatus`
 | Changed        | Live, but the draft differs: this locale's values, or the shared fields, which every publish carries. |
 | Draft          | Has content that was never published.                                                                 |
 | Not translated | The draft has no content in this locale.                                                              |
+
+Changes in fields hidden from your role don't count.
 
 The Content API's `publish` and `unpublish` mutations take the same `locales` argument.
 
@@ -145,7 +147,7 @@ Leaving a translated field out (or sending `null`) leaves the locale without a v
 
 **Filtering.** Component filters (`blocks_some: { text_contains: "…" }`) and `_search` match what a reader of the requested locales sees: a localized inner value is compared as read through the fallback chain. With `locales: [de, en]`, an item without its own German text matches on its English text; with `locales: [de]` it has no text to match.
 
-**Moving content.** Bundles (`zelto export`/`import`, format version 4) keep the shared items in the shared document and each locale's translations in its own, by item id; the importers map other CMSs' translated blocks onto the two patterns (see [IMPORT-EXPORT.md](./IMPORT-EXPORT.md#translated-components)). Warehouse rows hold each locale's own view of the blocks, with ids ([DATA-EXPORT.md](./DATA-EXPORT.md)).
+**Moving content.** Bundles (`zelto export`/`import`, from format version 4 on) keep the shared items in the shared document and each locale's translations in its own, by item id; the importers map other CMSs' translated blocks onto the two patterns (see [IMPORT-EXPORT.md](./IMPORT-EXPORT.md#translated-components)). Warehouse rows hold each locale's own view of the blocks, with ids ([DATA-EXPORT.md](./DATA-EXPORT.md)).
 
 ### Changing `localized` later
 

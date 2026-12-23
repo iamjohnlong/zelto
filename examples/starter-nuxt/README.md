@@ -24,12 +24,13 @@ German (`/en/…`, `/de/…`; German falls back to English). It shows the same c
 
 `build` writes the Nitro server to `.output/`, and `start` runs it.
 
-| Variable                     | What it is                                                                                  |
-| ---------------------------- | ------------------------------------------------------------------------------------------- |
-| `ZELTO_URL`                  | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
-| `ZELTO_TOKEN`                | An API token that reads published content; it stays on the server                           |
-| `NUXT_PUBLIC_ZELTO_LIVE_URL` | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
-| `NUXT_PUBLIC_ZELTO_TOKEN`    | Optional, for live updates: a published-only token; it ships to the browser                 |
+| Variable                       | What it is                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------- |
+| `ZELTO_URL`                    | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
+| `ZELTO_TOKEN`                  | An API token that reads published content; it stays on the server                           |
+| `NUXT_PUBLIC_ZELTO_LIVE_URL`   | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
+| `NUXT_PUBLIC_ZELTO_TOKEN`      | Optional, for live updates: a published-only token; it ships to the browser                 |
+| `NUXT_PUBLIC_ZELTO_STUDIO_URL` | Optional: the Studio's address, which edit links in preview mode open                       |
 
 The server reads the first two when it runs (`NUXT_ZELTO_URL` and `NUXT_ZELTO_TOKEN` work too,
 as runtime config). Nuxt reads `.env.local` because the scripts pass `--dotenv .env.local`.

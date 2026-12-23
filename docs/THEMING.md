@@ -18,7 +18,7 @@ Changes show across the Studio as you edit, before you save, so you can check th
 | Logo          | The sidebar header and the sign-in page, at 32–36 px; square images work best                            |
 | Favicon       | The browser tab                                                                                          |
 
-Logos and favicons are PNG, JPEG, WebP, GIF or SVG (favicons also ICO), up to 1 MB. They're stored in the deployment's file storage and shown as images only.
+Logos and favicons are PNG, JPEG, WebP, GIF or SVG (favicons also ICO), up to 1 MB. They're stored in the deployment's file storage and shown as images only: SVGs come from a route of the deployment (`/branding/…`) whose headers keep them from running as a page. Each is a fresh upload: a file that an asset or another theme already uses is refused.
 
 ## Accent colours and contrast
 

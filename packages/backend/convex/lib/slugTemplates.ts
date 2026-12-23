@@ -10,6 +10,7 @@ import {
 } from "@zelto/core";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { actorGuard, type ContentGuard } from "./contentRules";
 import { describeEntry, localeChain } from "./entryView";
 
 /**
@@ -18,8 +19,10 @@ import { describeEntry, localeChain } from "./entryView";
  * equals the template's last output, which is stored with the entry's draft (so a slug someone
  * typed is never overwritten). Placeholders through references read the referenced entry's draft
  * in the locale being saved (with its fallbacks); a trashed or missing entry leaves the slug
- * unmade. Saving a referenced entry never rewrites its referrers' slugs (URLs stay stable): a
- * referrer picks the change up on its own next save, if its slug still follows the template.
+ * unmade. So does an entry the writer can't read or a field hidden from them, here or there:
+ * the slug would show them its value. Saving a referenced entry never rewrites its referrers'
+ * slugs (URLs stay stable): a referrer picks the change up on its own next save, if its slug
+ * still follows the template.
  */
 
 const DRAFT = "DRAFT";
@@ -32,10 +35,13 @@ async function render(
     snapshot: SchemaSnapshot;
     chain: readonly string[];
     pieces: readonly SlugTemplatePiece[];
+    /** The entry's own values, without the ones hidden from the writer. */
     data: ApiData;
+    /** The writer's. */
+    guard: ContentGuard;
   },
 ): Promise<string | null> {
-  const { environment, snapshot, chain } = args;
+  const { environment, snapshot, chain, guard } = args;
   // Each path's value, read before rendering (the renderer is synchronous).
   const values = new Map<readonly FieldDef[], unknown>();
   for (const piece of args.pieces) {
@@ -51,7 +57,8 @@ async function render(
       const entry = entryId ? await ctx.db.get(entryId) : null;
       data =
         entry && entry.deletedAt === undefined && entry.environmentId === environment._id
-          ? ((await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain }))?.data ?? null)
+          ? ((await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain, guard }))?.data ??
+            null)
           : null;
     }
   }
@@ -71,6 +78,8 @@ export async function fillTemplatedSlugs(
   ctx: MutationCtx,
   args: {
     environment: Doc<"environments">;
+    /** The writer. */
+    userId: string;
     snapshot: SchemaSnapshot;
     model: ModelDef;
     locale: string;
@@ -80,6 +89,7 @@ export async function fillTemplatedSlugs(
 ): Promise<{ neutral: SlugOutputs; localized: SlugOutputs }> {
   const { environment, snapshot, model, data } = args;
   const chain = localeChain(environment, args.locale);
+  const guard = await actorGuard(ctx, environment, args.userId, snapshot);
   const next = { neutral: { ...args.outputs.neutral }, localized: { ...args.outputs.localized } };
   for (const field of model.fields) {
     const template = field.config?.slugTemplate;
@@ -92,7 +102,14 @@ export async function fillTemplatedSlugs(
       delete outputs[field.id];
       continue;
     }
-    const slug = await render(ctx, { environment, snapshot, chain, pieces, data });
+    const slug = await render(ctx, {
+      environment,
+      snapshot,
+      chain,
+      pieces,
+      data: guard.strip(model.id, data),
+      guard,
+    });
     if (slug === null) continue;
     data[field.apiId] = slug;
     outputs[field.id] = slug;

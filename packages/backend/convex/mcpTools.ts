@@ -9,7 +9,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { fetchAssetFromUrl, insertAsset, updateAsset } from "./assets";
-import { authenticateToken } from "./lib/apiTokens";
+import { authenticateToken, requireStage } from "./lib/apiTokens";
 import {
   folderIdByPath,
   folderPath,
@@ -19,9 +19,15 @@ import {
 import { storedFileV } from "./lib/assetStorage";
 import { assetFileUrl } from "./lib/assetUrls";
 import { audit } from "./lib/audit";
+import { actorGuard, type ContentGuard } from "./lib/contentRules";
 import { tokenEnvironment } from "./lib/environments";
 import { fail } from "./lib/errors";
-import { startRelease } from "./lib/publishing";
+import {
+  type ListedItems,
+  listReleaseItems,
+  readableReleaseError,
+  startRelease,
+} from "./lib/publishing";
 import { entryActionV } from "./lib/publishingSchema";
 import { TOKEN_ACTOR } from "./lib/webhooks";
 import { addReleaseItems, createRelease, scheduleRelease } from "./releases";
@@ -45,6 +51,16 @@ async function tokenCaller(ctx: QueryCtx, secret: string, permission: Permission
   }
   return { token, environment, actorId: `${TOKEN_ACTOR}${token._id}` };
 }
+type Caller = Awaited<ReturnType<typeof tokenCaller>>;
+
+/** `tokenCaller` for releases: they plan what happens to drafts, so the token must read DRAFT. */
+async function releaseCaller(ctx: QueryCtx, secret: string, permission: Permission) {
+  const caller = await tokenCaller(ctx, secret, permission);
+  requireStage(caller.token, "DRAFT");
+  return caller;
+}
+
+const readsContent = ({ token }: Caller) => token.permissions.includes("content:read");
 
 /** A release of the token's environment, by id. */
 async function releaseOf(ctx: QueryCtx, environment: Doc<"environments">, id: string) {
@@ -56,12 +72,26 @@ async function releaseOf(ctx: QueryCtx, environment: Doc<"environments">, id: st
   return release;
 }
 
-/** A release with its items, as the tools return it. */
-async function releaseJson(ctx: QueryCtx, release: Doc<"releases">) {
-  const items = await ctx.db
-    .query("releaseItems")
-    .withIndex("by_release", (q) => q.eq("releaseId", release._id))
-    .take(500);
+/** The items of `releases` that `caller` may see, at most 500 of each. */
+async function itemsFor(ctx: QueryCtx, caller: Caller, releases: Doc<"releases">[]) {
+  const guard = await actorGuard(ctx, caller.environment, caller.actorId);
+  return await listReleaseItems(ctx, { guard, stages: caller.token.stages, releases, limit: 500 });
+}
+
+/** A release as the tools return it to `caller`. Without content:read, only what names it. */
+async function releaseJson(ctx: QueryCtx, caller: Caller, release: Doc<"releases">) {
+  if (!readsContent(caller)) {
+    return { id: release._id, name: release.name, status: release.status };
+  }
+  const guard = await actorGuard(ctx, caller.environment, caller.actorId);
+  return releaseWithItems(guard, release, (await itemsFor(ctx, caller, [release]))(release));
+}
+
+/**
+ * A release with its items: `hidden` counts the ones in stages and on entries the token can't
+ * read, which are left out; `truncated` says there are more than the request looked at.
+ */
+function releaseWithItems(guard: ContentGuard, release: Doc<"releases">, listed: ListedItems) {
   return {
     id: release._id,
     name: release.name,
@@ -69,8 +99,10 @@ async function releaseJson(ctx: QueryCtx, release: Doc<"releases">) {
     status: release.status,
     runAt: release.runAt === undefined ? null : new Date(release.runAt).toISOString(),
     allowBatched: release.allowBatched,
-    error: release.error ?? null,
-    items: items.map((item) => ({
+    error: readableReleaseError(guard, release) ?? null,
+    hidden: listed.hidden,
+    truncated: listed.truncated,
+    items: listed.items.map((item) => ({
       entryId: item.entryId,
       action: item.action,
       stage: item.stage,
@@ -85,15 +117,19 @@ export const listReleases = internalQuery({
   args: { token: v.string(), status: v.optional(v.string()) },
   returns: v.any(),
   handler: async (ctx, args) => {
-    const { environment } = await tokenCaller(ctx, args.token, "content:read");
+    const caller = await releaseCaller(ctx, args.token, "content:read");
     const rows = await ctx.db
       .query("releases")
-      .withIndex("by_env_runAt", (q) => q.eq("environmentId", environment._id))
+      .withIndex("by_env_runAt", (q) => q.eq("environmentId", caller.environment._id))
       .take(200);
     const shown = rows
       .filter((release) => !args.status || release.status === args.status)
       .sort((a, b) => b.updatedAt - a.updatedAt);
-    return { releases: await Promise.all(shown.map((release) => releaseJson(ctx, release))) };
+    const itemsOf = await itemsFor(ctx, caller, shown);
+    const guard = await actorGuard(ctx, caller.environment, caller.actorId);
+    return {
+      releases: shown.map((release) => releaseWithItems(guard, release, itemsOf(release))),
+    };
   },
 });
 
@@ -106,10 +142,11 @@ export const createReleaseAs = internalMutation({
   },
   returns: v.any(),
   handler: async (ctx, { token, ...args }) => {
-    const { environment, actorId } = await tokenCaller(ctx, token, "content:publish");
+    const caller = await releaseCaller(ctx, token, "content:publish");
+    const { environment, actorId } = caller;
     const releaseId = await createRelease(ctx, environment, actorId, args);
     const release = await ctx.db.get(releaseId);
-    return release ? await releaseJson(ctx, release) : null;
+    return release ? await releaseJson(ctx, caller, release) : null;
   },
 });
 
@@ -124,35 +161,20 @@ export const addToRelease = internalMutation({
   },
   returns: v.any(),
   handler: async (ctx, { token: secret, releaseId, entryIds, ...plan }) => {
-    const { token, environment, actorId } = await tokenCaller(ctx, secret, "content:publish");
+    const caller = await releaseCaller(ctx, secret, "content:publish");
+    const { environment, actorId } = caller;
     const release = await releaseOf(ctx, environment, releaseId);
-    const stage = plan.stage ?? "PUBLISHED";
-    // Like publishing over the API: only to stages the token may use.
-    if (!token.stages.includes(stage)) fail("FORBIDDEN", `This token can't use the ${stage} stage`);
     const ids: Id<"entries">[] = entryIds.map((id) => {
       const entryId = ctx.db.normalizeId("entries", id);
       if (!entryId) fail("NOT_FOUND", `There's no entry ${id}`);
       return entryId;
     });
-    const result = await addReleaseItems(ctx, release, environment, {
+    const result = await addReleaseItems(ctx, release, environment, actorId, {
       entryIds: ids,
-      action: plan.action,
-      stage,
-      ...(plan.locales ? { locales: plan.locales } : {}),
+      ...plan,
     });
-    await audit(ctx, {
-      projectId: release.projectId,
-      environmentId: release.environmentId,
-      actorId,
-      action: "release.item.add",
-      targetType: "release",
-      targetId: release._id,
-      details: { name: release.name, entries: ids, action: plan.action, stage },
-    });
-    return {
-      ...result,
-      release: await releaseJson(ctx, (await ctx.db.get(release._id)) ?? release),
-    };
+    const changed = (await ctx.db.get(release._id)) ?? release;
+    return { ...result, release: await releaseJson(ctx, caller, changed) };
   },
 });
 
@@ -165,12 +187,14 @@ export const scheduleReleaseAs = internalMutation({
   },
   returns: v.any(),
   handler: async (ctx, args) => {
-    const { environment, actorId } = await tokenCaller(ctx, args.token, "content:publish");
+    const caller = await releaseCaller(ctx, args.token, "content:publish");
+    const { environment, actorId } = caller;
     const release = await releaseOf(ctx, environment, args.releaseId);
     const runAt = Date.parse(args.runAt);
     if (Number.isNaN(runAt)) fail("VALIDATION_FAILED", "runAt must be an ISO 8601 date and time");
     await scheduleRelease(ctx, release, actorId, runAt, args.timezone);
-    return await releaseJson(ctx, (await ctx.db.get(release._id)) ?? release);
+    const scheduled = (await ctx.db.get(release._id)) ?? release;
+    return await releaseJson(ctx, caller, scheduled);
   },
 });
 
@@ -178,12 +202,17 @@ export const runReleaseAs = internalMutation({
   args: { token: v.string(), releaseId: v.string() },
   returns: v.any(),
   handler: async (ctx, args) => {
-    const { environment, actorId } = await tokenCaller(ctx, args.token, "content:publish");
+    const caller = await releaseCaller(ctx, args.token, "content:publish");
+    const { environment, actorId } = caller;
     const release = await releaseOf(ctx, environment, args.releaseId);
     await startRelease(ctx, release, actorId);
     return { id: release._id, status: "running" };
   },
 });
+
+/** An asset a write made or changed, as its tool returns it: only its id without content:read. */
+const writtenAsset = async (ctx: QueryCtx, caller: Caller, asset: Doc<"assets">) =>
+  readsContent(caller) ? await assetJson(ctx, asset) : { id: asset._id };
 
 /** An asset as the tools return it: its file URL (signed for private ones) and texts. */
 async function assetJson(ctx: QueryCtx, asset: Doc<"assets">) {
@@ -277,14 +306,15 @@ export const insertUploaded = internalMutation({
   },
   returns: v.any(),
   handler: async (ctx, args) => {
-    const { environment, actorId } = await tokenCaller(ctx, args.token, "content:create");
+    const caller = await tokenCaller(ctx, args.token, "content:create");
+    const { environment, actorId } = caller;
     const { assetId, duplicate } = await insertAsset(ctx, environment, actorId, {
       file: args.file,
       fileName: args.fileName,
       ...(args.folderId ? { folderId: args.folderId } : {}),
     });
     const asset = await ctx.db.get(assetId);
-    return { duplicate, asset: asset ? await assetJson(ctx, asset) : null };
+    return { duplicate, asset: asset ? await writtenAsset(ctx, caller, asset) : null };
   },
 });
 
@@ -321,7 +351,8 @@ export const updateAssetAs = internalMutation({
   },
   returns: v.any(),
   handler: async (ctx, { token: secret, id, folder, ...change }) => {
-    const { token, environment, actorId } = await tokenCaller(ctx, secret, "content:update");
+    const caller = await tokenCaller(ctx, secret, "content:update");
+    const { token, environment, actorId } = caller;
     const asset = await assetIn(ctx, environment, id);
     const folderId =
       folder === undefined ? undefined : await folderIdByPath(ctx, environment._id, folder);
@@ -345,6 +376,6 @@ export const updateAssetAs = internalMutation({
       },
     });
     const updated = await ctx.db.get(asset._id);
-    return updated ? await assetJson(ctx, updated) : null;
+    return updated ? await writtenAsset(ctx, caller, updated) : null;
   },
 });

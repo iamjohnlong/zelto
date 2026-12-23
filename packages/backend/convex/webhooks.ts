@@ -1,4 +1,5 @@
 import {
+  blockedHostReason,
   checkWebhookTemplate,
   SIGNATURE_HEADER,
   signWebhook,
@@ -20,18 +21,19 @@ import {
 } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { assertReadsEverything, readsEverything } from "./lib/contentRules";
 import { describeEntry, localeChain } from "./lib/entryView";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { logEvent } from "./lib/log";
 import {
   allowPrivateTargets,
-  blockedHostReason,
+  RESERVED_HEADERS,
   RemoteFetchError,
   refused,
   safeFetch,
 } from "./lib/remoteFetch";
-import { canSealSecrets, openSecret, sealSecret } from "./lib/secrets";
+import { canSealSecrets, checkKeptSecret, openSecret, sealSecret } from "./lib/secrets";
 import { loadSnapshot } from "./lib/snapshot";
 import {
   eventCacheTags,
@@ -77,6 +79,7 @@ const webhookV = v.object({
   _id: v.id("webhooks"),
   _creationTime: v.number(),
   name: v.string(),
+  /** Only the origin for callers without settings:write: a receiver's path may hold a key. */
   url: v.string(),
   enabled: v.boolean(),
   events: v.array(v.string()),
@@ -105,21 +108,13 @@ const webhookV = v.object({
 const HEADER_PURPOSE = "webhook-header";
 const MAX_HEADERS = 10;
 const MAX_HEADER_VALUE = 2048;
-/** Headers Zelto sets itself; custom headers can't replace them. */
-const RESERVED_HEADERS = [
-  "content-type",
-  "content-length",
-  "host",
-  "user-agent",
-  "connection",
-  "transfer-encoding",
-];
 
 const deliveryV = v.object({
   _id: v.id("webhookDeliveries"),
   _creationTime: v.number(),
   event: v.string(),
-  body: v.string(),
+  /** The body and answer: only for callers who may read all of the project's content. */
+  body: v.optional(v.string()),
   status: v.string(),
   attempts: v.number(),
   nextAttemptAt: v.optional(v.number()),
@@ -294,7 +289,7 @@ export const list = query({
   handler: async (ctx, { environmentId }) => {
     const environment = await environmentOf(ctx, environmentId);
     const { permissions } = await requirePermission(ctx, environment.projectId, "settings:read");
-    // Only those who may change webhooks see their signing secrets.
+    // Only those who may change webhooks see their full URLs and signing secrets.
     const canWrite = permissions.includes("settings:write");
     const webhooks = await ctx.db
       .query("webhooks")
@@ -311,7 +306,7 @@ export const list = query({
           _id: webhook._id,
           _creationTime: webhook._creationTime,
           name: webhook.name,
-          url: webhook.url,
+          url: canWrite ? webhook.url : new URL(webhook.url).origin,
           enabled: webhook.enabled,
           events: webhook.events,
           modelIds: webhook.modelIds,
@@ -362,9 +357,62 @@ function checkSecret(secret: string): string {
   return secret;
 }
 
+const SEND_ENTRY_DATA = "set up a webhook that sends entry data";
+
+/** Whether two lists hold the same items, in any order. */
+const sameItems = (a: readonly string[], b: readonly string[]) =>
+  a.every((item) => b.includes(item)) && b.every((item) => a.includes(item));
+
+/** Whether an edit changes where a webhook sends, or what: more than its name, or turning it off. */
+function changesWhatItSends(
+  webhook: Doc<"webhooks">,
+  args: WebhookSettings,
+  checked: { url: string },
+): boolean {
+  return (
+    checked.url !== webhook.url ||
+    args.includePayload !== webhook.includePayload ||
+    (args.enabled && !webhook.enabled) ||
+    !sameItems(args.events, webhook.events) ||
+    !sameItems(args.modelIds, webhook.modelIds) ||
+    !sameItems(args.stages, webhook.stages) ||
+    (args.sources !== undefined && !sameItems(args.sources, webhook.sources ?? [])) ||
+    (args.template !== undefined && (args.template ?? undefined) !== webhook.template) ||
+    (args.headers !== undefined && changesHeaders(webhook, args.headers))
+  );
+}
+
+/** Whether headers get a value, or one goes: they can say whose account a receiver uses. */
+function changesHeaders(
+  webhook: Doc<"webhooks">,
+  headers: NonNullable<WebhookSettings["headers"]>,
+): boolean {
+  const names = (list: readonly { name: string }[]) =>
+    list.map((header) => header.name.trim().toLowerCase());
+  return (
+    headers.some((header) => header.value !== undefined) ||
+    !sameItems(names(headers), names(webhook.headers ?? []))
+  );
+}
+
+/** Whether a webhook's log holds deliveries made with entry data, which can be sent again. */
+async function loggedEntryData(ctx: QueryCtx, webhookId: Id<"webhooks">): Promise<boolean> {
+  // Deliveries without the mark count too.
+  for (const entryData of [true, undefined]) {
+    const found = await ctx.db
+      .query("webhookDeliveries")
+      .withIndex("by_webhook_entryData", (q) =>
+        q.eq("webhookId", webhookId).eq("entryData", entryData),
+      )
+      .first();
+    if (found) return true;
+  }
+  return false;
+}
+
 /**
- * Adds a webhook as `actorId`, who may change settings. Its secret is new, unless one is given
- * (config as code).
+ * Adds a webhook as `actorId`, who may change settings; one that sends entry data takes someone
+ * who may read all of it. Its secret is new, unless one is given (config as code).
  */
 export async function createWebhook(
   ctx: MutationCtx,
@@ -374,6 +422,9 @@ export async function createWebhook(
   secret?: string,
   forwardsLocally = false,
 ): Promise<Id<"webhooks">> {
+  if (args.includePayload) {
+    await assertReadsEverything(ctx, environment.projectId, actorId, SEND_ENTRY_DATA);
+  }
   const checked = await checkSettings(ctx, environment, args, forwardsLocally);
   const { sources: _s, template: _t, preset: _p, headers: _h, ...plain } = args;
   const webhookId = await ctx.db.insert("webhooks", {
@@ -393,7 +444,7 @@ export async function createWebhook(
     action: "webhook.create",
     targetType: "webhook",
     targetId: webhookId,
-    details: { name: checked.name, url: checked.url, events: args.events },
+    details: { name: checked.name, url: new URL(checked.url).origin, events: args.events },
   });
   return webhookId;
 }
@@ -408,7 +459,11 @@ export const create = mutation({
   },
 });
 
-/** Replaces a webhook's settings as `actorId`; `secret`, when given, replaces its secret too. */
+/**
+ * Replaces a webhook's settings as `actorId`; `secret`, when given, replaces its secret too.
+ * Changing where a webhook with entry data sends, or what, takes someone who may read all of it;
+ * its logged deliveries count as entry data too, since they can be sent again.
+ */
 export async function updateWebhook(
   ctx: MutationCtx,
   webhook: Doc<"webhooks">,
@@ -418,6 +473,23 @@ export async function updateWebhook(
 ): Promise<void> {
   const environment = await environmentOf(ctx, webhook.environmentId);
   const checked = await checkSettings(ctx, environment, args, webhook.listener !== undefined);
+  // Config as code sends no headers, so it keeps them all.
+  const keptHeader = args.headers
+    ? args.headers.find((header) => header.value === undefined)
+    : webhook.headers?.[0];
+  checkKeptSecret({
+    kept: keptHeader !== undefined,
+    from: [webhook.url],
+    to: [checked.url],
+    field: "headers",
+    label: `The value of the ${keptHeader?.name} header`,
+  });
+  if (
+    changesWhatItSends(webhook, args, checked) &&
+    (webhook.includePayload || args.includePayload || (await loggedEntryData(ctx, webhook._id)))
+  ) {
+    await assertReadsEverything(ctx, webhook.projectId, actorId, SEND_ENTRY_DATA);
+  }
   const { sources: _s, template: _t, preset: _p, headers: _h, ...plain } = args;
   await ctx.db.patch(webhook._id, {
     ...plain,
@@ -435,7 +507,7 @@ export async function updateWebhook(
     targetId: webhook._id,
     details: {
       name: checked.name,
-      url: checked.url,
+      url: new URL(checked.url).origin,
       events: args.events,
       enabled: args.enabled,
       ...(secret === undefined ? {} : { replacedSecret: true }),
@@ -523,14 +595,31 @@ async function sampleEvent(
     environment: environment.apiId,
     actor: { type: "member", id: args.actorId },
   };
+  // As real events (lib/webhooks.ts `emitWebhookEvent`): the text people write needs entry data.
+  const withText = <T>(text: T) => (args.includePayload ? text : {});
   if (args.event.startsWith("asset.")) {
-    const asset = { id: "sample-asset", fileName: "sample.jpg", mimeType: "image/jpeg" };
+    const asset = {
+      id: "sample-asset",
+      ...withText({ fileName: "sample.jpg" }),
+      mimeType: "image/jpeg",
+    };
     const cacheTags = eventCacheTags({ environment, event: args.event, asset });
     return { event: { ...base, asset, cacheTags }, links: eventLinks(slug, environment.apiId) };
   }
   if (args.event === "environment.promote") {
     const alias = { name: "production", from: null, to: environment.apiId, rollback: false };
     return { event: { ...base, alias }, links: eventLinks(slug, environment.apiId) };
+  }
+  if (args.event.startsWith("task.")) {
+    const task = {
+      id: "sample-task",
+      ...withText({ title: "Check the translation" }),
+      status: args.event === "task.complete" ? "done" : "open",
+      dueAt: null,
+      assignees: [],
+      entry: null,
+    };
+    return { event: { ...base, task }, links: eventLinks(slug, environment.apiId) };
   }
   const snapshot = await loadSnapshot(ctx, environment._id);
   const model =
@@ -545,12 +634,11 @@ async function sampleEvent(
         .order("desc")
         .first()
     : null;
-  const stage =
-    args.event === "entry.delete"
-      ? null
-      : args.event === "entry.create" || args.event === "entry.update"
-        ? "DRAFT"
-        : "PUBLISHED";
+  const stage = ["entry.delete", "variant.delete", "entry.transition"].includes(args.event)
+    ? null
+    : args.event === "entry.create" || args.event === "entry.update"
+      ? "DRAFT"
+      : "PUBLISHED";
   const entryInfo = {
     id: entry?._id ?? "sample-entry",
     model: model?.apiId ?? "Post",
@@ -570,8 +658,29 @@ async function sampleEvent(
       event: args.event,
       entry: { id: entryInfo.id, modelId: model?.id ?? "sample-model", stage },
     }),
+    ...(args.event.startsWith("variant.")
+      ? {
+          variant: {
+            id: "sample-variant",
+            ...withText({ name: "Sample variant" }),
+            segments: ["sample-segment"],
+          },
+        }
+      : {}),
+    ...(args.event === "entry.transition"
+      ? {
+          transition: {
+            workflow: { id: "sample-workflow", name: "Editorial" },
+            from: { apiId: "DRAFT", name: "Draft" },
+            to: { apiId: "REVIEW", name: "Review" },
+            ...withText({ comment: "Ready for a look" }),
+            publishedTo: [],
+          },
+        }
+      : {}),
   };
-  if (!args.includePayload || stage === null || args.event === "entry.unpublish") {
+  const carriesData = ["entry.create", "entry.update", "entry.publish", "entry.transition"];
+  if (!args.includePayload || !carriesData.includes(args.event)) {
     return { event: entryBase, links };
   }
   const view = entry
@@ -580,6 +689,7 @@ async function sampleEvent(
         snapshot,
         stage: "DRAFT",
         chain: localeChain(environment, environment.defaultLocale),
+        guard: null,
       })
     : null;
   const withData = { ...entryBase, data: view?.data ?? null };
@@ -594,7 +704,8 @@ async function sampleEvent(
 
 /**
  * Renders a template (or the standard payload, for null) against a sample event, for the
- * Studio's preview before saving. Templates that can't be rendered give their error.
+ * Studio's preview before saving. Templates that can't be rendered give their error; callers who
+ * can't read all of the project's content are told the preview is hidden.
  */
 export const preview = query({
   args: {
@@ -604,10 +715,17 @@ export const preview = query({
     modelIds: v.array(v.string()),
     includePayload: v.boolean(),
   },
-  returns: v.union(v.object({ body: v.string() }), v.object({ error: v.string() })),
+  returns: v.union(
+    v.object({ body: v.string() }),
+    v.object({ error: v.string() }),
+    v.object({ hidden: v.literal(true) }),
+  ),
   handler: async (ctx, args) => {
     const environment = await environmentOf(ctx, args.environmentId);
     const { userId } = await requirePermission(ctx, environment.projectId, "settings:write");
+    if (!(await readsEverything(ctx, environment.projectId, userId))) {
+      return { hidden: true as const };
+    }
     if (!WEBHOOK_EVENTS.some((known) => known === args.event)) {
       return { error: `"${args.event}" isn't an event` };
     }
@@ -655,7 +773,10 @@ const deliveryStatusV = v.union(
   v.literal("failed"),
 );
 
-/** A webhook's deliveries, newest first, optionally of one status and one event. */
+/**
+ * A webhook's deliveries, newest first, optionally of one status and one event. What was sent
+ * and answered goes only to callers who may read all of the project's content.
+ */
 export const deliveries = query({
   args: {
     webhookId: v.id("webhooks"),
@@ -667,7 +788,8 @@ export const deliveries = query({
   handler: async (ctx, { webhookId, status, event, paginationOpts }) => {
     const webhook = await ctx.db.get(webhookId);
     if (!webhook) fail("NOT_FOUND", "Webhook not found");
-    await requirePermission(ctx, webhook.projectId, "settings:read");
+    const { userId } = await requirePermission(ctx, webhook.projectId, "settings:read");
+    const showContent = await readsEverything(ctx, webhook.projectId, userId);
     const indexed = status
       ? ctx.db
           .query("webhookDeliveries")
@@ -681,7 +803,18 @@ export const deliveries = query({
     return {
       ...result,
       page: result.page.map(
-        ({ projectId: _p, environmentId: _e, webhookId: _w, ...delivery }) => delivery,
+        ({
+          projectId: _p,
+          environmentId: _e,
+          webhookId: _w,
+          entryData: _d,
+          body,
+          responseText,
+          ...delivery
+        }) => ({
+          ...delivery,
+          ...(showContent ? { body, ...(responseText === undefined ? {} : { responseText }) } : {}),
+        }),
       ),
     };
   },
@@ -695,7 +828,8 @@ export const redeliver = mutation({
     const delivery = await ctx.db.get(deliveryId);
     if (!delivery) fail("NOT_FOUND", "Delivery not found");
     const { webhook } = await managedWebhook(ctx, delivery.webhookId);
-    return await queueDelivery(ctx, webhook, delivery.event, delivery.body);
+    const entryData = delivery.entryData ?? true;
+    return await queueDelivery(ctx, webhook, delivery.event, delivery.body, entryData);
   },
 });
 

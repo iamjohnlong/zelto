@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { assertReadsEverything } from "./lib/contentRules";
 import { cacheTag, enqueuePurge } from "./lib/delivery";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
@@ -41,6 +42,7 @@ export const update = mutation({
     const environment = await ctx.db.get(environmentId);
     if (!environment) fail("NOT_FOUND", "Environment not found");
     const { userId } = await requirePermission(ctx, environment.projectId, "settings:write");
+    await assertReadsEverything(ctx, environment.projectId, userId, "change public access");
     const snapshot = await loadSnapshot(ctx, environmentId);
     const next: { modelId: string; stages: string[] }[] = [];
     for (const entry of models) {

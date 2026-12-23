@@ -267,6 +267,34 @@ describe("CDN purges", () => {
     expect(purges[2]?.reasons).toEqual(["entry.publish"]);
   });
 
+  it("keep their secret on the same origin, and ask for it again on another", async () => {
+    const { owner, settings, run, environmentId } = await setup();
+    const received = edge(() => 200);
+    const url = "https://cdn.example.com/__zelto/purge";
+    await settings({ edgePurgeUrl: url, edgePurgeSecret: "s3cret" });
+    await settings({ edgePurgeUrl: "https://cdn.example.com/purge" });
+    const purge = async () => {
+      await owner.mutation(api.delivery.purgeNow, { environmentId, kind: "test" });
+      await run();
+      return received.at(-1)?.headers.get("Authorization");
+    };
+    expect(await purge()).toBe("Bearer s3cret");
+
+    await expect(
+      settings({ edgePurgeUrl: "https://other.example.com/purge" }),
+    ).rejects.toMatchObject({
+      data: { code: "VALIDATION_FAILED", details: { field: "edgePurgeSecret" } },
+    });
+    // Not in two steps either: without its URL, the secret has no address it was saved for.
+    await settings({ edgePurgeUrl: null });
+    expect(await errorCode(settings({ edgePurgeUrl: "https://other.example.com/purge" }))).toBe(
+      "VALIDATION_FAILED",
+    );
+
+    await settings({ edgePurgeUrl: "https://other.example.com/purge", edgePurgeSecret: "new" });
+    expect(await purge()).toBe("Bearer new");
+  });
+
   it("retry failed purges with growing delays, then give up", async () => {
     const { publish, settings, run, owner, environmentId } = await setup();
     const flaky = edge((count) => (count < 3 ? 503 : 200));

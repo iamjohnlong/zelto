@@ -11,6 +11,7 @@ import { MenuItem, MenuItemIcon } from "@ui-sdk/solid/menu";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, createPaginatedQuery, useConvexMutation } from "@zelto/convex-solid";
 import {
+  movesOrigin,
   WEBHOOK_EVENTS,
   WEBHOOK_PRESETS,
   WEBHOOK_SOURCES,
@@ -466,6 +467,9 @@ function WebhookDrawer(props: { webhook?: Webhook }) {
     },
   });
   const headers = () => form.values().headers;
+  /** The URL moved to another origin: stored header values don't go there, so ask for them. */
+  const moved = () =>
+    props.webhook !== undefined && movesOrigin([props.webhook.url], [form.values().url]);
   const setHeader = (index: number, patch: Partial<WebhookValues["headers"][number]>) =>
     form.setValue(
       "headers",
@@ -653,8 +657,11 @@ function WebhookDrawer(props: { webhook?: Webhook }) {
                 <TextField
                   label={t("webhooksSection.headerValue", { value: index + 1 })}
                   placeholder={
-                    header().stored ? t("webhooksSection.unchanged") : t("webhooksSection.bearer")
+                    header().stored && !moved()
+                      ? t("webhooksSection.unchanged")
+                      : t("webhooksSection.bearer")
                   }
+                  required={header().stored && moved()}
                   value={header().value}
                   onValueChange={(value) => setHeader(index, { value })}
                 />
@@ -673,6 +680,11 @@ function WebhookDrawer(props: { webhook?: Webhook }) {
             </div>
           )}
         </For>
+        <Show when={moved() && headers().some((header) => header.stored && header.value === "")}>
+          <p role="status" class="m-0 text-xs text-muted">
+            {t("common.enterItAgainForTheNew")}
+          </p>
+        </Show>
         <Show when={form.errors().headers}>
           <p role="alert" class="m-0 text-xs text-red-600 dark:text-red-400">
             {form.errors().headers}
@@ -804,12 +816,19 @@ function PayloadPreview(props: {
         <Show
           when={"body" in preview.data ? preview.data.body : null}
           fallback={
-            <p
-              role="alert"
-              class="m-0 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+            <Show
+              when={"error" in preview.data ? preview.data.error : null}
+              fallback={<p class="m-0 text-xs text-muted">{t("webhooksSection.contentHidden")}</p>}
             >
-              {"error" in preview.data ? preview.data.error : ""}
-            </p>
+              {(error) => (
+                <p
+                  role="alert"
+                  class="m-0 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                >
+                  {error()}
+                </p>
+              )}
+            </Show>
           }
         >
           {(body) => (
@@ -994,12 +1013,19 @@ function DeliveriesBody(props: { webhook: Webhook }) {
                             </p>
                           )}
                         </Show>
-                        <div>
-                          <p class="m-0 mb-1.5 font-medium">{t("webhooksSection.requestBody")}</p>
-                          <pre class="m-0 max-h-64 overflow-auto rounded-md border border-line bg-canvas p-2.5 font-mono break-all whitespace-pre-wrap">
-                            {pretty(delivery.body)}
-                          </pre>
-                        </div>
+                        <Show
+                          when={delivery.body !== undefined}
+                          fallback={
+                            <p class="m-0 text-muted">{t("webhooksSection.contentHidden")}</p>
+                          }
+                        >
+                          <div>
+                            <p class="m-0 mb-1.5 font-medium">{t("webhooksSection.requestBody")}</p>
+                            <pre class="m-0 max-h-64 overflow-auto rounded-md border border-line bg-canvas p-2.5 font-mono break-all whitespace-pre-wrap">
+                              {pretty(delivery.body ?? "")}
+                            </pre>
+                          </div>
+                        </Show>
                         <Show when={delivery.responseText}>
                           <div>
                             <p class="m-0 mb-1.5 font-medium">{t("common.response")}</p>

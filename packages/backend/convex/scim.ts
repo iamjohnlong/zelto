@@ -8,10 +8,13 @@ import {
   ensureInstanceMember,
   instanceAudit,
   instanceMember,
+  leaveGroups,
   reactivateUser,
   requireInstanceAdmin,
+  revokeSessions,
   SCIM_ACTOR,
-  syncGroupAccess,
+  syncManyGroupAccess,
+  verifiedEmails,
 } from "./lib/directory";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
@@ -34,12 +37,19 @@ import {
   USER_SCHEMA,
   userPath,
 } from "./lib/scim";
+import { enforcedDomains, ssoDomainOf, workEmailsFirst } from "./lib/sso";
 
 /**
  * SCIM 2.0 provisioning (docs/SSO.md): tokens for the Organization page, and `handle`, which
  * runs one SCIM request for lib/scimHttp.ts inside one transaction. Users map to Zelto users
  * (deprovisioning deactivates; the record stays for audit attribution). Groups named
  * `zelto:<projectSlug>:<roleKey>` grant that project role (lib/directory.ts).
+ *
+ * SCIM sees and changes only the accounts it manages: those with a `scimUsers` row (it created
+ * them, or an instance owner linked them, `organization.linkToScim`), and those with a verified
+ * email, which it finds by that email. A username alone proves nothing: people choose their own.
+ * Anyone else in a SCIM group can only be deactivated or deleted (`endGroupMember`), so what a
+ * group grants can always be taken back.
  */
 
 export const SCIM_TOKEN_PREFIX = "zscim_";
@@ -209,46 +219,61 @@ async function scimRow(ctx: MutationCtx, userId: string) {
     .unique();
 }
 
-/** The user `id` names, when it is an instance member whose SCIM resource wasn't deleted. */
+/**
+ * The user `id` names, when SCIM manages them: an instance member with a SCIM resource that
+ * wasn't deleted, or with a verified email.
+ */
 async function findUser(ctx: MutationCtx, id: string) {
   const userId = ctx.db.normalizeId("users", id);
   if (!userId || !(await ctx.db.get(userId))) return null;
   const member = await instanceMember(ctx, userId);
   const row = await scimRow(ctx, userId);
   if (!member || row?.deletedAt !== undefined) return null;
+  if (!row && (await verifiedEmails(ctx, userId)).length === 0) return null;
   return { userId: userId as string, row };
 }
 
+/**
+ * A user's attributes. `asked` is the name or address a filter found them by: until the identity
+ * provider has sent its own `userName`, a verified address it asked for is their `userName`.
+ */
 async function currentFields(
   ctx: MutationCtx,
   userId: string,
   row: Doc<"scimUsers"> | null,
+  asked?: string,
 ): Promise<UserFields> {
   const member = await instanceMember(ctx, userId);
   const active = member?.deactivatedAt === undefined;
+  const verified =
+    !row || (row.awaitingSync && asked)
+      ? await workEmailsFirst(ctx, await verifiedEmails(ctx, userId))
+      : [];
+  const address = asked && verified.find((email) => email === asked.toLowerCase());
   if (row) {
-    const fields: UserFields = { userName: row.userName, emails: row.emails, active };
+    const fields: UserFields = { userName: address || row.userName, emails: row.emails, active };
     setField(fields, "externalId", row.externalId);
     setField(fields, "displayName", row.displayName);
     setField(fields, "givenName", row.givenName);
     setField(fields, "familyName", row.familyName);
     return fields;
   }
-  const username = await ctx.runQuery(components.authUsername.public.getUsername, { userId });
-  const identities = await ctx.db
-    .query("authIdentities")
-    .withIndex("by_user_method", (q) => q.eq("userId", userId))
-    .collect();
-  const emails = [...new Set(identities.flatMap((identity) => identity.email ?? []))];
+  // No SCIM resource yet: named by a verified email, never by the username they chose.
+  const userName = address || verified[0];
   return {
-    userName: username ?? userId,
-    emails: emails.map((value, index) => ({ value, primary: index === 0 })),
+    userName: userName ?? userId,
+    emails: verified.map((value) => ({ value, primary: value === userName })),
     active,
   };
 }
 
-async function userResource(ctx: MutationCtx, userId: string, row: Doc<"scimUsers"> | null) {
-  const fields = await currentFields(ctx, userId, row);
+async function userResource(
+  ctx: MutationCtx,
+  userId: string,
+  row: Doc<"scimUsers"> | null,
+  asked?: string,
+) {
+  const fields = await currentFields(ctx, userId, row, asked);
   const user = await ctx.db.get(userId as Id<"users">);
   const created = user?._creationTime ?? Date.now();
   const groupRows = await ctx.db
@@ -294,45 +319,65 @@ async function userResource(ctx: MutationCtx, userId: string, row: Doc<"scimUser
   };
 }
 
-/** Writes `fields` for a user: username, SCIM attributes, and activation. */
+/**
+ * Writes `fields` for a user: SCIM attributes, activation, and the username when `userName`
+ * changes. `named` says whether the identity provider sent the `userName`. Ends their sessions
+ * when the new names put them in a domain that requires SSO.
+ */
 async function saveUser(
   ctx: MutationCtx,
   userId: string,
   row: Doc<"scimUsers"> | null,
   fields: UserFields,
   actorId: string,
+  named: boolean,
 ): Promise<void> {
   const before = await currentFields(ctx, userId, row);
+  const unnamed = !row || row.awaitingSync === true;
+  const userNameKey = fields.userName.toLowerCase();
+  // Naming an account by one of its own addresses leaves the username the person signs in with.
+  const sameName = unnamed
+    ? userNameKey === before.userName.toLowerCase() ||
+      (await verifiedEmails(ctx, userId)).includes(userNameKey)
+    : fields.userName === before.userName;
   const taken = await scimUserByName(ctx, fields.userName);
   if (taken && taken.userId !== userId) {
     throw new ScimError(409, `userName "${fields.userName}" is taken`, "uniqueness");
   }
-  const renamed = await ctx.runMutation(components.authUsername.public.setUsername, {
-    userId,
-    username: fields.userName,
-  });
-  if (!renamed.success) {
-    throw renamed.userError.error === "USERNAME_TAKEN"
-      ? new ScimError(409, `userName "${fields.userName}" is taken`, "uniqueness")
-      : new ScimError(400, `userName is invalid (${renamed.userError.error})`, "invalidValue");
+  const enforced = await enforcedDomains(ctx);
+  const coveredBefore = await ssoDomainOf(ctx, userId, enforced);
+  if (!sameName) {
+    const renamed = await ctx.runMutation(components.authUsername.public.setUsername, {
+      userId,
+      username: fields.userName,
+    });
+    if (!renamed.success) {
+      throw renamed.userError.error === "USERNAME_TAKEN"
+        ? usernameHeld(fields.userName)
+        : new ScimError(400, `userName is invalid (${renamed.userError.error})`, "invalidValue");
+    }
   }
   const email = primaryEmail(fields.emails);
   const values = {
     userId,
     userName: fields.userName,
-    userNameKey: fields.userName.toLowerCase(),
+    userNameKey,
     externalId: fields.externalId,
     displayName: fields.displayName,
     givenName: fields.givenName,
     familyName: fields.familyName,
     emails: fields.emails,
     email,
+    ...(unnamed && !named ? { awaitingSync: true as const } : {}),
     active: fields.active,
     deletedAt: undefined,
     updatedAt: Date.now(),
   };
   if (row) await ctx.db.replace(row._id, values);
   else await ctx.db.insert("scimUsers", values);
+  if (!coveredBefore && (await ssoDomainOf(ctx, userId, enforced))) {
+    await revokeSessions(ctx, userId);
+  }
   if (before.active && !fields.active) await deactivateUser(ctx, userId, actorId, "scim");
   if (!before.active && fields.active) await reactivateUser(ctx, userId, actorId);
 }
@@ -342,6 +387,84 @@ async function scimUserByName(ctx: MutationCtx, userName: string) {
     .query("scimUsers")
     .withIndex("by_userName", (q) => q.eq("userNameKey", userName.toLowerCase()))
     .first();
+}
+
+/**
+ * The user `userName` names: the one SCIM knows by it, else the one who verified it as their
+ * email and whom the identity provider hasn't given a `userName` yet.
+ */
+async function findUserByName(ctx: MutationCtx, userName: string) {
+  const row = await scimUserByName(ctx, userName);
+  if (row) return await findUser(ctx, row.userId);
+  for (const identity of await ctx.db
+    .query("authIdentities")
+    .withIndex("by_email", (q) => q.eq("email", userName.toLowerCase()))
+    .take(10)) {
+    const user = await findUser(ctx, identity.userId);
+    if (user && (!user.row || user.row.awaitingSync)) return user;
+  }
+  return null;
+}
+
+/** An account SCIM doesn't manage has the username: an instance owner settles whose it is. */
+const usernameHeld = (userName: string) =>
+  new ScimError(
+    409,
+    `userName "${userName}" is the username of an account SCIM doesn't manage. An instance owner can link that account to SCIM or free its username on the Organization page.`,
+    "uniqueness",
+  );
+
+/** The attribute changes of a PATCH, one per path (Okta sends an object without a path). */
+function userChanges(body: unknown): { path: string; op: string; value: unknown }[] {
+  return patchOperations(body).flatMap(({ path, op, value }) => {
+    if (path) return [{ path, op, value }];
+    const values = asRecord(value);
+    if (!values) throw new ScimError(400, "A PATCH without path needs an object value");
+    return Object.entries(values)
+      .filter(([key]) => key !== "schemas")
+      .map(([key, item]) => ({ path: key, op, value: item }));
+  });
+}
+
+/**
+ * Deactivates (`PATCH active=false`) or deletes someone SCIM knows only as a member of a group.
+ * Every other request for them answers 404, like for anyone SCIM doesn't manage.
+ */
+async function endGroupMember(
+  ctx: MutationCtx,
+  request: { method: string; id: string; body: unknown },
+  actorId: string,
+): Promise<ScimResponse> {
+  const { method, id, body } = request;
+  const userId = ctx.db.normalizeId("users", id);
+  const inGroup =
+    userId !== null &&
+    (await ctx.db
+      .query("scimGroupMembers")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first()) !== null;
+  const changes = method === "PATCH" ? userChanges(body) : [];
+  const deactivates =
+    changes.length > 0 &&
+    changes.every(
+      ({ path, op, value }) =>
+        op !== "remove" && userPath(path) === "active" && !scimBoolean(value, "active"),
+    );
+  if (!inGroup || !(deactivates || method === "DELETE")) {
+    throw new ScimError(404, `User ${id} not found`);
+  }
+  await deactivateUser(ctx, userId, actorId, "scim");
+  if (method === "DELETE") await leaveGroups(ctx, userId);
+  await instanceAudit(ctx, {
+    actorId,
+    action: method === "DELETE" ? "user.delete" : "user.update",
+    targetType: "user",
+    targetId: userId,
+    details: { method },
+  });
+  return method === "DELETE"
+    ? { status: 204, body: null }
+    : { status: 200, body: await userResource(ctx, userId, null) };
 }
 
 /** Applies one PATCH operation to a user's fields. */
@@ -434,11 +557,17 @@ async function findGroup(ctx: MutationCtx, id: string) {
   return group;
 }
 
-/** Validates member ids: each must be a user of this instance. */
-async function checkMembers(ctx: MutationCtx, userIds: string[]): Promise<string[]> {
+/** Validates member ids: each must be a user SCIM manages, or already in the group (`current`). */
+async function checkMembers(
+  ctx: MutationCtx,
+  userIds: string[],
+  current: string[] = [],
+): Promise<string[]> {
   const unique = [...new Set(userIds)];
   for (const id of unique) {
-    if (!(await findUser(ctx, id))) throw new ScimError(400, `No user ${id}`, "invalidValue");
+    if (!current.includes(id) && !(await findUser(ctx, id))) {
+      throw new ScimError(400, `No user ${id}`, "invalidValue");
+    }
   }
   return unique;
 }
@@ -461,13 +590,13 @@ async function saveGroup(
   if (sameName && sameName._id !== group._id) {
     throw new ScimError(409, `A group "${next.displayName}" exists`, "uniqueness");
   }
-  const members = await checkMembers(ctx, next.members);
+  const before = rows.map((row) => row.userId);
+  const members = await checkMembers(ctx, next.members, before);
   await ctx.db.patch(group._id, {
     displayName: next.displayName,
     externalId: next.externalId,
     updatedAt: Date.now(),
   });
-  const before = rows.map((row) => row.userId);
   for (const row of rows) if (!members.includes(row.userId)) await ctx.db.delete(row._id);
   for (const userId of members) {
     if (!before.includes(userId)) {
@@ -481,7 +610,7 @@ async function saveGroup(
         ...before.filter((userId) => !members.includes(userId)),
         ...members.filter((userId) => !before.includes(userId)),
       ]);
-  for (const userId of affected) await syncGroupAccess(ctx, userId, actorId);
+  await syncManyGroupAccess(ctx, [...affected], actorId);
   await instanceAudit(ctx, {
     actorId,
     action: "group.update",
@@ -499,6 +628,7 @@ async function usersResponse(ctx: MutationCtx, params: URLSearchParams): Promise
   const { startIndex, count } = pageOf(params);
   const filter = params.get("filter");
   let userIds: string[];
+  let asked: { userName?: string; email?: string } = {};
   if (filter) {
     const { attribute, value } = parseFilter(filter, [
       "userName",
@@ -509,14 +639,9 @@ async function usersResponse(ctx: MutationCtx, params: URLSearchParams): Promise
     ]);
     const matches = new Set<string>();
     if (attribute === "userName") {
-      const row = await scimUserByName(ctx, value);
-      if (row) matches.add(row.userId);
-      else {
-        const userId = await ctx.runQuery(components.authUsername.public.getUserIdByUsername, {
-          username: value,
-        });
-        if (userId) matches.add(userId);
-      }
+      asked = { userName: value };
+      const user = await findUserByName(ctx, value);
+      if (user) matches.add(user.userId);
     } else if (attribute === "externalId") {
       const row = await ctx.db
         .query("scimUsers")
@@ -527,6 +652,7 @@ async function usersResponse(ctx: MutationCtx, params: URLSearchParams): Promise
       matches.add(value);
     } else {
       const email = value.toLowerCase();
+      asked = { email };
       for (const row of await ctx.db
         .query("scimUsers")
         .withIndex("by_email", (q) => q.eq("email", email))
@@ -551,7 +677,10 @@ async function usersResponse(ctx: MutationCtx, params: URLSearchParams): Promise
   }
   const page = found.slice(startIndex - 1, startIndex - 1 + count);
   const resources = [];
-  for (const user of page) resources.push(await userResource(ctx, user.userId, user.row));
+  for (const { userId, row } of page) {
+    const name = asked.userName ?? (row ? undefined : asked.email);
+    resources.push(await userResource(ctx, userId, row, name));
+  }
   return { status: 200, body: listResponse(resources, found.length, startIndex) };
 }
 
@@ -571,21 +700,22 @@ async function handleUsers(
     }
     let userId = previous?.userId;
     if (!userId) {
-      const holder = await ctx.runQuery(components.authUsername.public.getUserIdByUsername, {
-        username: fields.userName,
-      });
-      if (holder) {
+      if (await findUserByName(ctx, fields.userName)) {
         throw new ScimError(
           409,
           `userName "${fields.userName}" belongs to an existing user; match it with a filter`,
           "uniqueness",
         );
       }
+      const holder = await ctx.runQuery(components.authUsername.public.getUserIdByUsername, {
+        username: fields.userName,
+      });
+      if (holder) throw usernameHeld(fields.userName);
       userId = await ctx.db.insert("users", {});
       const connection = await ctx.db.query("ssoConnections").first();
       await ensureInstanceMember(ctx, userId, connection?.defaultRole ?? "member");
     }
-    await saveUser(ctx, userId, previous, { ...fields, active: true }, actorId);
+    await saveUser(ctx, userId, previous, { ...fields, active: true }, actorId, true);
     if (!fields.active) await deactivateUser(ctx, userId, actorId, "scim");
     await instanceAudit(ctx, {
       actorId,
@@ -598,33 +728,36 @@ async function handleUsers(
   }
 
   const user = await findUser(ctx, id);
-  if (!user) throw new ScimError(404, `User ${id} not found`);
+  if (!user) return await endGroupMember(ctx, { method, id, body }, actorId);
   const { userId, row } = user;
+  const save = async (fields: UserFields, named: boolean) => {
+    // A first write takes the account over, so it has to name an address its person verified.
+    if (!row) {
+      const verified = await verifiedEmails(ctx, userId);
+      const names = [fields.userName, ...fields.emails.map((email) => email.value)];
+      if (!names.some((name) => verified.includes(name.toLowerCase()))) {
+        throw new ScimError(404, `User ${id} not found`);
+      }
+    }
+    await saveUser(ctx, userId, row, fields, actorId, named);
+  };
   switch (method) {
     case "GET":
       return { status: 200, body: await userResource(ctx, userId, row) };
     case "PUT":
-      await saveUser(ctx, userId, row, userFields(body), actorId);
+      await save(userFields(body), true);
       break;
     case "PATCH": {
       const fields = await currentFields(ctx, userId, row);
-      for (const operation of patchOperations(body)) {
-        if (operation.path) {
-          patchUser(fields, operation.path, operation.op, operation.value);
-          continue;
-        }
-        const values = asRecord(operation.value);
-        if (!values) throw new ScimError(400, "A PATCH without path needs an object value");
-        for (const [key, value] of Object.entries(values)) {
-          if (key === "schemas") continue;
-          patchUser(fields, key, operation.op, value);
-        }
-      }
-      await saveUser(ctx, userId, row, fields, actorId);
+      const changes = userChanges(body);
+      for (const { path, op, value } of changes) patchUser(fields, path, op, value);
+      const named = changes.some(({ path }) => userPath(path) === "userName");
+      await save(fields, named);
       break;
     }
     case "DELETE": {
       await deactivateUser(ctx, userId, actorId, "scim");
+      await leaveGroups(ctx, userId);
       const fields = await currentFields(ctx, userId, row);
       if (row) await ctx.db.patch(row._id, { active: false, deletedAt: Date.now() });
       else {
@@ -710,7 +843,7 @@ async function handleGroups(
       updatedAt: Date.now(),
     });
     for (const userId of members) await ctx.db.insert("scimGroupMembers", { groupId, userId });
-    for (const userId of members) await syncGroupAccess(ctx, userId, actorId);
+    await syncManyGroupAccess(ctx, members, actorId);
     await instanceAudit(ctx, {
       actorId,
       action: "group.create",
@@ -801,7 +934,8 @@ async function handleGroups(
         .collect();
       for (const row of rows) await ctx.db.delete(row._id);
       await ctx.db.delete(group._id);
-      for (const row of rows) await syncGroupAccess(ctx, row.userId, actorId);
+      const userIds = rows.map((row) => row.userId);
+      await syncManyGroupAccess(ctx, userIds, actorId);
       await instanceAudit(ctx, {
         actorId,
         action: "group.delete",

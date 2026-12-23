@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addMember,
+  addRoleMember,
   type Backend,
   changeSchema,
   errorCode,
@@ -118,6 +119,27 @@ describe("public Content API access", () => {
     expect(mutation.body.errors[0].extensions.code).toBe("UNAUTHENTICATED");
   });
 
+  it("finds an entry by its id only among its own model's entries", async () => {
+    const t = newBackend();
+    const { authorId, graphql, rest, setAccess } = await setupPublic(t);
+    await setAccess([{ modelId: postModel.id, stages: ["PUBLISHED"] }]);
+    const [post] = (await rest("posts?project=demo")).body.data;
+    expect((await rest(`posts/${post.id}?project=demo`)).status).toBe(200);
+    expect((await rest(`posts/${authorId}?project=demo`)).status).toBe(404);
+
+    const byId = async (id: string) =>
+      (
+        await graphql(
+          `{ post(where: { id: "${id}" }) { title } posts(where: { id_in: ["${id}"] }) { title } }`,
+        )
+      ).body.data;
+    expect(await byId(post.id)).toEqual({
+      post: { title: "Launch" },
+      posts: [{ title: "Launch" }],
+    });
+    expect(await byId(authorId)).toEqual({ post: null, posts: [] });
+  });
+
   it("reads the DRAFT stage only when it is public", async () => {
     const t = newBackend();
     const { graphql, rest, setAccess } = await setupPublic(t);
@@ -150,6 +172,30 @@ describe("public Content API access", () => {
     expect(Object.keys(openapi.body.paths)).toEqual(["/posts", "/posts/{id}"]);
     expect(Object.keys(openapi.body.paths["/posts"])).toEqual(["get"]);
     expect(openapi.body.security).toEqual([]);
+  });
+
+  it("isn't changed by someone who can't read content themselves", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupPublic(t);
+    const manager = await addRoleMember(t, owner, projectId, "manager", {
+      permissions: ["content:read", "settings:write"],
+    });
+    const models = [{ modelId: postModel.id, stages: ["PUBLISHED"] }];
+    const change = () => manager.mutation(api.publicAccess.update, { environmentId, models });
+    const setPermissions = (permissions: string[]) =>
+      t.run(async (ctx) => {
+        const member = await ctx.db
+          .query("projectMembers")
+          .withIndex("by_project_user", (q) =>
+            q.eq("projectId", projectId).eq("userId", manager.userId),
+          )
+          .unique();
+        if (member) await ctx.db.patch(member.roleId, { permissions });
+      });
+    await setPermissions(["settings:write"]);
+    expect(await errorCode(change())).toBe("FORBIDDEN");
+    await setPermissions(["content:read", "settings:write"]);
+    await change();
   });
 
   it("is changed only with settings:write, seen with settings:read, and audited", async () => {

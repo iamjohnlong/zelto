@@ -16,10 +16,26 @@ export const signupTables = {
     updatedBy: v.string(),
   }),
   /**
-   * An invitation a sign-up in progress presents. Written and deleted inside the same sign-up
-   * mutation (convex/auth.ts), so a row is never committed; `users.createUser` reads it.
+   * Links that let their holder set an account's password (convex/users.ts): one per person,
+   * single-use, stored as the SHA-256 of their secret.
+   */
+  passwordResets: defineTable({
+    userId: v.string(),
+    hash: v.string(),
+    expiresAt: v.number(),
+    /** The instance owner who made it, or the command line. */
+    issuedBy: v.string(),
+  })
+    .index("by_hash", ["hash"])
+    .index("by_user", ["userId"])
+    .index("by_expiry", ["expiresAt"]),
+  /**
+   * What a sign-up in progress presents: a valid invitation, or the setup code of an install
+   * without accounts (`setup`). Written and deleted inside the same sign-up mutation
+   * (convex/auth.ts), so a row is never committed; `users.createUser` reads it.
    */
   signupGrants: defineTable({
-    invitationId: v.id("invitations"),
+    invitationId: v.optional(v.id("invitations")),
+    setup: v.optional(v.literal(true)),
   }),
 };

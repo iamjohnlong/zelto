@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
-import { authenticateToken } from "./lib/apiTokens";
+import { authenticateToken, requireStage } from "./lib/apiTokens";
 import { CONVEX_MAX_ASSET_BYTES } from "./lib/assetStorage";
 import { contentGuard } from "./lib/contentRules";
 import { tokenEnvironment } from "./lib/environments";
@@ -174,7 +174,8 @@ export const tokenExportTerms = internalQuery({
 
 /**
  * Imports a batch of bundle entries in one pass: `create` needs content:create and
- * content:update, `link` content:update and, to publish, content:publish.
+ * content:update, `link` content:update and, to publish, content:publish; both write drafts, so
+ * the token must read DRAFT.
  */
 export const tokenImportEntries = internalMutation({
   args: {
@@ -186,13 +187,16 @@ export const tokenImportEntries = internalMutation({
   },
   handler: async (ctx, args) => {
     const publishes = args.entries.some((entry) =>
-      Object.keys(entry.documents).some((stage) => stage !== "DRAFT"),
+      [entry, ...(entry.variants ?? [])].some(({ documents }) =>
+        Object.keys(documents).some((stage) => stage !== "DRAFT"),
+      ),
     );
     const needs =
       args.pass === "create"
         ? ["content:create", "content:update"]
         : ["content:update", ...(publishes ? ["content:publish"] : [])];
-    const { environment, userId } = await tokenAccess(ctx, args.token, needs);
+    const { token, environment, userId } = await tokenAccess(ctx, args.token, needs);
+    requireStage(token, "DRAFT");
     return await importEntries(ctx, {
       environment,
       userId,

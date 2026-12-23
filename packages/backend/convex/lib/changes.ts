@@ -279,7 +279,8 @@ export async function listChanges(
   args: {
     environment: Doc<"environments">;
     stages: readonly string[];
-    guard?: ContentGuard | undefined;
+    /** Null for a reader without content rules of their own (lib/contentRules.ts). */
+    guard: ContentGuard | null;
     since?: string | undefined;
     limit?: number | undefined;
   },

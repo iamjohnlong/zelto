@@ -5,6 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { assertUnrestricted } from "./lib/contentRules";
 import { startClone } from "./lib/environmentClone";
 import {
   assertNameFree,
@@ -311,6 +312,13 @@ export const update = mutation({
     }
     const apiId = args.apiId ?? environment.apiId;
     if (apiId !== environment.apiId) {
+      // Content rules name environments by API ID.
+      await assertUnrestricted(
+        ctx,
+        environment.projectId,
+        userId,
+        "change an environment's API ID",
+      );
       if (environment.isPrimary) {
         fail("VALIDATION_FAILED", "The primary environment's API ID can't change");
       }
@@ -344,6 +352,8 @@ export const remove = mutation({
   handler: async (ctx, { environmentId }) => {
     const environment = await environmentOf(ctx, environmentId);
     const { userId } = await requirePermission(ctx, environment.projectId, "settings:write");
+    // Every entry in it goes, whatever a role may delete.
+    await assertUnrestricted(ctx, environment.projectId, userId, "delete an environment");
     if (environment.isPrimary) fail("CONFLICT", "The primary environment can't be deleted");
     const alias = await ctx.db
       .query("environmentAliases")

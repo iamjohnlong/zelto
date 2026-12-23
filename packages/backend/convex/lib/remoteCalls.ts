@@ -1,5 +1,6 @@
 import { pickPath, type RemoteRequest, renderJsonTemplate, renderTemplate } from "@zelto/core";
 import { type Infer, v } from "convex/values";
+import { RemoteFetchError } from "./remoteFetch";
 import type { RemoteSourceKind } from "./remoteSchema";
 
 /**
@@ -42,10 +43,42 @@ export type RemoteOutcome =
 export const callKey = (call: RemoteCall) =>
   JSON.stringify([call.sourceId, call.method, call.path, call.body ?? null, call.resultPath ?? ""]);
 
+function renderJson(template: string, vars: Record<string, unknown>): unknown {
+  try {
+    return renderJsonTemplate(template, vars);
+  } catch {
+    throw new RemoteFetchError(
+      "REMOTE_TEMPLATE_INVALID",
+      "A JSON template isn't JSON once its placeholders are filled in",
+    );
+  }
+}
+
+/**
+ * A REST path with its values URL-encoded. Encoding leaves `.` and `..` as they are, and URLs
+ * resolve those segments, so a value could reach another path of the source: they're refused,
+ * encoded or not (some servers decode a path before they resolve it).
+ */
+function renderPath(template: string, vars: Record<string, unknown>): string {
+  const path = renderTemplate(template, vars, encodeURIComponent);
+  const segments = path
+    .replace(/[?#].*$/s, "")
+    .replace(/%2e/gi, ".")
+    .split(/[\\/]|%2f|%5c/i);
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    throw new RemoteFetchError(
+      "REMOTE_URL_REFUSED",
+      'Refused: the request\'s path would have a "." or ".." segment',
+    );
+  }
+  return path;
+}
+
 /**
  * The call a request template makes for `vars`. GraphQL sources POST `{ query, variables }` to
- * their endpoint; REST sources send `method` to their URL plus the rendered path (values are
- * URL-encoded) with the rendered JSON body. Throws when a JSON template doesn't parse.
+ * their endpoint; REST sources send `method` to their URL plus the rendered path with the
+ * rendered JSON body. Throws RemoteFetchError when a JSON template doesn't parse or a value
+ * would change the path's structure.
  */
 export function renderCall(
   source: { sourceId: string; kind: RemoteSourceKind },
@@ -54,7 +87,7 @@ export function renderCall(
 ): RemoteCall {
   const resultPath = request.resultPath ? { resultPath: request.resultPath } : {};
   if (source.kind === "graphql") {
-    const variables = request.variables ? renderJsonTemplate(request.variables, vars) : undefined;
+    const variables = request.variables ? renderJson(request.variables, vars) : undefined;
     return {
       sourceId: source.sourceId,
       method: "POST",
@@ -64,12 +97,11 @@ export function renderCall(
     };
   }
   const method = request.method ?? "GET";
-  const body =
-    method === "POST" && request.body ? renderJsonTemplate(request.body, vars) : undefined;
+  const body = method === "POST" && request.body ? renderJson(request.body, vars) : undefined;
   return {
     sourceId: source.sourceId,
     method,
-    path: renderTemplate(request.path ?? "", vars, encodeURIComponent),
+    path: renderPath(request.path ?? "", vars),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     ...resultPath,
   };

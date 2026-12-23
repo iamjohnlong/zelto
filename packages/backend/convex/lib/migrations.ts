@@ -26,9 +26,9 @@ export interface MigrationEntry {
   updatedAt: string;
   /** Each locale's DRAFT data: the locale-neutral fields plus the locale's own. */
   locales: Record<string, Record<string, unknown>>;
-  /** The stages the entry is in (DRAFT included). */
+  /** The stages the entry is in (DRAFT included), of those the token reads. */
   stages: string[];
-  /** The stages (other than DRAFT) whose content is exactly the DRAFT's: nothing unpublished. */
+  /** Of those, the stages other than DRAFT with exactly the DRAFT's content. */
   unchanged: string[];
 }
 
@@ -67,6 +67,8 @@ export async function migrationPage(
   ctx: QueryCtx,
   args: {
     environment: Doc<"environments">;
+    /** The stages the token reads, DRAFT included. */
+    stages: readonly string[];
     guard: ContentGuard;
     modelApiId: string;
     cursor: string | null;
@@ -116,8 +118,10 @@ export async function migrationPage(
       createdAt: new Date(row._creationTime).toISOString(),
       updatedAt: new Date(row.updatedAt).toISOString(),
       locales,
-      stages: Object.keys(byStage).filter((stage) => byStage[stage]?.[NEUTRAL_LOCALE]),
-      unchanged: unchangedStages(byStage),
+      stages: Object.keys(byStage).filter(
+        (stage) => byStage[stage]?.[NEUTRAL_LOCALE] && args.stages.includes(stage),
+      ),
+      unchanged: unchangedStages(byStage).filter((stage) => args.stages.includes(stage)),
     });
   }
   return { entries, continueCursor: page.continueCursor, isDone: page.isDone };
@@ -175,7 +179,14 @@ export async function writeMigrationBatch(
         const current = await ctx.db.get(entry._id);
         if (!current) break;
         const locales = Object.keys(before[stage] ?? {}).filter((l) => l !== NEUTRAL_LOCALE);
-        await publishEntry(ctx, { entry: current, environment, userId, locales, toStage: stage });
+        await publishEntry(ctx, {
+          entry: current,
+          environment,
+          userId,
+          toStage: stage,
+          // A stage every locale was unpublished from still holds the shared values.
+          ...(locales.length > 0 ? { locales } : { sharedOnly: true }),
+        });
         republished.push(stage);
       }
       results.push({ entryId: write.entryId, status: "updated", republished });

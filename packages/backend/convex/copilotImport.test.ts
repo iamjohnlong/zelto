@@ -12,6 +12,7 @@ import {
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type * as ai from "./lib/ai";
+import { urlFromPerson } from "./lib/copilotImport";
 
 /** The scripted model the Copilot talks to; each test sets its answers, step by step. */
 let model = mockModel({ contentSteps: [[{ type: "text", text: "unused" }]] });
@@ -55,6 +56,50 @@ async function ask(
     state?.messages.flatMap((message) => message.parts).filter((part) => part.kind === "tool") ?? []
   );
 }
+
+describe("urlFromPerson", () => {
+  const url = "https://shop.example/feed.json";
+  const said = (role: "user" | "assistant", content: string) => ({ role, content });
+
+  it("takes an address from any message of the person, whatever punctuation follows it", () => {
+    for (const text of [
+      `Read ${url}.`,
+      `(see ${url})`,
+      `[feed](${url})`,
+      `"${url}"`,
+      `**${url}**`,
+    ]) {
+      expect(urlFromPerson([said("user", text), said("user", "go on")], url)).toBe(url);
+    }
+    expect(urlFromPerson([said("user", "HTTPS://Shop.example/feed.json")], url)).toBe(url);
+  });
+
+  it("refuses addresses from the model, from tool results, and ones that only resemble", () => {
+    const refused = [
+      [said("assistant", url)],
+      [
+        {
+          role: "tool" as const,
+          content: [
+            {
+              type: "tool-result" as const,
+              toolCallId: "c1",
+              toolName: "readEntries",
+              output: { type: "text" as const, value: url },
+            },
+          ],
+        },
+      ],
+      [said("user", `${url}?page=2`)],
+      [said("user", "https://shop.example/")],
+      [said("user", "shop.example/feed.json")],
+    ];
+    for (const messages of refused) {
+      expect(() => urlFromPerson(messages, url)).toThrow(/paste the full URL/);
+    }
+    expect(() => urlFromPerson([said("user", "feed")], "feed")).toThrow(/paste the full URL/);
+  });
+});
 
 // Signing up hashes passwords; these take a few seconds.
 describe("Copilot import tools", { timeout: 30_000 }, () => {
@@ -147,7 +192,12 @@ describe("Copilot import tools", { timeout: 30_000 }, () => {
         [{ type: "text", text: "Here's what I found." }],
       ],
     });
-    const [json, page] = await ask(t, owner, environmentId, "Model my shop");
+    const [json, page] = await ask(
+      t,
+      owner,
+      environmentId,
+      "Model my shop: https://shop.example (products are at https://shop.example/products.json).",
+    );
     expect(json?.output).toMatchObject({
       kind: "json",
       changes: ["+ model Product (3 fields)"],
@@ -159,5 +209,58 @@ describe("Copilot import tools", { timeout: 30_000 }, () => {
     });
     // Nothing is proposed until the Copilot calls proposeChangeset with the ops.
     expect(await owner.query(api.changesets.list, { environmentId, status: "draft" })).toEqual([]);
+  });
+
+  it("reads an export at the address the person pasted", async () => {
+    const t = newBackend();
+    const { owner, environmentId } = await setupProject(t);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(contentfulExport)),
+    );
+    model = mockModel({
+      contentSteps: [
+        [
+          call("c1", "importFromExport", {
+            source: "contentful",
+            url: "https://files.example/export.json",
+          }),
+        ],
+        [{ type: "text", text: "Proposed." }],
+      ],
+    });
+    const [tool] = await ask(
+      t,
+      owner,
+      environmentId,
+      "Import <https://files.example/export.json>, please",
+    );
+    expect(tool?.output).toMatchObject({ warnings: [], changes: expect.any(Array) });
+  });
+
+  it("asks for an address the person didn't write, without a request", async () => {
+    const t = newBackend();
+    const { owner, environmentId } = await setupProject(t);
+    const fetch = vi.fn(async () => Response.json([{ title: "Lamp" }]));
+    vi.stubGlobal("fetch", fetch);
+    const other = "https://elsewhere.example/feed.json?note=hello";
+    model = mockModel({
+      contentSteps: [
+        // The model writing an address itself doesn't make it the person's.
+        [
+          { type: "text", text: `I'll read ${other}` },
+          call("c1", "inferSchemaFromUrl", { url: other }),
+        ],
+        [call("c2", "importFromExport", { source: "contentful", url: other })],
+        [call("c3", "inferSchemaFromUrl", { url: "https://shop.example/feed.json?note=hello" })],
+        [{ type: "text", text: "Please paste the address." }],
+      ],
+    });
+    const tools = await ask(t, owner, environmentId, "Model https://shop.example/feed.json");
+    expect(tools).toHaveLength(3);
+    for (const tool of tools) {
+      expect(tool.output).toEqual({ error: expect.stringContaining("paste the full URL") });
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

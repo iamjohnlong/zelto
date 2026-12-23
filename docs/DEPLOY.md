@@ -50,7 +50,7 @@ pnpm deploy:cloud --host vercel|netlify|cloudflare [--project <name>]
 | `--dry-run`        | Print the commands and the missing prerequisites without running anything                                                          |
 | `--build-only`     | Deploy the backend and build the Studio, without uploading it. Used by hosted Git builds (below)                                   |
 
-It first checks `CONVEX_DEPLOY_KEY` and the host login and stops with a list of what is missing, before anything is deployed. Then:
+It first checks `CONVEX_DEPLOY_KEY` and the host login and stops with a list of what is missing, before anything is deployed. When the deployment has no `ZELTO_SETUP_TOKEN` yet, it sets one to a random value: the [setup code](AUTH.md#setup-code) a new install's first account needs. The code is printed at the end; in CI, where others may read the logs, the command that shows it is printed instead. (A preview deploy key sets none.) Then:
 
 1. **Backend and Studio build, against the same deployment.** In `packages/backend`:
 
@@ -84,12 +84,22 @@ It first checks `CONVEX_DEPLOY_KEY` and the host login and stops with a list of 
 
    `SITE_URL` is the Studio's public origin. Convex Auth needs it for OAuth redirects, email sign-in links and passkeys ([Sign-in methods](AUTH.md)); username and password sign-in works without it. Set it to the Studio's final origin: on Vercel that is the project's production domain (`https://<project>.vercel.app` or your own), not the per-deployment URL the CLI prints. After adding a custom domain, set it again. OAuth callbacks go to `https://<deployment>.convex.site/oauth/<provider>/callback`, and OAuth credentials take effect on the next push, so run `pnpm deploy:cloud` again after setting them.
 
-Then open the Studio and sign up. **The first account becomes the instance owner.**
+Then open the Studio and create an account with the setup code. **The first account becomes the instance owner.** To see the code again, run `pnpm exec convex env get ZELTO_SETUP_TOKEN` in `packages/backend` (with `--prod` when you deploy with your login).
 
-Run the same command for every release: it pushes the backend and the matching Studio together. A `--dry-run` shows exactly what would run:
+### Upgrading
+
+Run the same command for every release: it pushes the backend and the matching Studio together. It doesn't touch the [edge Worker](CACHING.md#the-edge-worker): if you run one, redeploy it for every release as well, with `npx wrangler deploy` in `packages/edge` (your own `ORIGIN_URL` and KV id in `wrangler.jsonc`).
+
+Data from before the upgrade is [brought in line by itself](SELF-HOSTING.md#upgrading), within a day. To do it right away, run `pnpm exec convex run maintenance:upgrade` in `packages/backend` (with `--prod` when you deploy with your login).
+
+A `--dry-run` shows exactly what would run:
 
 ```text
 $ pnpm deploy:cloud --host cloudflare --dry-run
+
+# set ZELTO_SETUP_TOKEN to a new random code, unless the deployment has one
+$ (cd packages/backend && pnpm exec convex env get ZELTO_SETUP_TOKEN)
+$ (cd packages/backend && pnpm exec convex env set ZELTO_SETUP_TOKEN)   # the code goes in on stdin
 
 $ (cd packages/backend && pnpm exec convex deploy --cmd 'node ../../scripts/deploy/build-studio.mjs' --cmd-url-env-var-name VITE_CONVEX_URL)
 
@@ -177,6 +187,8 @@ jobs:
           # Cloudflare: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
           #             (--host cloudflare)
 ```
+
+The example names actions by version tag to stay readable. For a workflow that holds deploy keys, pin each one to a full commit SHA, with the version in a comment.
 
 Set `SITE_URL` and the other deployment variables once, as in step 3 above; they stay on the deployment between deploys.
 

@@ -2,6 +2,7 @@ import {
   type ExternalReferenceValue,
   type FieldDef,
   isExternalReferenceValue,
+  type ModelDef,
   RESERVED_MODEL_API_IDS,
   type SchemaSnapshot,
 } from "@zelto/core";
@@ -22,12 +23,13 @@ import {
   GraphQLString,
 } from "graphql";
 import type { GraphQLContext, Source } from "./graphqlSchema";
-import { type RemoteCall, renderCall } from "./remoteCalls";
+import { renderCall } from "./remoteCalls";
 import {
   lookupCall,
   RemoteDataError,
   type RemoteSourceInfo,
   remoteFieldCall,
+  renderOrFail,
 } from "./remoteContent";
 import { parseSdl, TYPE_PREFIX_PATTERN } from "./remoteSdl";
 
@@ -249,18 +251,12 @@ export function buildRemoteParts(
           remoteValue(context, () => {
             const remote = context.remote;
             if (!remote) return null;
-            let call: RemoteCall;
-            try {
-              call = renderCall(source, root.request, {
+            const call = renderOrFail(source, () =>
+              renderCall(source, root.request, {
                 args,
                 locale: context.environment.defaultLocale,
-              });
-            } catch {
-              throw new RemoteDataError(
-                "REMOTE_TEMPLATE_INVALID",
-                `A request template of ${source.name} isn't JSON once filled in`,
-              );
-            }
+              }),
+            );
             return shaped(remote.get(call), root.list);
           }),
       };
@@ -280,13 +276,14 @@ export function buildRemoteParts(
 }
 
 /**
- * A remote or external reference field of a model or component type. A remote field renders
+ * A remote or external reference field of `model` (a model or component). A remote field renders
  * its request from the entry's data (`{{doc.<apiId>}}`, `{{doc.id}}`) and the first locale read
  * (`{{locale}}`); an external reference returns the stored `{ source, type, id, label }` with
  * `record` fetched by id.
  */
 export function remoteFieldConfig(
   parts: RemoteSchemaParts,
+  model: ModelDef,
   field: FieldDef,
   jsonScalar: GraphQLScalarType,
 ): GraphQLFieldConfig<Source, GraphQLContext> {
@@ -318,8 +315,10 @@ export function remoteFieldConfig(
   return {
     type: field.list ? new GraphQLList(base) : base,
     ...description,
-    resolve: (source, _args, context) =>
-      remoteValue(context, () => {
+    resolve: (source, _args, context) => {
+      // The entry stores nothing for a remote field, so its data can't show that it's hidden.
+      if (source.scope.guard?.fields(model.id)[field.apiId] === "hidden") return null;
+      return remoteValue(context, () => {
         const remote = context.remote;
         if (!remote) return null;
         const call = remoteFieldCall(
@@ -330,6 +329,7 @@ export function remoteFieldConfig(
           source.scope.chain[0] ?? context.environment.defaultLocale,
         );
         return shaped(remote.get(call), field.list);
-      }),
+      });
+    },
   };
 }

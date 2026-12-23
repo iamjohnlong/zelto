@@ -27,13 +27,14 @@ the five.
 
 `pnpm --filter @zelto/example-starter-next build` and `start` run the production build.
 
-| Variable                     | What it is                                                                                  |
-| ---------------------------- | ------------------------------------------------------------------------------------------- |
-| `ZELTO_URL`                  | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
-| `ZELTO_TOKEN`                | An API token that reads published content; it stays on the server                           |
-| `NEXT_PUBLIC_ZELTO_LIVE_URL` | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
-| `NEXT_PUBLIC_ZELTO_TOKEN`    | Optional, for live updates: a published-only token; it ships to the browser                 |
-| `ZELTO_WEBHOOK_SECRET`       | The signing secret of the revalidation webhook                                              |
+| Variable                       | What it is                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------- |
+| `ZELTO_URL`                    | The deployment's HTTP actions URL (`https://<deployment>.convex.site`)                      |
+| `ZELTO_TOKEN`                  | An API token that reads published content; it stays on the server                           |
+| `NEXT_PUBLIC_ZELTO_LIVE_URL`   | Optional, for live updates: the Convex deployment URL (`https://<deployment>.convex.cloud`) |
+| `NEXT_PUBLIC_ZELTO_TOKEN`      | Optional, for live updates: a published-only token; it ships to the browser                 |
+| `NEXT_PUBLIC_ZELTO_STUDIO_URL` | Optional: the Studio's address, which edit links in preview mode open                       |
+| `ZELTO_WEBHOOK_SECRET`         | The signing secret of the revalidation webhook                                              |
 
 ## Revalidation
 

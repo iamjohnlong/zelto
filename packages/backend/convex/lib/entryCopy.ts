@@ -15,8 +15,9 @@ import {
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { audit } from "./audit";
-import { writableData } from "./contentRules";
-import { NEUTRAL_LOCALE } from "./entryStore";
+import { actorGuard, writableData } from "./contentRules";
+import { mergeLocales, NEUTRAL_LOCALE } from "./entryStore";
+import { localeChain } from "./entryView";
 import { createEntry, DRAFT, type EntryAction, modelById, updateDraft } from "./entryWrites";
 import { fail } from "./errors";
 import { loadSnapshot } from "./snapshot";
@@ -28,15 +29,46 @@ import { assertNotTrashed } from "./trash";
  * validated, audited and announced like any other; they only decide what data it starts with.
  */
 
-/** An entry's DRAFT: the neutral document's data and each configured locale's. */
-async function loadDraft(ctx: MutationCtx, entry: Doc<"entries">) {
+/**
+ * An entry's DRAFT as `userId` may copy it: the neutral document's data and each locale they may
+ * read, failing as if the entry didn't exist when that's none. Copy data only through `visible`,
+ * which leaves out the fields hidden from them. `notes` says what their role leaves out.
+ */
+async function loadDraft(
+  ctx: MutationCtx,
+  args: EntryAction & { model: ModelDef; snapshot: SchemaSnapshot },
+) {
+  const { entry, environment, model, snapshot } = args;
   const docs = await ctx.db
     .query("entryDocuments")
     .withIndex("by_entry_stage_locale", (q) => q.eq("entryId", entry._id).eq("stage", DRAFT))
     .collect();
   const neutral = docs.find((doc) => doc.locale === NEUTRAL_LOCALE);
   if (!neutral) fail("NOT_FOUND", "The entry has no draft");
-  return { neutral: neutral.data, locales: docs.filter((doc) => doc.locale !== NEUTRAL_LOCALE) };
+  const localeDocs = docs.filter((doc) => doc.locale !== NEUTRAL_LOCALE);
+  // Content permissions: judged like a read, with the locale's fallbacks (lib/contentRules.ts).
+  const guard = await actorGuard(ctx, environment, args.userId, snapshot);
+  const locales = guard.limitsRead
+    ? localeDocs.filter(({ locale }) => {
+        const chain = localeChain(environment, locale);
+        const data = toApi(model, snapshot, mergeLocales(model, snapshot, docs, chain));
+        return guard.allows("read", { modelId: model.id, locale, stage: DRAFT, data });
+      })
+    : localeDocs;
+  if (guard.limitsRead && locales.length === 0) fail("NOT_FOUND", "Entry not found");
+  const notes: string[] = [];
+  if (locales.length < localeDocs.length) {
+    notes.push("Left out the locales your role can't read");
+  }
+  if (Object.values(guard.fields(model.id)).includes("hidden")) {
+    notes.push("Left out the fields hidden from your role");
+  }
+  return {
+    neutral: neutral.data,
+    locales,
+    visible: (data: ApiData) => guard.strip(model.id, data),
+    notes,
+  };
 }
 
 /** Whether some entry of the model already holds `value` for `field`, in any stage. */
@@ -133,16 +165,19 @@ async function forDuplicate(
   return result;
 }
 
-/** Duplicates an entry's draft (every locale) as a new draft entry; returns the new id. */
+/**
+ * Duplicates an entry's draft (every locale the user may read, without the fields hidden from
+ * them) as a new draft entry; returns the new id.
+ */
 export async function duplicateEntry(ctx: MutationCtx, args: EntryAction): Promise<Id<"entries">> {
   const { entry, environment, userId } = args;
   assertNotTrashed(entry);
   const snapshot = await loadSnapshot(ctx, environment._id);
   const model = modelById(snapshot, entry.modelId);
+  const draft = await loadDraft(ctx, { ...args, model, snapshot });
   if (model.kind === "singleton") {
     fail("SINGLETON_EXISTS", `"${model.apiId}" is a singleton; it has one entry`);
   }
-  const draft = await loadDraft(ctx, entry);
   const configured = draft.locales.filter((doc) =>
     environment.locales.some((locale) => locale.code === doc.locale),
   );
@@ -162,7 +197,9 @@ export async function duplicateEntry(ctx: MutationCtx, args: EntryAction): Promi
           await forDuplicate(
             ctx,
             { ...scope, locale: doc.locale },
-            toApi(model, snapshot, localeValues(model, snapshot, draft.neutral, doc)),
+            draft.visible(
+              toApi(model, snapshot, localeValues(model, snapshot, draft.neutral, doc)),
+            ),
           ),
         ),
       })),
@@ -176,10 +213,12 @@ export async function duplicateEntry(ctx: MutationCtx, args: EntryAction): Promi
       await forDuplicate(
         ctx,
         { ...scope, locale: primaryLocale },
-        toApi(
-          model,
-          snapshot,
-          mergeLocalized(model, snapshot, draft.neutral, primary ? [primary] : []),
+        draft.visible(
+          toApi(
+            model,
+            snapshot,
+            mergeLocalized(model, snapshot, draft.neutral, primary ? [primary] : []),
+          ),
         ),
       ),
     ),
@@ -396,8 +435,9 @@ export async function mapEntryData(
 /**
  * Copies an entry's draft into another environment (of this or another project) as a new draft
  * entry of the model with the same apiId. Locales the target doesn't have are left out; when it
- * has none of them, the default locale's content goes into the target's default locale.
- * Returns the new entry and notes on what couldn't be copied.
+ * has none of them, the default locale's content goes into the target's default locale. What the
+ * user can't read here (locales, hidden fields) is left out too. Returns the new entry and notes
+ * on what couldn't be copied.
  */
 export async function copyEntryTo(
   ctx: MutationCtx,
@@ -410,6 +450,7 @@ export async function copyEntryTo(
   }
   const sourceSnapshot = await loadSnapshot(ctx, environment._id);
   const sourceModel = modelById(sourceSnapshot, entry.modelId);
+  const draft = await loadDraft(ctx, { ...args, model: sourceModel, snapshot: sourceSnapshot });
   const targetSnapshot = await loadSnapshot(ctx, target._id);
   const targetModel = targetSnapshot.models.find(
     (model) => model.apiId === sourceModel.apiId && model.kind !== "component",
@@ -417,8 +458,7 @@ export async function copyEntryTo(
   if (!targetModel) {
     fail("NOT_FOUND", `The target has no "${sourceModel.apiId}" model to copy into`);
   }
-  const draft = await loadDraft(ctx, entry);
-  const notes = new Set<string>();
+  const notes = new Set(draft.notes);
   const inTarget = (code: string) => target.locales.some((locale) => locale.code === code);
   const copied = draft.locales.filter((doc) => inTarget(doc.locale));
   for (const doc of draft.locales) {
@@ -441,7 +481,7 @@ export async function copyEntryTo(
       data: await mapEntryData(ctx, {
         source: { snapshot: sourceSnapshot, environmentId: environment._id, model: sourceModel },
         target: { snapshot: targetSnapshot, environment: target, model: targetModel },
-        data,
+        data: draft.visible(data),
         notes,
       }),
     });

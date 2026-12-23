@@ -31,11 +31,14 @@ export function algoliaFilter(filters: SearchQuery["filters"]): string | undefin
   return parts.length > 0 ? parts.join(" AND ") : undefined;
 }
 
+/** The address an application's writes go to. */
+export const algoliaUrl = (appId: string) => `https://${appId.toLowerCase()}.algolia.net`;
+
 export function algolia(connection: EngineConnection): SearchEngine {
   const appId = connection.appId;
   if (!appId) throw new SearchEngineError("Algolia needs an application id");
   const override = connection.url?.replace(/\/+$/, "");
-  const writeHost = override ?? `https://${appId.toLowerCase()}.algolia.net`;
+  const writeHost = override ?? algoliaUrl(appId);
   const readHost = override ?? `https://${appId.toLowerCase()}-dsn.algolia.net`;
   const headers = {
     "X-Algolia-Application-Id": appId,

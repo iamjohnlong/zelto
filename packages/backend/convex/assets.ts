@@ -2,10 +2,11 @@ import {
   assetExifV,
   assetKind,
   assetKindV,
+  canPublishToStage,
   focalPointV,
   imageSize,
   readExif,
-  stripGps,
+  removeGps,
 } from "@zelto/core";
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { type Infer, v } from "convex/values";
@@ -19,6 +20,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
+import { retireShared } from "./assetMigration";
 import { requirePermission } from "./lib/access";
 import {
   deleteAssetFiles,
@@ -31,6 +33,7 @@ import {
   watchAssetSearch,
 } from "./lib/assetLibrary";
 import {
+  type AssetFileRef,
   assetFileRefV,
   backendOf,
   CONVEX_MAX_ASSET_BYTES,
@@ -38,32 +41,43 @@ import {
   defaultBackend,
   deleteFile,
   deleteFileIfUnused,
+  deleteFilesIfUnused,
+  editFile,
   fileRefOf,
-  fileUrl,
+  hasPublicAddress,
+  inRightBucket,
   maxAssetBytes,
-  readFile,
+  openFile,
   refFields,
-  replaceHead,
+  requirePrivateBucket,
+  requireUnusedFile,
   type StoredFile,
   sameRef,
   storedFileV,
 } from "./lib/assetStorage";
 import { storageBackendV } from "./lib/assetStorageSchema";
 import { keepsLocation } from "./lib/assetStorageSettings";
-import { assetVisibilityV } from "./lib/assetsSchema";
+import { type AssetVisibility, assetVisibilityV } from "./lib/assetsSchema";
 import {
   ensureSigningKey,
   fileWithheld,
   isPubliclyServable,
   signedAssetUrl,
   stableAssetUrl,
+  studioFileUrl,
   transformSourceProblemOf,
 } from "./lib/assetUrls";
+import { isShown, liveStages } from "./lib/assetUsage";
 import { audit } from "./lib/audit";
 import { recordAssetChange } from "./lib/changes";
+import { actorGuard, canActOnEntry, principalOf, restrictionsOf } from "./lib/contentRules";
+import { NEUTRAL_LOCALE } from "./lib/entryStore";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import type { Outbound } from "./lib/remoteFetch";
+import { publishStagesOf } from "./lib/stages";
+import { variantStageDocs } from "./lib/variantStore";
+import { canPublishVariant } from "./lib/variants";
 import { emitWebhookEvent } from "./lib/webhooks";
 
 /**
@@ -78,8 +92,6 @@ import { emitWebhookEvent } from "./lib/webhooks";
 const formatMb = (bytes: number) => `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`;
 /** Image headers are read from at most this many bytes. */
 const HEADER_BYTES = 2 * 1024 * 1024;
-/** The furthest into a file its photo metadata is looked for (to remove a location). */
-const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 const LQIP_PATTERN = /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
 const MAX_LQIP_LENGTH = 4096;
 const COLOR_PATTERN = /^#[0-9a-f]{6}$/;
@@ -105,7 +117,7 @@ export const assetV = v.object({
   folderId: v.optional(v.id("assetFolders")),
   tags: v.array(v.string()),
   visibility: assetVisibilityV,
-  /** For showing the file: the stored file, or a signed URL for assets not served publicly. */
+  /** For showing the file: a public asset's file, or a signed URL for any other. */
   url: v.union(v.string(), v.null()),
   /** The stable URL the APIs give; null while the asset isn't served publicly. */
   publicUrl: v.union(v.string(), v.null()),
@@ -152,6 +164,8 @@ async function toView(ctx: QueryCtx, asset: Doc<"assets">) {
     sha256: _s,
     searchText: _t,
     createdBy: _c,
+    retiring: _r,
+    ownAddress: _o,
     focalPointAuto,
     tags,
     visibility,
@@ -166,11 +180,7 @@ async function toView(ctx: QueryCtx, asset: Doc<"assets">) {
     focalPointAuto: focalPointAuto ?? false,
     tags: tags ?? [],
     visibility: visibility ?? "public",
-    url: withheld
-      ? null
-      : servable
-        ? await fileUrl(ctx, fileRefOf(asset), { public: true })
-        : await signedAssetUrl(ctx, asset),
+    url: await studioFileUrl(ctx, asset),
     publicUrl: servable && !withheld ? stableAssetUrl(asset) : null,
     previousFiles: (previousFiles ?? []).map(({ fileName, mimeType, size, replacedAt }) => ({
       fileName,
@@ -244,7 +254,8 @@ export interface NewAsset {
 
 /**
  * Adds an uploaded file to the library as `actorId` (a member, or `token:<id>` for the MCP
- * server), or returns the asset that already holds it. The caller checks content:create.
+ * server), or returns the asset that already holds it; adding the same upload again returns the
+ * asset it became. The caller checks content:create.
  */
 export async function insertAsset(
   ctx: MutationCtx,
@@ -255,7 +266,6 @@ export async function insertAsset(
   const { file } = args;
   const maxBytes = maxAssetBytes(backendOf(file.ref));
   if (file.size > maxBytes) {
-    await deleteFile(ctx, file.ref);
     fail("VALIDATION_FAILED", `Files can be up to ${formatMb(maxBytes)}`);
   }
   const existing = await ctx.db
@@ -264,6 +274,10 @@ export async function insertAsset(
       q.eq("environmentId", environment._id).eq("sha256", file.sha256),
     )
     .first();
+  if (existing && sameRef(fileRefOf(existing), file.ref)) {
+    return { assetId: existing._id, duplicate: true };
+  }
+  await requireUnusedFile(ctx, file.ref);
   if (existing) {
     await deleteFile(ctx, file.ref);
     return { assetId: existing._id, duplicate: true };
@@ -275,7 +289,7 @@ export async function insertAsset(
   const mimeType = mimeTypeOf(file.contentType);
   const kind = assetKind(mimeType);
   // Images aren't served until the server has looked for a location in them (`analyze`).
-  const checkLocation = kind === "image" && !(await keepsLocation(ctx, environment.projectId));
+  const removesLocation = !(await keepsLocation(ctx, environment.projectId));
   const assetId = await ctx.db.insert("assets", {
     projectId: environment.projectId,
     environmentId: environment._id,
@@ -291,14 +305,17 @@ export async function insertAsset(
       ? { focalPoint: args.focalPoint, focalPointAuto: true }
       : {}),
     ...(args.folderId ? { folderId: args.folderId } : {}),
-    ...(checkLocation ? { locationCheck: "pending" as const } : {}),
+    ...(kind === "image" && removesLocation ? { locationCheck: "pending" as const } : {}),
     alt: {},
     title: {},
     searchText: fileName,
     createdBy: actorId,
     updatedAt: Date.now(),
   });
-  if (kind === "image") await ctx.scheduler.runAfter(0, internal.assets.analyze, { assetId });
+  // Files of other types are looked at too: a photo may be uploaded as one.
+  if (kind === "image" || removesLocation) {
+    await ctx.scheduler.runAfter(0, internal.assets.analyze, { assetId });
+  }
   // A file that landed in Convex storage on an R2 deployment (an import, an old client) moves.
   if (backendOf(file.ref) !== defaultBackend()) {
     await ctx.scheduler.runAfter(0, internal.assetMigration.moveOne, {
@@ -377,7 +394,7 @@ export interface FileReplacement {
  * Gives an asset a new file of the same kind as `userId`, keeping its id, texts, tags, folder
  * and stable URL. Size, hash, preview and photo metadata follow the new file; a computed focal
  * point is replaced, a chosen one kept. The old file stays as history (the newest ten), so URLs
- * already handed out keep working until caches refresh. The caller checks content:update.
+ * already handed out keep working until caches refresh. The caller checks `requireReplace`.
  */
 export async function replaceAssetFile(
   ctx: MutationCtx,
@@ -386,20 +403,28 @@ export async function replaceAssetFile(
   args: FileReplacement,
 ): Promise<void> {
   const { file } = args;
-  const refuse = async (message: string): Promise<never> => {
-    await deleteFile(ctx, file.ref);
-    fail("VALIDATION_FAILED", message);
-  };
   const maxBytes = maxAssetBytes(backendOf(file.ref));
-  if (file.size > maxBytes) await refuse(`Files can be up to ${formatMb(maxBytes)}`);
-  if (file.sha256 === asset.sha256) await refuse("That's the file the asset already has");
+  if (file.size > maxBytes) {
+    fail("VALIDATION_FAILED", `Files can be up to ${formatMb(maxBytes)}`);
+  }
+  if (file.sha256 === asset.sha256) {
+    fail("VALIDATION_FAILED", "That's the file the asset already has");
+  }
+  if (asset.previousFiles?.some((previous) => sameRef(fileRefOf(previous), file.ref))) {
+    fail("CONFLICT", "The asset had that file before; upload it again to go back to it");
+  }
+  await requireUnusedFile(ctx, file.ref);
   const mimeType = mimeTypeOf(file.contentType);
   const kind = assetKind(mimeType);
   if (kind !== asset.kind) {
-    await refuse(`Replace it with another ${asset.kind} file, so entries using it still fit`);
+    fail(
+      "VALIDATION_FAILED",
+      `Replace it with another ${asset.kind} file, so entries using it still fit`,
+    );
   }
   checkPreview(args);
   checkFocalPoint(args.focalPoint);
+  const removesLocation = !(await keepsLocation(ctx, asset.projectId));
   const now = Date.now();
   const history = [
     {
@@ -426,8 +451,7 @@ export async function replaceAssetFile(
     height: undefined,
     exif: undefined,
     // The new file isn't served until it's checked for a location (`analyze`).
-    locationCheck:
-      kind === "image" && !(await keepsLocation(ctx, asset.projectId)) ? "pending" : undefined,
+    locationCheck: kind === "image" && removesLocation ? "pending" : undefined,
     locationCheckError: undefined,
     lqip: args.lqip,
     dominantColor: args.dominantColor,
@@ -441,13 +465,15 @@ export async function replaceAssetFile(
     searchText: searchTextOf({ ...asset, fileName }),
     updatedAt: now,
   });
-  for (const dropped of history.slice(MAX_PREVIOUS_FILES)) {
-    await deleteFileIfUnused(ctx, fileRefOf(dropped));
-  }
-  if (kind === "image") {
+  await deleteFilesIfUnused(
+    ctx,
+    history.slice(MAX_PREVIOUS_FILES).map(fileRefOf),
+    hasPublicAddress(asset),
+  );
+  if (kind === "image" || removesLocation) {
     await ctx.scheduler.runAfter(0, internal.assets.analyze, { assetId: asset._id });
   }
-  if (backendOf(file.ref) !== defaultBackend()) {
+  if (backendOf(file.ref) !== defaultBackend() || !inRightBucket(file.ref, asset.visibility)) {
     await ctx.scheduler.runAfter(0, internal.assetMigration.moveOne, {
       assetId: asset._id,
       to: defaultBackend(),
@@ -483,6 +509,150 @@ export async function replaceAssetFile(
   });
 }
 
+/** Most live uses of an asset (an entry in a stage) checked against a limited role. */
+const MAX_JUDGED_USES = 200;
+/** Usage rows read for that: an entry has one per field and locale. */
+const MAX_USAGE_ROWS = 1000;
+
+/**
+ * Whether someone who holds content:update may change what the asset shows where it's live, by
+ * replacing its file or changing who can fetch it. That happens at once, so it takes what
+ * publishing there takes: content:publish, for each stage, and for each entry when their role has
+ * rules or limited fields. Such a role can't change an asset used in more entries than are
+ * checked.
+ */
+async function mayChangeLive(
+  ctx: QueryCtx,
+  asset: Doc<"assets">,
+  { userId, permissions }: { userId: string; permissions: readonly string[] },
+): Promise<boolean> {
+  const stages = await liveStages(ctx, asset._id);
+  if (stages.length === 0) return true;
+  if (!permissions.includes("content:publish")) return false;
+  const publishable = await publishStagesOf(ctx, asset.projectId, userId);
+  if (!stages.every((stage) => canPublishToStage(publishable, stage))) return false;
+
+  const environment = await environmentOf(ctx, asset.environmentId);
+  if (!(await actorGuard(ctx, environment, userId)).restricted) return true;
+  const uses = new Map<
+    string,
+    {
+      entryId: Id<"entries">;
+      variantId: Id<"entryVariants"> | undefined;
+      stage: string;
+      locales: string[];
+    }
+  >();
+  let budget = MAX_USAGE_ROWS;
+  for (const stage of stages) {
+    const rows = await ctx.db
+      .query("assetUsages")
+      .withIndex("by_asset", (q) => q.eq("assetId", asset._id).eq("stage", stage))
+      .take(budget + 1);
+    budget -= rows.length;
+    if (budget < 0) return false;
+    for (const row of rows) {
+      if (!(await isShown(ctx, row))) continue;
+      const { entryId, variantId, locale } = row;
+      const key = `${variantId ?? entryId}|${stage}`;
+      const use = uses.get(key) ?? { entryId, variantId, stage, locales: [] };
+      use.locales.push(locale);
+      uses.set(key, use);
+    }
+  }
+  if (uses.size > MAX_JUDGED_USES) return false;
+  for (const { entryId, variantId, stage, locales } of uses.values()) {
+    const entry = await ctx.db.get(entryId);
+    if (!entry) return false;
+    // A field the locales share shows in all of them.
+    const shared = locales.includes(NEUTRAL_LOCALE);
+    const target = {
+      entry,
+      environment,
+      userId,
+      stage,
+      locales: shared ? undefined : locales,
+    };
+    if (variantId) {
+      const docs = await variantStageDocs(ctx, variantId, stage);
+      if (!(await canPublishVariant(ctx, { ...target, docs }))) return false;
+    }
+    if (!variantId || shared) {
+      if (!(await canActOnEntry(ctx, { ...target, action: "publish" }))) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Fails unless the caller may replace the asset's file (`mayChangeLive`). The error doesn't say
+ * which entry stands in the way: the caller may not be able to read it.
+ */
+export async function requireReplace(
+  ctx: QueryCtx,
+  asset: Doc<"assets">,
+): Promise<{ userId: string }> {
+  const access = await requirePermission(ctx, asset.projectId, "content:update");
+  if (!(await mayChangeLive(ctx, asset, access))) {
+    fail(
+      "FORBIDDEN",
+      access.permissions.includes("content:publish")
+        ? "This file is live in content your role can't publish, so you can't replace it"
+        : "Published entries use this file, so replacing it needs content:publish",
+    );
+  }
+  return { userId: access.userId };
+}
+
+/** Whether the caller may replace the asset's file, for offering it. */
+export const canReplace = query({
+  args: { assetId: v.id("assets") },
+  returns: v.boolean(),
+  handler: async (ctx, { assetId }) => {
+    const asset = await ctx.db.get(assetId);
+    if (!asset) return false;
+    const access = await requirePermission(ctx, asset.projectId, "content:read");
+    return (
+      access.permissions.includes("content:update") && (await mayChangeLive(ctx, asset, access))
+    );
+  },
+});
+
+/** The visibilities, each opening the file to more people than the one before. */
+const VISIBILITIES = ["private", "draft", "public"] as const satisfies AssetVisibility[];
+
+/**
+ * The visibilities someone who holds content:update may give the asset, its own included. A change
+ * needs content:publish and `mayChangeLive`. A role with content rules or limited fields can only
+ * close a file, not open it to more people: nothing says whether the file is among what it covers.
+ */
+async function visibilitiesFor(
+  ctx: QueryCtx,
+  asset: Doc<"assets">,
+  actor: { userId: string; permissions: readonly string[] },
+): Promise<AssetVisibility[]> {
+  const current = asset.visibility ?? "public";
+  if (!actor.permissions.includes("content:publish") || !(await mayChangeLive(ctx, asset, actor))) {
+    return [current];
+  }
+  const limited = await restrictionsOf(ctx, asset.projectId, principalOf(actor.userId));
+  return limited ? VISIBILITIES.slice(0, VISIBILITIES.indexOf(current) + 1) : [...VISIBILITIES];
+}
+
+/** The visibilities the caller may give the asset, for offering them. */
+export const allowedVisibilities = query({
+  args: { assetId: v.id("assets") },
+  returns: v.array(assetVisibilityV),
+  handler: async (ctx, { assetId }) => {
+    const asset = await ctx.db.get(assetId);
+    if (!asset) return [];
+    const access = await requirePermission(ctx, asset.projectId, "content:read");
+    return access.permissions.includes("content:update")
+      ? await visibilitiesFor(ctx, asset, access)
+      : [asset.visibility ?? "public"];
+  },
+});
+
 /** Replaces an asset's file with one uploaded to Convex storage (see `replaceAssetFile`). */
 export const replaceFile = mutation({
   args: {
@@ -496,7 +666,7 @@ export const replaceFile = mutation({
   returns: v.null(),
   handler: async (ctx, { assetId, storageId, ...args }) => {
     const asset = await assetOf(ctx, assetId);
-    const { userId } = await requirePermission(ctx, asset.projectId, "content:update");
+    const { userId } = await requireReplace(ctx, asset);
     const file = await convexUpload(ctx, storageId);
     if (!file) fail("NOT_FOUND", "The upload wasn't found; upload the file again");
     await replaceAssetFile(ctx, asset, userId, { ...args, file });
@@ -513,7 +683,9 @@ export const analysisTarget = internalQuery({
       ref: assetFileRefV,
       size: v.number(),
       mimeType: v.string(),
+      kind: assetKindV,
       fileName: v.string(),
+      visibility: v.optional(assetVisibilityV),
       keepLocation: v.boolean(),
     }),
   ),
@@ -524,7 +696,9 @@ export const analysisTarget = internalQuery({
       ref: fileRefOf(asset),
       size: asset.size,
       mimeType: asset.mimeType,
+      kind: asset.kind,
       fileName: asset.fileName,
+      ...(asset.visibility ? { visibility: asset.visibility } : {}),
       keepLocation: await keepsLocation(ctx, asset.projectId),
     };
   },
@@ -532,7 +706,7 @@ export const analysisTarget = internalQuery({
 
 /**
  * Records what `analyze` read from `ref`, and the file without its location when one was
- * written. A file replaced meanwhile has its own analysis coming; the copy is then dropped.
+ * written. When the asset has another file by now, the copy is dropped and that file analyzed.
  */
 export const setAnalysis = internalMutation({
   args: {
@@ -550,6 +724,7 @@ export const setAnalysis = internalMutation({
     const asset = await ctx.db.get(args.assetId);
     if (!asset || !sameRef(fileRefOf(asset), args.ref)) {
       if (args.withoutLocation) await deleteFileIfUnused(ctx, args.withoutLocation.ref);
+      if (asset) await ctx.scheduler.runAfter(0, internal.assets.analyze, { assetId: asset._id });
       return null;
     }
     const replacement = args.withoutLocation;
@@ -565,7 +740,14 @@ export const setAnalysis = internalMutation({
         : {}),
     });
     // Clones sharing the old file keep it; it goes with the last of them.
-    if (replacement) await deleteFileIfUnused(ctx, args.ref);
+    if (replacement) await deleteFileIfUnused(ctx, args.ref, hasPublicAddress(asset));
+    // The visibility changed while the copy was made.
+    if (replacement && !inRightBucket(replacement.ref, asset.visibility)) {
+      await ctx.scheduler.runAfter(0, internal.assetMigration.moveOne, {
+        assetId: asset._id,
+        to: "r2",
+      });
+    }
     // A new file, or one now served after its check: caches of the asset's URL purge.
     if (replacement || (asset.locationCheck && !args.locationCheckError)) {
       await recordAssetChange(ctx, {
@@ -581,8 +763,9 @@ export const setAnalysis = internalMutation({
 /**
  * Reads an image's width, height and photo metadata from the stored file, and removes the
  * location from it unless the project keeps locations (AST-02). The Studio removes it before
- * uploading; this is the check for files that arrive any other way (APIs, imports, MCP). A
- * file without its location is a new file, so clones sharing the original keep theirs.
+ * uploading; this is the check for files that arrive any other way (APIs, imports, MCP). Whether
+ * a file is a photo is read from the file itself, whatever type it was uploaded as. A file
+ * without its location is a new file, so clones sharing the original keep theirs.
  */
 export const analyze = internalAction({
   args: { assetId: v.id("assets") },
@@ -590,57 +773,186 @@ export const analyze = internalAction({
   handler: async (ctx, { assetId }): Promise<null> => {
     const target = await ctx.runQuery(internal.assets.analysisTarget, { assetId });
     if (!target) return null;
-    // Any failure leaves the file unserved, with the reason shown in the asset sheet.
-    const fail = async (locationCheckError: string) => {
-      await ctx.runMutation(internal.assets.setAnalysis, {
-        assetId,
-        ref: target.ref,
-        locationCheckError,
-      });
-      return null;
-    };
+    const { ref } = target;
     try {
-      let head = await readFile(ctx, target.ref, HEADER_BYTES);
-      if (!head) return await fail("The file couldn't be read to check it for a location");
-      const size = imageSize(head);
-      const exif = readExif(head) ?? {};
+      const file = openFile(ctx, ref, target.size);
+      const size = imageSize(await file.read(0, HEADER_BYTES));
+      const edits = target.keepLocation ? [] : await removeGps(file);
+      if (target.kind !== "image" && edits?.length === 0) return null;
+      const exif = (await readExif(file)) ?? {};
       let withoutLocation: StoredFile | null = null;
       let problem: string | undefined;
       if (!target.keepLocation) {
-        let stripped = stripGps(head);
-        if (stripped.status === "incomplete" && stripped.needBytes <= MAX_METADATA_BYTES) {
-          head = (await readFile(ctx, target.ref, stripped.needBytes)) ?? head;
-          stripped = stripGps(head);
-        }
-        if (stripped.status === "removed") {
-          withoutLocation = await replaceHead(
+        if (edits && edits.length > 0) {
+          withoutLocation = await editFile(
             ctx,
-            target.ref,
-            { size: target.size, contentType: target.mimeType, fileName: target.fileName },
-            new Uint8Array(stripped.bytes),
+            ref,
+            { ...target, contentType: target.mimeType },
+            edits,
           );
         }
         delete exif.gps;
         if (withoutLocation) exif.gpsRemoved = true;
-        else if (stripped.status !== "none") {
+        else if (edits?.length !== 0) {
           exif.gpsInFile = true;
           problem = "The photo's location couldn't be removed, so the file isn't served";
         }
       }
       await ctx.runMutation(internal.assets.setAnalysis, {
         assetId,
-        ref: target.ref,
+        ref,
         ...(size ? size : {}),
         ...(Object.keys(exif).length > 0 ? { exif } : {}),
         ...(withoutLocation ? { withoutLocation } : {}),
         ...(problem ? { locationCheckError: problem } : {}),
       });
     } catch (error) {
-      return await fail(
-        `Checking the file for a location failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const message = `Checking the file for a location failed: ${error instanceof Error ? error.message : String(error)}`;
+      if (target.kind !== "image") console.warn(`Asset ${assetId}: ${message}`);
+      // An image stays unserved, with the reason shown in the asset sheet.
+      await ctx.runMutation(internal.assets.setAnalysis, {
+        assetId,
+        ref,
+        ...(target.kind === "image" ? { locationCheckError: message } : {}),
+      });
     }
     return null;
+  },
+});
+
+/** Assets `recheckLocations` looks at per run, and the time between two of them. */
+const RECHECK_BATCH = 20;
+const RECHECK_PAUSE_MS = 2000;
+
+/**
+ * Checks the files of assets that are there already for a location again, in one project or all
+ * (docs/ASSETS.md): for photos checked by a version that found fewer. Started by hand, since it
+ * reads every file: `npx convex run assets:recheckLocations`. Each asset is checked by an action of
+ * its own, so one that fails stops nothing. Every run logs the `cursor` it started at, to go on
+ * from there.
+ */
+export const recheckLocations = internalMutation({
+  args: {
+    projectId: v.optional(v.id("projects")),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  returns: v.null(),
+  handler: async (ctx, { projectId, cursor = null }) => {
+    if (projectId && !(await ctx.db.get(projectId))) fail("NOT_FOUND", "Project not found");
+    const page = await ctx.db.query("assets").paginate({ cursor, numItems: RECHECK_BATCH });
+    let started = 0;
+    for (const asset of page.page) {
+      if (projectId && asset.projectId !== projectId) continue;
+      // A new upload's own check is on its way.
+      if (asset.locationCheck === "pending" || (await keepsLocation(ctx, asset.projectId)))
+        continue;
+      const args = { assetId: asset._id };
+      const delay = started * RECHECK_PAUSE_MS;
+      // A file held back after a failed check isn't served: it gets the check of new uploads.
+      if (asset.locationCheck === "failed") {
+        await ctx.scheduler.runAfter(delay, internal.assets.analyze, args);
+      } else {
+        await ctx.scheduler.runAfter(delay, internal.assets.recheckLocation, args);
+      }
+      started += 1;
+    }
+    console.log(
+      `recheckLocations: checking ${started} assets from cursor ${JSON.stringify(cursor)}`,
+    );
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(started * RECHECK_PAUSE_MS, internal.assets.recheckLocations, {
+        ...(projectId ? { projectId } : {}),
+        cursor: page.continueCursor,
+      });
+    }
+    return null;
+  },
+});
+
+/** The files of a served asset, current and replaced, to check again; none when it needs no check. */
+export const recheckTarget = internalQuery({
+  args: { assetId: v.id("assets") },
+  returns: v.array(
+    v.object({
+      ref: assetFileRefV,
+      size: v.number(),
+      contentType: v.string(),
+      fileName: v.string(),
+      visibility: v.optional(assetVisibilityV),
+    }),
+  ),
+  handler: async (ctx, { assetId }) => {
+    const asset = await ctx.db.get(assetId);
+    if (!asset || asset.locationCheck || (await keepsLocation(ctx, asset.projectId))) return [];
+    return [asset, ...(asset.previousFiles ?? [])].map((file) => ({
+      ref: fileRefOf(file),
+      size: file.size,
+      contentType: file.mimeType,
+      fileName: file.fileName,
+      ...(asset.visibility ? { visibility: asset.visibility } : {}),
+    }));
+  },
+});
+
+/**
+ * Checks one asset's files for a location while they stay served: a file that has one is swapped
+ * for a copy without it, one that can't be checked is left as it is and logged.
+ */
+export const recheckLocation = internalAction({
+  args: { assetId: v.id("assets") },
+  returns: v.null(),
+  handler: async (ctx, { assetId }): Promise<null> => {
+    const files = await ctx.runQuery(internal.assets.recheckTarget, { assetId });
+    for (const { ref, ...file } of files) {
+      const leave = (reason: string) =>
+        console.warn(
+          `recheckLocations: asset ${assetId} (${file.fileName}) left as it is: ${reason}`,
+        );
+      try {
+        const edits = await removeGps(openFile(ctx, ref, file.size));
+        if (edits?.length === 0) continue;
+        const cleaned = edits && (await editFile(ctx, ref, file, edits));
+        if (!cleaned) {
+          leave("its metadata couldn't be checked");
+          continue;
+        }
+        const swapped = await ctx.runMutation(internal.assets.swapCleaned, {
+          assetId,
+          from: ref,
+          file: cleaned,
+        });
+        if (!swapped) leave("it changed meanwhile; run the check again");
+      } catch (error) {
+        leave(error instanceof Error ? error.message : String(error));
+      }
+    }
+    return null;
+  },
+});
+
+/** Points an asset at the copy of `from` without its location; false when it moved on meanwhile. */
+export const swapCleaned = internalMutation({
+  args: { assetId: v.id("assets"), from: assetFileRefV, file: storedFileV },
+  returns: v.boolean(),
+  handler: async (ctx, { assetId, from, file }): Promise<boolean> => {
+    const { ref, size, sha256 } = file;
+    const swapped = await ctx.runMutation(internal.assetMigration.swap, { assetId, from, to: ref });
+    const asset = swapped ? await ctx.db.get(assetId) : null;
+    if (!asset) {
+      await deleteFileIfUnused(ctx, ref);
+      return false;
+    }
+    if (sameRef(fileRefOf(asset), ref)) {
+      const { gps: _gps, gpsInFile: _inFile, ...exif } = asset.exif ?? {};
+      await ctx.db.patch(assetId, { size, sha256, exif: { ...exif, gpsRemoved: true } });
+    } else {
+      await ctx.db.patch(assetId, {
+        previousFiles: (asset.previousFiles ?? []).map((previous) =>
+          sameRef(fileRefOf(previous), ref) ? { ...previous, size, sha256 } : previous,
+        ),
+      });
+    }
+    return true;
   },
 });
 
@@ -890,8 +1202,45 @@ const assetChangeV = v.object(assetChangeArgs);
 export type AssetChange = Infer<typeof assetChangeV>;
 
 /**
+ * What a new visibility means for where an asset's files are, as fields to patch. An asset that
+ * stops being public gets its files copied to new addresses in the background, since the old
+ * ones may be known: they answer until then. One made public again keeps its files, moved back
+ * to the main bucket when they're in the private one.
+ */
+async function moveForVisibility(
+  ctx: MutationCtx,
+  asset: Doc<"assets">,
+  visibility: Infer<typeof assetVisibilityV>,
+): Promise<Partial<Doc<"assets">>> {
+  const files = [asset, ...(asset.previousFiles ?? [])].map(fileRefOf);
+  if (visibility === "public") {
+    if (files.some((ref) => !inRightBucket(ref, "public"))) {
+      await ctx.scheduler.runAfter(0, internal.assetMigration.moveOne, {
+        assetId: asset._id,
+        to: "r2",
+      });
+    }
+    return { visibility: undefined, retiring: undefined, ownAddress: undefined };
+  }
+  if (defaultBackend() === "r2" || files.some((ref) => backendOf(ref) === "r2")) {
+    requirePrivateBucket();
+  }
+  await ensureSigningKey(ctx);
+  // Nothing to move when a private asset's files are where they should be, at their own address.
+  if (
+    asset.visibility === "private" &&
+    asset.ownAddress &&
+    files.every((ref) => inRightBucket(ref, visibility))
+  ) {
+    return { visibility };
+  }
+  await ctx.scheduler.runAfter(0, internal.assetMigration.relocate, { assetId: asset._id });
+  return { visibility, ownAddress: true, retiring: { files, since: Date.now() } };
+}
+
+/**
  * Changes an asset as `actor` (a member, or the MCP server's token), who holds content:update;
- * changing visibility also needs content:publish.
+ * changing visibility also needs content:publish and more (`visibilitiesFor`).
  */
 export async function updateAsset(
   ctx: MutationCtx,
@@ -930,8 +1279,13 @@ export async function updateAsset(
     if (!actor.permissions.includes("content:publish")) {
       fail("FORBIDDEN", "Changing who can fetch an asset needs content:publish");
     }
-    if (args.visibility !== "public") await ensureSigningKey(ctx);
-    patch.visibility = args.visibility === "public" ? undefined : args.visibility;
+    if (!(await visibilitiesFor(ctx, asset, actor)).includes(args.visibility)) {
+      fail(
+        "FORBIDDEN",
+        "Your role is limited, so it can't open this file to more people, or change who can fetch it while it's live in content the role can't publish",
+      );
+    }
+    Object.assign(patch, await moveForVisibility(ctx, asset, args.visibility));
     await audit(ctx, {
       projectId: asset.projectId,
       environmentId: asset.environmentId,
@@ -956,7 +1310,7 @@ export async function updateAsset(
 
 /**
  * Changes an asset: its file name, alt text and title in one locale, focal point, folder, tags
- * or visibility. Changing visibility needs `content:publish`: it decides who can fetch the file.
+ * or visibility. Changing visibility decides who can fetch the file (`visibilitiesFor`).
  */
 export const update = mutation({
   args: { assetId: v.id("assets"), ...assetChangeArgs },
@@ -1031,11 +1385,10 @@ export const tagMany = mutation({
   },
 });
 
-/** Deletes an asset row with its files and tag links, audited and announced. */
+/** Deletes an asset row with its tag links, audited and announced; its files come after. */
 async function deleteAsset(ctx: MutationCtx, asset: Doc<"assets">, userId: string) {
   await ctx.db.delete(asset._id);
   await deleteAssetRows(ctx, asset._id);
-  await deleteAssetFiles(ctx, asset);
   await audit(ctx, {
     projectId: asset.projectId,
     environmentId: asset.environmentId,
@@ -1067,6 +1420,7 @@ export const remove = mutation({
     const asset = await assetOf(ctx, assetId);
     const { userId } = await requirePermission(ctx, asset.projectId, "content:delete");
     await deleteAsset(ctx, asset, userId);
+    await deleteAssetFiles(ctx, [asset]);
     return null;
   },
 });
@@ -1079,6 +1433,66 @@ export const removeMany = mutation({
     const { assets, first } = await bulkAssets(ctx, args.assetIds);
     const { userId } = await requirePermission(ctx, first.projectId, "content:delete");
     for (const asset of assets) await deleteAsset(ctx, asset, userId);
+    await deleteAssetFiles(ctx, assets);
+    return null;
+  },
+});
+
+/**
+ * Whether an asset of any project or a theme uses a file. Runs in internal functions only, which
+ * see every project's rows. A file that's only in another asset's `previousFiles` counts as
+ * unused: there's no index for those, and what it costs is an old version, not a current file.
+ */
+async function isFileUsed(ctx: QueryCtx, ref: AssetFileRef): Promise<boolean> {
+  if ("objectKey" in ref) {
+    const asset = await ctx.db
+      .query("assets")
+      .withIndex("by_object", (q) => q.eq("objectKey", ref.objectKey))
+      .first();
+    return asset !== null;
+  }
+  const { storageId } = ref;
+  const row =
+    (await ctx.db
+      .query("assets")
+      .withIndex("by_storage", (q) => q.eq("storageId", storageId))
+      .first()) ??
+    (await ctx.db
+      .query("branding")
+      .withIndex("by_logo", (q) => q.eq("logoStorageId", storageId))
+      .first()) ??
+    (await ctx.db
+      .query("branding")
+      .withIndex("by_favicon", (q) => q.eq("faviconStorageId", storageId))
+      .first());
+  return row !== null;
+}
+
+/** `isFileUsed` for callers under row-level security (`requireUnusedFile`). */
+export const fileInUse = internalQuery({
+  args: { ref: assetFileRefV },
+  returns: v.boolean(),
+  handler: async (ctx, { ref }): Promise<boolean> => await isFileUsed(ctx, ref),
+});
+
+/**
+ * Deletes the files nothing uses any more (`deleteFilesIfUnused`). Of the files that `wasPublic`
+ * says had a public address, the assets left that aren't public move to one of their own.
+ */
+export const deleteUnusedFiles = internalMutation({
+  args: { refs: v.array(assetFileRefV), wasPublic: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { refs, wasPublic }): Promise<null> => {
+    const distinct = new Map(refs.map((ref) => [Object.values(ref)[0], ref]));
+    for (const ref of distinct.values()) {
+      if (await isFileUsed(ctx, ref)) {
+        if (wasPublic) await retireShared(ctx, ref);
+        continue;
+      }
+      // Deleting a Convex storage file that's already gone throws.
+      if ("storageId" in ref && !(await ctx.db.system.get("_storage", ref.storageId))) continue;
+      await deleteFile(ctx, ref);
+    }
     return null;
   },
 });

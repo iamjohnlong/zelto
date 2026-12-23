@@ -85,12 +85,21 @@ async function serveStatic(req, res, pathname) {
   return true;
 }
 
+/** The path and query a request asks for. Its host never comes from here: `//x` is a path. */
+function requestTarget(req) {
+  const target = req.url ?? "/";
+  return new URL(target.startsWith("/") ? `http://localhost${target}` : target, "http://localhost");
+}
+
 /** Converts the Node request into a Fetch `Request`, honouring a reverse proxy's forwarded scheme. */
 function toRequest(req) {
   const proto = String(req.headers["x-forwarded-proto"] ?? "http")
     .split(",")[0]
     .trim();
-  const url = new URL(req.url ?? "/", `${proto}://${req.headers.host ?? "localhost"}`);
+  const target = requestTarget(req);
+  const url = new URL(`${proto}://${req.headers.host ?? "localhost"}`);
+  url.pathname = target.pathname;
+  url.search = target.search;
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (Array.isArray(value)) for (const item of value) headers.append(name, item);
@@ -131,7 +140,7 @@ const STUDIO_HEADERS = {
 const server = createServer(async (req, res) => {
   for (const [name, value] of Object.entries(STUDIO_HEADERS)) res.setHeader(name, value);
   try {
-    const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    const { pathname } = requestTarget(req);
     if (
       (req.method === "GET" || req.method === "HEAD") &&
       (await serveStatic(req, res, pathname))

@@ -1,5 +1,5 @@
 import { useConvexAction, useConvexMutation } from "@zelto/convex-solid";
-import { stripGps } from "@zelto/core";
+import { photoFile, removeGps } from "@zelto/core";
 import { api, type Id } from "./convex";
 
 /** Width of the blurred preview stored with an image. */
@@ -145,24 +145,27 @@ export async function store(uploadUrl: string, file: Blob): Promise<Id<"_storage
   return storageId;
 }
 
-/** Bytes a photo's location (EXIF and XMP) is looked for in, at most. */
-const MAX_METADATA_BYTES = 16 * 1024 * 1024;
-
 /**
  * The file as it's uploaded (AST-02, docs/ASSETS.md): a photo without its location unless the
- * project keeps locations. Only the start of the file is rewritten, to the same length; the rest
- * is the original file's bytes, never read into memory.
+ * project keeps locations. Only the bytes that hold the location are replaced; the rest is the
+ * original file's, never read into memory at once.
  */
 async function withoutLocation(file: File, keepLocation: boolean): Promise<Blob> {
-  if (keepLocation || !file.type.startsWith("image/")) return file;
-  let result = stripGps(new Uint8Array(await file.slice(0, 256 * 1024).arrayBuffer()));
-  if (result.status === "incomplete" && result.needBytes <= MAX_METADATA_BYTES) {
-    result = stripGps(new Uint8Array(await file.slice(0, result.needBytes).arrayBuffer()));
+  if (keepLocation) return file;
+  const edits = await removeGps(
+    photoFile(
+      file.size,
+      async (start, end) => new Uint8Array(await file.slice(start, end).arrayBuffer()),
+    ),
+  );
+  if (!edits || edits.length === 0) return file;
+  const parts: BlobPart[] = [];
+  let at = 0;
+  for (const edit of edits) {
+    parts.push(file.slice(at, edit.at), edit.bytes);
+    at = edit.at + edit.bytes.length;
   }
-  if (result.status !== "removed") return file;
-  return new Blob([new Uint8Array(result.bytes), file.slice(result.bytes.length)], {
-    type: file.type,
-  });
+  return new Blob([...parts, file.slice(at)], { type: file.type });
 }
 
 /** PUTs a body to a presigned URL, reporting bytes sent (XHR: fetch can't report upload progress). */
@@ -170,14 +173,14 @@ function put(
   url: string,
   body: Blob,
   onSent: (sent: number) => void,
-  contentType?: string,
+  headers: Record<string, string> = {},
 ): Promise<void> {
   // The Studio's lib target predates Promise.withResolvers.
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("PUT", url);
-    // A whole-file URL signs the type `start` was told; parts sign no type.
-    if (contentType) request.setRequestHeader("Content-Type", contentType);
+    // A whole-file URL signs the headers `start` gave; parts sign none.
+    for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
     request.upload.onprogress = (event) => onSent(event.loaded);
     request.onload = () =>
       request.status >= 200 && request.status < 300
@@ -302,7 +305,7 @@ function useSender() {
       return { storageId };
     }
     if (started.method === "put") {
-      await put(started.url, body, onSent, file.type || "application/octet-stream");
+      await put(started.url, body, onSent, started.headers);
       return { uploadId: started.uploadId };
     }
     saveUpload(resumeKey, started.uploadId);

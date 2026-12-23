@@ -13,6 +13,7 @@ import { useConvexMutation } from "@zelto/convex-solid";
 import { Icon } from "@zelto/ui";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { t } from "~/i18n";
+import { accessKey, isUsable, type KeptToken } from "~/lib/access";
 import { api } from "~/lib/convex";
 import { toAppError } from "~/lib/errors";
 import { useWorkspace } from "~/lib/workspace";
@@ -38,17 +39,13 @@ const START_HEIGHT: Record<AppLocation["type"], number> = {
   bulkAction: 320,
 };
 
-/** Session tokens by installation and environment, shared by an app's frames until they expire. */
-const sessions = new Map<string, Promise<{ token: string; expiresAt: number }>>();
-
 /**
- * One app frame (docs/APPS.md): a sandboxed iframe on the app's origin, the handshake, and every
- * request the app makes, checked by `@zelto/app-sdk/host` (method, params and scopes) before
- * a handler runs. Toasts, dialogs, pickers, navigation and API sessions work everywhere;
- * `handlers` adds what the location offers (a field's value, the open entry…). `watch` pushes
- * changes to the app as events.
+ * Session tokens by installation and environment, shared by an app's frames until they expire or
+ * the person's access changes.
  */
-export function AppFrame(props: {
+const sessions = new Map<string, Promise<KeptToken>>();
+
+interface AppFrameProps {
   app: InstalledApp;
   location: AppLocation;
   /** The page loaded: the location's own unless a dialog opens another. */
@@ -65,7 +62,27 @@ export function AppFrame(props: {
     entryData?: () => JsonObject;
   };
   class?: string;
-}) {
+}
+
+/**
+ * One app frame (docs/APPS.md): a sandboxed iframe on the app's origin, the handshake, and every
+ * request the app makes, checked by `@zelto/app-sdk/host` (method, params and scopes) before
+ * a handler runs, and gets the entry's data only with the `content:read` scope. Toasts, pickers,
+ * navigation and API sessions work everywhere, dialogs everywhere but in table cells;
+ * `handlers` adds what the location offers (a field's value, the open entry…). `watch` pushes
+ * changes to the app as events.
+ */
+export function AppFrame(props: AppFrameProps) {
+  const workspace = useWorkspace();
+  // An app keeps its token and scopes: when the person's access changes, it loads again.
+  return (
+    <Show when={accessKey(workspace())} keyed>
+      <LoadedFrame {...props} />
+    </Show>
+  );
+}
+
+function LoadedFrame(props: AppFrameProps) {
   const workspace = useWorkspace();
   const navigate = useNavigate();
   const startSession = useConvexMutation(api.apps.startSession);
@@ -82,11 +99,14 @@ export function AppFrame(props: {
 
   const session = async () => {
     const environmentId = workspace().environment._id;
+    const access = accessKey(workspace());
     const key = `${props.app._id}:${environmentId}`;
     const cached = sessions.get(key);
     const current = cached ? await cached.catch(() => null) : null;
-    if (current && current.expiresAt - 120_000 > Date.now()) return current;
-    const started = startSession({ installationId: props.app._id, environmentId });
+    if (current && isUsable(current, access, 120_000)) return current;
+    const started = startSession({ installationId: props.app._id, environmentId }).then(
+      (session) => ({ ...session, access }),
+    );
     sessions.set(key, started);
     try {
       return await started;
@@ -102,13 +122,18 @@ export function AppFrame(props: {
       return null;
     },
     "toast.show": ({ message, description, tone }) => {
-      toast(message, {
+      // The toast says whose it is: the app wrote the rest.
+      toast(t("appFrame.toastFrom", { name: props.app.manifest.name, message }), {
         ...(description ? { description } : {}),
         type: tone === "error" ? "error" : tone === "success" ? "success" : "info",
       });
       return null;
     },
     "dialog.open": async ({ path, title, size, params }) => {
+      // A list has a frame per row, which nobody opened: a cell only shows its value.
+      if (props.location.type === "fieldCell") {
+        throw new HostError("UNSUPPORTED", t("appFrame.tableCellsCantOpenDialogs"));
+      }
       const context = props.context?.() ?? {};
       const result = await openAppDialog({
         app: props.app,

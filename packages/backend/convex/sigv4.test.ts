@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { objectUrl, signingKey, signRequest } from "./lib/sigv4";
+import { objectUrl, putObject, signingKey, signRequest } from "./lib/sigv4";
 
 const hex = (bytes: ArrayBuffer) =>
   Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -91,6 +91,46 @@ describe("SigV4", () => {
     expect(headers.authorization).toBe(
       "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class, Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd",
     );
+  });
+
+  it("hands the signed PUT to the caller's send, and reads its answer", async () => {
+    const target = {
+      endpoint: "https://s3.example.com",
+      region: "auto",
+      bucket: "exports",
+      pathStyle: true,
+      credentials: s3.credentials,
+    };
+    const body = new TextEncoder().encode("{}\n").buffer;
+    const sent: Parameters<Parameters<typeof putObject>[0]>[] = [];
+    const put = (status: number, text = "") =>
+      putObject(
+        async (...request) => {
+          sent.push(request);
+          return { status, text };
+        },
+        target,
+        "a/b.json",
+        body,
+        "application/json",
+      );
+    await put(200);
+    const [url, init] = sent[0] ?? [];
+    expect(url).toBe("https://s3.example.com/exports/a/b.json");
+    expect(init).toMatchObject({ method: "PUT", body });
+    // Everything signed is sent, but Host, which the HTTP client takes from the URL.
+    const signed = /SignedHeaders=([^,]+)/.exec(init?.headers.authorization ?? "")?.[1]?.split(";");
+    expect(signed).toEqual(["content-type", "host", "x-amz-content-sha256", "x-amz-date"]);
+    expect(Object.keys(init?.headers ?? {}).sort()).toEqual([
+      "authorization",
+      "content-type",
+      "x-amz-content-sha256",
+      "x-amz-date",
+    ]);
+    await expect(
+      put(403, "<Error><Code>AccessDenied</Code><Message>No</Message></Error>"),
+    ).rejects.toThrow("Storage answered 403 AccessDenied: No");
+    await expect(put(307)).rejects.toThrow("Storage answered 307");
   });
 
   it("builds path-style and virtual-hosted object URLs", () => {

@@ -4,6 +4,9 @@
 # needs @zelto/cli as a dev dependency (the action runs `npx --no-install zelto`).
 # See docs/MIGRATIONS.md.
 #
+# The example names actions by version tag to stay readable; pin each one to a full commit SHA in
+# your copy, with the version in a comment, since the jobs hold your token.
+#
 # Pull requests that touch the config or the migrations get the plan as a comment (one comment,
 # updated on every push). Merging to main applies the config and runs the new migrations.
 name: Zelto

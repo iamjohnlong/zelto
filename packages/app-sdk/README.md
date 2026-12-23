@@ -27,6 +27,9 @@ sdk.autoResize(); // keeps the frame as tall as the page
 sdk.field?.value();
 await sdk.field?.setValue(4); // the editor autosaves the draft
 sdk.on("field.value", ({ value }) => render(value));
+
+// The open entry's data; undefined without the content:read scope
+sdk.entry?.data();
 ```
 
 ## Documentation

@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { changeSchema, errorCode, field, newBackend, postModel, setupProject } from "../test/setup";
+import {
+  addMember,
+  changeSchema,
+  errorCode,
+  field,
+  newBackend,
+  postModel,
+  setupProject,
+} from "../test/setup";
 import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -77,6 +86,80 @@ describe("asset library", () => {
     await owner.mutation(api.assets.remove, { assetId: first.assetId });
     expect(await owner.query(api.assets.get, { assetId: first.assetId })).toBeNull();
     expect(await t.run((ctx) => ctx.db.system.query("_storage").collect())).toHaveLength(0);
+  });
+
+  it("returns the same asset, with its file, when an upload is committed twice", async () => {
+    const { t, owner, environmentId } = await setup();
+    const storageId = await t.run((ctx) =>
+      ctx.storage.store(new Blob(["notes"], { type: "text/plain" })),
+    );
+    const args = { environmentId, storageId, fileName: "notes.txt" };
+    const first = await owner.mutation(api.assets.create, args);
+    expect(await owner.mutation(api.assets.create, args)).toEqual({
+      assetId: first.assetId,
+      duplicate: true,
+    });
+    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null)).toBe(true);
+  });
+
+  it("takes only uploads nothing uses: no other project's file, no theme's", async () => {
+    const { t, owner, upload } = await setup();
+    const { assetId } = await upload(new TextEncoder().encode("ours"), "text/plain", "ours.txt");
+    const asset = await t.run((ctx) => ctx.db.get(assetId));
+    const logo = await t.run((ctx) => ctx.storage.store(new Blob([png()], { type: "image/png" })));
+    await owner.mutation(api.branding.update, {
+      productName: null,
+      accentColor: null,
+      logoStorageId: logo,
+      faviconStorageId: null,
+    });
+    const otherId = await owner.mutation(api.projects.create, { name: "Other", slug: "other" });
+    const [other] = await owner.query(api.environments.listByProject, { projectId: otherId });
+    if (!other || !asset?.storageId) throw new Error("the fixtures are incomplete");
+    const editor = await addMember(t, otherId, "other-editor", "editor");
+    const store = (text: string) =>
+      t.run((ctx) => ctx.storage.store(new Blob([text], { type: "text/plain" })));
+    const theirs = await editor.mutation(api.assets.create, {
+      environmentId: other._id,
+      storageId: await store("theirs"),
+      fileName: "theirs.txt",
+    });
+    // Holds the same bytes as the other project's file, so it would count as its duplicate.
+    await editor.mutation(api.assets.create, {
+      environmentId: other._id,
+      storageId: await store("ours"),
+      fileName: "same.txt",
+    });
+    const exists = (id: Id<"_storage">) =>
+      t.run(async (ctx) => (await ctx.db.system.get(id)) !== null);
+    for (const storageId of [asset.storageId, logo]) {
+      const args = { storageId, fileName: "taken.txt" };
+      expect(
+        await errorCode(editor.mutation(api.assets.create, { ...args, environmentId: other._id })),
+      ).toBe("CONFLICT");
+      expect(
+        await errorCode(
+          editor.mutation(api.assets.replaceFile, { ...args, assetId: theirs.assetId }),
+        ),
+      ).toBe("CONFLICT");
+      expect(await exists(storageId)).toBe(true);
+    }
+    // A fresh upload replaces the file; the one it replaced can't be claimed back by id.
+    const before = await t.run((ctx) => ctx.db.get(theirs.assetId));
+    await editor.mutation(api.assets.replaceFile, {
+      assetId: theirs.assetId,
+      storageId: await store("theirs, revised"),
+    });
+    if (!before?.storageId) throw new Error("the asset has no file");
+    expect(
+      await errorCode(
+        editor.mutation(api.assets.replaceFile, {
+          assetId: theirs.assetId,
+          storageId: before.storageId,
+        }),
+      ),
+    ).toBe("CONFLICT");
+    expect(await exists(before.storageId)).toBe(true);
   });
 
   it("checks asset fields' file types and serves assets through GraphQL", async () => {

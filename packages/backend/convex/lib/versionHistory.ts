@@ -154,18 +154,20 @@ export async function loadVersion(
     .take(MAX_VERSION_ROWS);
   const neutral = rows.find((row) => row.revision === revision && row.locale === NEUTRAL_LOCALE);
   if (!neutral || !stages.includes(neutral.stage)) return null;
-  const locale = scope.chain[0] ?? NEUTRAL_LOCALE;
-  const data = versionData(scope, model, neutral, rows, scope.chain);
   const { guard } = scope;
-  if (
-    guard &&
-    !guard.allows("readVersions", { modelId: model.id, locale, stage: neutral.stage, data })
-  ) {
+  const { stage } = neutral;
+  const dataIn = (chain: readonly string[]) => versionData(scope, model, neutral, rows, chain);
+  const chain = guard
+    ? guard.readableChain("readVersions", scope.chain, { modelId: model.id, stage }, dataIn)
+    : scope.chain;
+  const locale = chain[0] ?? NEUTRAL_LOCALE;
+  const data = dataIn(chain);
+  if (guard && !guard.allows("readVersions", { modelId: model.id, locale, stage, data })) {
     return null;
   }
   return {
     revision,
-    stage: neutral.stage,
+    stage,
     locales: rows
       .filter((row) => row.revision === revision && row.locale !== NEUTRAL_LOCALE)
       .map((row) => row.locale),

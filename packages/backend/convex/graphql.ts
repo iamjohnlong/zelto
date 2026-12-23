@@ -23,6 +23,7 @@ import { type RemoteNeeds, remoteArgs, remoteNeedsV } from "./lib/remoteCalls";
 import { LIVE_UNAVAILABLE, remoteContextFor } from "./lib/remoteContent";
 import { loadSnapshot } from "./lib/snapshot";
 import { createSourceMaps, type SourceMapRequest } from "./lib/stega";
+import { liveRefusal } from "./lib/tokenIp";
 import { TOKEN_ACTOR } from "./lib/webhooks";
 
 /**
@@ -147,7 +148,7 @@ async function run(
   const snapshot = await loadSnapshot(ctx, environment._id);
   const guard = access.principal
     ? await contentGuard(ctx, { environment, principal: access.principal, snapshot })
-    : undefined;
+    : null;
   // Remote sources (docs/REMOTE-CONTENT.md): their types are part of the schema; their data is
   // fetched only by the HTTP endpoint's action, which runs the request again with the results.
   const remote = await remoteContextFor(
@@ -199,7 +200,7 @@ async function run(
       ...(writer ? { writer } : {}),
       views,
       delivery,
-      ...(guard ? { guard } : {}),
+      guard,
       remote,
       ...(sourceMaps ? { sourceMaps } : {}),
       ...(headerLocales.length > 0 ? { locales: headerLocales } : {}),
@@ -207,8 +208,14 @@ async function run(
   });
   const status = result.data === undefined && result.errors ? 400 : 200;
   const body = JSON.stringify(
-    sourceMaps?.map
-      ? { ...result, extensions: { ...result.extensions, zeltoSourceMap: sourceMaps.map } }
+    sourceMaps
+      ? {
+          ...result,
+          ...(result.data ? { data: sourceMaps.clean(result.data) } : {}),
+          ...(sourceMaps.map
+            ? { extensions: { ...result.extensions, zeltoSourceMap: sourceMaps.map } }
+            : {}),
+        }
       : result,
   );
   // Errors (remote ones included) may be passing: such a response is never stored.
@@ -425,14 +432,8 @@ export const live = query({
   handler: async (ctx, { token: secret, stega, sourceMap, ...request }) => {
     const auth = await tokenEnvironment(ctx, secret);
     if ("status" in auth) return auth.body;
-    // IP allowlists (lib/tokenIp.ts): queries can't see the client's address, so a restricted
-    // token can't subscribe; it fails closed rather than skip the check.
-    if (auth.token.ipAllowlist?.length) {
-      return errorBody(
-        "This token is limited to some IP addresses, which live queries can't check: use the HTTP API",
-        "IP_NOT_ALLOWED",
-      );
-    }
+    const refused = liveRefusal(auth.token);
+    if (refused) return errorBody(refused.message, refused.code);
     const access = { ...tokenAccess(auth.token), sourceMaps: { stega, sourceMap } };
     return (await run(ctx, auth.environment, access, request)).body;
   },

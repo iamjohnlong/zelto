@@ -11,6 +11,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { audit } from "./audit";
+import { assertUnrestricted } from "./contentRules";
 import { assertValidatorsExist } from "./customValidators";
 import { cacheTag, enqueuePurge } from "./delivery";
 import { fail } from "./errors";
@@ -75,6 +76,8 @@ export async function proposeChangeset(
 /**
  * Applies a draft changeset. Refused when the schema moved on since it was proposed, or when it
  * is destructive and not confirmed. Data clean-up runs afterwards in batched internal mutations.
+ * Content rules and field access are defined by the schema, so a role they limit can propose
+ * changes but not apply them.
  */
 export async function applyChangeset(
   ctx: MutationCtx,
@@ -86,6 +89,7 @@ export async function applyChangeset(
   },
 ): Promise<{ schemaVersion: number }> {
   const { changeset, environment, userId, confirmDestructive } = args;
+  await assertUnrestricted(ctx, environment.projectId, userId, "change the schema");
   if (changeset.status !== "draft")
     fail("CONFLICT", `The changeset is already ${changeset.status}`);
   if (environment.schemaVersion !== changeset.baseSchemaVersion) {

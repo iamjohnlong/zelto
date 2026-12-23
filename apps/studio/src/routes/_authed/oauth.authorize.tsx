@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { useQuery } from "@tanstack/solid-query";
 import { createFileRoute } from "@tanstack/solid-router";
 import { Field, FieldLabel } from "@ui-sdk/solid/field";
@@ -22,6 +23,7 @@ import { Trans } from "~/i18n/Trans";
 import { DEFAULT_PRODUCT_NAME, productName } from "~/lib/branding";
 import { api, type Id } from "~/lib/convex";
 import { toAppError } from "~/lib/errors";
+import { returnAddress } from "~/lib/returnAddress";
 
 /**
  * The MCP OAuth consent page (AI-04, docs/MCP.md): the deployment's `/oauth/authorize` sends
@@ -87,6 +89,7 @@ function ConsentPage() {
     clientName: string;
     clientUri: string | null;
     verifiedDomain: string | null;
+    redirectUri: string;
   } | null>(null);
   const [problem, setProblem] = createSignal<string | null>(null);
   createEffect(
@@ -171,8 +174,53 @@ function ConsentPage() {
   );
 }
 
+/** Where the access goes once it's allowed: the address the app asked to return to. */
+function ReturnsTo(props: { redirectUri: string }) {
+  const address = () => returnAddress(props.redirectUri);
+  const strong = (children: JSX.Element) => (
+    <strong class="font-semibold wrap-anywhere">{children}</strong>
+  );
+  const website = () => {
+    const target = address();
+    return target.kind === "website" ? target.host : null;
+  };
+  const scheme = () => {
+    const target = address();
+    return target.kind === "scheme" ? target.scheme : null;
+  };
+  return (
+    <Switch
+      fallback={<Trans message="oauthAuthorize.accessGoesToThisComputer" tags={{ strong }} />}
+    >
+      <Match when={website()}>
+        {(host) => (
+          <Trans
+            message="oauthAuthorize.accessGoesTo"
+            values={{ host: host() }}
+            tags={{ strong }}
+          />
+        )}
+      </Match>
+      <Match when={scheme()}>
+        {(value) => (
+          <Trans
+            message="oauthAuthorize.accessGoesToTheAppThatOpens"
+            values={{ scheme: value() }}
+            tags={{ strong }}
+          />
+        )}
+      </Match>
+    </Switch>
+  );
+}
+
 function ConsentForm(props: {
-  client: { clientName: string; clientUri: string | null; verifiedDomain: string | null };
+  client: {
+    clientName: string;
+    clientUri: string | null;
+    verifiedDomain: string | null;
+    redirectUri: string;
+  };
 }) {
   const search = Route.useSearch();
   const options = useQuery(() => convexQuery(api.oauth.consentOptions, {}));
@@ -279,6 +327,9 @@ function ConsentForm(props: {
               </>
             )}
           </Show>
+        </p>
+        <p class="text-sm">
+          <ReturnsTo redirectUri={props.client.redirectUri} />
         </p>
       </div>
       <Show

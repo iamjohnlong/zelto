@@ -59,6 +59,33 @@ describe("stega", () => {
     expect(encodeSource("2026-12-08", ref)).toBe("2026-12-08");
   });
 
+  it("replaces stega the text already carries with its own", () => {
+    const other = { ...ref, studio: "https://other.example" };
+    const typed = `${encodeSource("One", other)} two${encodeSource(" three", other)}`;
+    const encoded = encodeSource(typed, ref);
+    expect(decodeSources(encoded)).toEqual([ref]);
+    expect(clean(encoded)).toBe("One two three");
+    // Also where no source is added.
+    const { encoded: marker } = split(typed);
+    expect(encodeSource(marker, ref)).toBe("");
+    expect(encodeSource(`https://example.com/a${marker}`, ref)).toBe("https://example.com/a");
+    // Emoji joined by a zero-width character stay whole.
+    expect(clean(encodeSource("👩‍👩‍👧 family", ref))).toBe("👩‍👩‍👧 family");
+  });
+
+  it("skips invisible characters that aren't stega", () => {
+    const stray = "a\u200b\u200b\u200b\u200b\u200bb";
+    expect(decodeSources(stray)).toEqual([]);
+    expect(decodeSources(`${stray} ${encodeSource("Title", ref)}`)).toEqual([ref]);
+  });
+
+  it("reads only web addresses as Studio URLs", () => {
+    const { href } = new URL(sourceHref(ref));
+    expect(parseSourceHref(href)).toEqual(ref);
+    expect(parseSourceHref(href.replace("https:", "app:"))).toBeNull();
+    expect(parseSourceHref(href.replace("/demo/", "/%zz/"))).toBeNull();
+  });
+
   it("ignores other tools' payloads and text without stega", () => {
     expect(hasStega("plain")).toBe(false);
     const foreign = vercelStegaCombine("y", { origin: "sanity.io", href: sourceHref(ref) });

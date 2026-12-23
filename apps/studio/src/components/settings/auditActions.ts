@@ -456,10 +456,12 @@ export const ACTIONS: Record<string, { label: string; describe: (details: Detail
       return t("auditSection.releaseEntryRemoved");
     },
     describe: (d) =>
-      t("auditSection.removedADeletedEntryFromThe", {
-        name: quoted(d.name),
-        value: d.reason ? ` (${text(d.reason)})` : "",
-      }),
+      d.reason
+        ? t("auditSection.removedADeletedEntryFromThe", {
+            name: quoted(d.name),
+            value: ` (${text(d.reason)})`,
+          })
+        : t("auditSection.removedAnEntryFromTheRelease", { name: quoted(d.name) }),
   },
   // Content freeze and find & replace
   "freeze.create": {

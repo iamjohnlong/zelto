@@ -4,7 +4,7 @@
 
 ## Setup
 
-1. In the Studio, under **Settings → API tokens**, create a token for the environment. Give it **Change the schema (for the CLI)** to apply schema changes, **Change settings (for the CLI)** to apply settings, and **Edit custom roles (for the CLI)** to apply roles. Reading the schema needs no write permission; reading settings needs settings:read (which settings:write includes).
+1. In the Studio, under **Settings → API tokens**, create a token for the environment. Give it **Change the schema (for the CLI)** to apply schema changes, **Change settings (for the CLI)** to apply settings, and **Edit custom roles (for the CLI)** to apply roles. Reading the schema needs no write permission; reading settings needs settings:read (which settings:write includes). A token that follows a role with [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up) can't apply schema changes or custom validators.
 2. Point the CLI at the deployment's HTTP actions URL (the same one the Content API uses) and the token:
 
 ```sh
@@ -361,8 +361,9 @@ export default defineConfig({
 | `previewUrls` | `id` (written by `pull`), else model and name | Templates use the same placeholders as the Studio.                                                                                                                                                               |
 | `validators`  | `id` (written by `pull`), else name           | [Custom validators](./CUSTOM-VALIDATORS.md). `runOn` defaults to both. A field names them in `validations.custom`, by id or by name, including ones the same config creates. Changing them needs `schema:write`. |
 
-- **`prune`** deletes what a section doesn't declare: `prune: { stages: true, webhooks: true }`. Deletions show as `-` lines and need confirmation, like destructive schema changes. System stages and system roles are never pruned.
+- **`prune`** deletes what a section doesn't declare: `prune: { stages: true, webhooks: true }`. Deletions show as `-` lines and need confirmation, like destructive schema changes. A stage that holds entries also takes a token with `content:publish` that reads the stage and isn't limited to some content. System stages and system roles are never pruned.
 - **Webhook secrets.** With `secretEnv`, `plan` compares the variable's value with the live secret (by hash) and `apply` sets it when it differs. When the variable isn't set, `plan` says it couldn't check, and `apply` refuses.
+- **Webhook headers.** Custom headers aren't in the config; `apply` keeps them. Their values go only to the address they were saved for, so `apply` refuses to move the `url` of a webhook with custom headers to another scheme, host or port: change it in the Studio, where you enter the values again.
 - A workflow can name a role the same config creates: changes run in dependency order (stages, locales, roles, webhooks, workflows, preview URLs, then deletions).
 - New and changed validators are applied before the schema, so fields can name them; removing one comes last, after the schema stops naming it.
 - Content migrations, and running all of this from GitHub Actions, are in [MIGRATIONS.md](./MIGRATIONS.md).

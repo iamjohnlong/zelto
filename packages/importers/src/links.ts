@@ -1,4 +1,9 @@
-import type { ModelDef, RichTextNode, SchemaSnapshot } from "@zelto/core";
+import {
+  type ModelDef,
+  mapRichTextComponents,
+  type RichTextNode,
+  type SchemaSnapshot,
+} from "@zelto/core";
 import type { DocumentData } from "./bundle";
 import { isRecord } from "./guards";
 
@@ -10,22 +15,37 @@ export interface LinkMaps {
   term?(id: string): string | undefined;
 }
 
-function mapRichText(node: RichTextNode, entry: LinkMaps["entry"]): RichTextNode | undefined {
-  if (node.type === "embed") {
-    const id = typeof node.attrs?.entryId === "string" ? entry(node.attrs.entryId) : undefined;
-    return id ? { ...node, attrs: { ...node.attrs, entryId: id } } : undefined;
+/** The entries and assets a rich text node embeds, mapped; undefined for an embed of neither. */
+function mapEmbeds(node: RichTextNode, maps: LinkMaps): RichTextNode | undefined {
+  if (node.type === "embed" || node.type === "assetEmbed") {
+    const [key, map] =
+      node.type === "embed"
+        ? (["entryId", maps.entry] as const)
+        : (["assetId", maps.asset] as const);
+    const current = node.attrs?.[key];
+    const id = typeof current === "string" ? map(current) : undefined;
+    return id ? { ...node, attrs: { ...node.attrs, [key]: id } } : undefined;
   }
   if (!node.content) return node;
-  return {
-    ...node,
-    content: node.content.flatMap((child) => mapRichText(child, entry) ?? []),
-  };
+  return { ...node, content: node.content.flatMap((child) => mapEmbeds(child, maps) ?? []) };
+}
+
+/** A component item's data with its links mapped, by the component its apiId names. */
+function mapItemData(
+  item: { component: string; data: DocumentData },
+  snapshot: SchemaSnapshot,
+  maps: LinkMaps,
+): DocumentData {
+  const component = snapshot.models.find(
+    (candidate) => candidate.kind === "component" && candidate.apiId === item.component,
+  );
+  return component ? mapLinks(component, snapshot, item.data, maps) : item.data;
 }
 
 /**
- * Document data (keyed by apiId, as in bundles) with every reference, rich text embed and asset
- * id mapped through `maps`, inside components too. Links that map to nothing are dropped: a
- * single reference is left out, a list loses the item, an embed its node.
+ * Document data (keyed by apiId, as in bundles) with every reference, asset and rich text embed
+ * mapped through `maps`, inside components too, in fields or in rich text. Links that map to
+ * nothing are dropped: a single reference is left out, a list loses the item, an embed its node.
  */
 export function mapLinks(
   model: ModelDef,
@@ -50,18 +70,21 @@ export function mapLinks(
           return typeof item === "string" && maps.term ? maps.term(item) : item;
         case "richText":
           return isRecord(item) && typeof item.type === "string"
-            ? mapRichText(item as unknown as RichTextNode, maps.entry)
+            ? mapRichTextComponents(
+                mapEmbeds(item as unknown as RichTextNode, maps),
+                (embedded) => ({
+                  ...embedded,
+                  data: mapItemData(embedded, snapshot, maps),
+                }),
+              )
             : item;
         case "component": {
-          if (!isRecord(item) || typeof item.component !== "string" || !isRecord(item.data))
+          if (!isRecord(item) || typeof item.component !== "string" || !isRecord(item.data)) {
             return item;
-          const component = snapshot.models.find(
-            (candidate) => candidate.kind === "component" && candidate.apiId === item.component,
-          );
+          }
+          const { component, data: inner } = item;
           // `{ ...item }` keeps the item's id (docs/LOCALIZATION.md).
-          return component
-            ? { ...item, data: mapLinks(component, snapshot, item.data, maps) }
-            : item;
+          return { ...item, data: mapItemData({ component, data: inner }, snapshot, maps) };
         }
         default:
           return item;

@@ -1,9 +1,10 @@
 import { ConvexError } from "convex/values";
+import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { runStepAgents } from "./agentRuns";
 import { audit } from "./audit";
-import { assertContentAccess } from "./contentRules";
+import { actorGuard, assertContentAccess } from "./contentRules";
 import { describeEntry, localeChain } from "./entryView";
 import { DRAFT, modelById, publishEntry } from "./entryWrites";
 import { fail } from "./errors";
@@ -123,6 +124,7 @@ export async function moveEntryToStep(
     snapshot,
     stage: DRAFT,
     chain: localeChain(environment, contentLocale),
+    guard: null,
   });
   // Content permissions (lib/contentRules.ts): conditions see the draft in the moved locale
   // (the default locale when the entry moves as a whole).
@@ -186,7 +188,7 @@ export async function moveEntryToStep(
       locales: publishLocales,
     });
   }
-  await ctx.db.insert("entryTransitions", {
+  const transitionId = await ctx.db.insert("entryTransitions", {
     projectId: environment.projectId,
     environmentId: environment._id,
     entryId: entry._id,
@@ -234,25 +236,65 @@ export async function moveEntryToStep(
   // Content agents: a step can run agents on entries entering it (lib/agentRuns.ts).
   await runStepAgents(ctx, { entry, environment, step: target, actorId });
 
-  // Tell whoever acts on the entry in its new step.
+  // Many people may act on it next: they're told in a transaction of its own (`notifyMove`).
+  await ctx.scheduler.runAfter(0, internal.workflows.notifyMove, { transitionId });
+  return { from: from.apiId, to: target.apiId, publishedTo: target.publishStages };
+}
+
+/** Tells whoever acts on the entry next that it moved; nobody when it's gone or moved on since. */
+export async function notifyMove(
+  ctx: MutationCtx,
+  transition: Doc<"entryTransitions">,
+): Promise<void> {
+  const { actorId, comment } = transition;
+  const locale = transition.locale ?? null;
+  const [entry, environment, workflow] = await Promise.all([
+    ctx.db.get(transition.entryId),
+    ctx.db.get(transition.environmentId),
+    ctx.db.get(transition.workflowId),
+  ]);
+  if (!entry || !environment || !workflow) return;
+  const target = await entryStep(ctx, workflow, entry, locale);
+  if (target.id !== transition.toStepId) return;
+  const snapshot = await loadSnapshot(ctx, environment._id);
+  const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
+  if (!model) return;
+  const contentLocale = locale ?? environment.defaultLocale;
+  const draft = await describeEntry(ctx, {
+    entry,
+    snapshot,
+    stage: DRAFT,
+    chain: localeChain(environment, contentLocale),
+    guard: null,
+  });
   const titleField = model.fields.find((field) => field.id === model.titleFieldId);
   const titleValue = titleField ? draft?.data[titleField.apiId] : undefined;
-  const title = typeof titleValue === "string" && titleValue ? `“${titleValue}”` : "an entry";
-  const message = `Moved ${title}${locale ? ` (${locale})` : ""} to ${target.name}${comment ? `: ${comment}` : ""}`;
   const recipients = (await membersActingOn(ctx, workflow, target, locale)).filter(
     (userId) => userId !== actorId,
   );
   for (const userId of recipients.slice(0, MAX_NOTIFIED)) {
+    // The title only for who can read it: in this locale, with the field not hidden from them.
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const readable =
+      draft && titleField
+        ? guard.allows("read", {
+            modelId: model.id,
+            locale: contentLocale,
+            stage: DRAFT,
+            data: draft.data,
+          }) && guard.fields(model.id)[titleField.apiId] !== "hidden"
+        : false;
+    const title =
+      readable && typeof titleValue === "string" && titleValue ? `“${titleValue}”` : "an entry";
     await notify(ctx, {
       userId,
       projectId: environment.projectId,
       kind: "workflow",
       entryId: entry._id,
-      message,
+      message: `Moved ${title}${locale ? ` (${locale})` : ""} to ${target.name}${comment ? `: ${comment}` : ""}`,
       actorId,
     });
   }
-  return { from: from.apiId, to: target.apiId, publishedTo: target.publishStages };
 }
 
 /** One locale's move, or the entry's when its workflow moves entries as a whole. */

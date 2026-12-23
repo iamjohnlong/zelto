@@ -32,7 +32,13 @@ import { loadConfig, loadMigration } from "./load";
 import { httpMigrationApi, runMigration } from "./migrate";
 import { keptConfig } from "./pullKeep";
 import { runLint, runSchema, SCHEMA_USAGE } from "./schemaTools";
-import { planSettings, settingsToConfig, validatorIdsOf, withValidatorIds } from "./settings";
+import {
+  hasShortUrl,
+  planSettings,
+  settingsToConfig,
+  validatorIdsOf,
+  withValidatorIds,
+} from "./settings";
 import { remoteOf, runExport, runImport, TRANSFER_USAGE } from "./transfer";
 import { runTranslations, TRANSLATIONS_USAGE } from "./translations";
 import { runTypegen, TYPEGEN_USAGE } from "./typegen";
@@ -146,11 +152,15 @@ async function configCommand(command: "pull" | "plan" | "apply", argv: string[])
     const settings = await settingsOrNull(remote);
     // --force replaces what pull writes (the schema, and settings when it read them) and keeps
     // the rest of the file, like `typegen`, `prune`, or settings this token can't read.
+    const withoutWebhooks = settings?.settings.webhooks.some(hasShortUrl) ?? false;
+    const written = settings
+      ? SETTINGS_KEYS.filter((key) => key !== "webhooks" || !withoutWebhooks)
+      : [];
     const kept = existsSync(configPath)
       ? await keptConfig(
           values.config,
           await readFile(configPath, "utf8"),
-          new Set(["models", "enumerations", "taxonomies", ...(settings ? SETTINGS_KEYS : [])]),
+          new Set(["models", "enumerations", "taxonomies", ...written]),
         )
       : undefined;
     await writeFile(
@@ -162,6 +172,11 @@ async function configCommand(command: "pull" | "plan" | "apply", argv: string[])
     );
     if (!settings)
       console.log("The token can't read settings (settings:read), so they're left out.");
+    if (withoutWebhooks) {
+      console.log(
+        "The token can't see webhooks' full URLs (settings:write), so webhooks are left out.",
+      );
+    }
     return 0;
   }
 

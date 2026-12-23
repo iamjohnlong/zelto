@@ -1,8 +1,9 @@
 import type { ModelDef } from "@zelto/core";
-import { renderJsonTemplate, renderTemplate } from "@zelto/core";
+import { blockedHostReason, renderJsonTemplate, renderTemplate } from "@zelto/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addMember,
+  addRoleMember,
   type Backend,
   changeSchema,
   directOutbound,
@@ -11,10 +12,10 @@ import {
   newBackend,
   setupProject,
 } from "../test/setup";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { callUrl, renderCall } from "./lib/remoteCalls";
-import { blockedHostReason, checkRemoteUrl, safeFetch } from "./lib/remoteFetch";
+import { checkRemoteUrl, safeFetch } from "./lib/remoteFetch";
 import { parseSdl } from "./lib/remoteSdl";
 
 const SDL = `type Item {
@@ -71,6 +72,7 @@ async function setupRemote(t: Backend) {
   });
   await owner.mutation(api.remoteSources.update, {
     id: sourceRowId,
+    secrets: { apiKey: "sk_test_supersecret_1234" },
     settings: {
       name: "Shop",
       kind: "rest",
@@ -275,6 +277,148 @@ describe("remote source settings", () => {
   });
 });
 
+describe("remote source secrets and requests", () => {
+  /** A source with an OAuth client secret, and what its token endpoint and API received. */
+  async function setupOauth() {
+    const t = newBackend();
+    const { owner, environmentId } = await setupProject(t);
+    const seen: { url: string; authorization: string | null }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
+      seen.push({ url, authorization: new Headers(init.headers).get("Authorization") });
+      return Response.json(url.includes("/token") ? { access_token: "tok_123" } : {});
+    });
+    const id = await owner.mutation(api.remoteSources.create, { environmentId, kind: "rest" });
+    await owner.mutation(api.remoteSources.setSecret, { id, name: "client", value: "hush-hush" });
+    const blank = (await owner.query(api.remoteSources.get, { id })).settings;
+    const settings = {
+      ...blank,
+      url: "https://api.shop.example/v1",
+      auth: {
+        kind: "clientCredentials" as const,
+        tokenUrl: "https://login.shop.example/token",
+        clientId: "zelto",
+        clientSecret: "client",
+      },
+    };
+    await owner.mutation(api.remoteSources.update, {
+      id,
+      settings,
+      secrets: { client: "hush-hush" },
+    });
+    const test = () =>
+      owner.action(api.remoteSources.testRequest, { id, request: { path: "items" } });
+    const hasToken = () => t.run(async (ctx) => (await ctx.db.get(id))?.accessToken !== undefined);
+    return { t, owner, id, settings, seen, test, hasToken };
+  }
+
+  it("keeps secrets on the origins they were saved for, and asks for them again on others", async () => {
+    const { owner, id, settings, seen, test, hasToken } = await setupOauth();
+    const update = (patch: Partial<typeof settings>, secrets?: Record<string, string>) =>
+      owner.mutation(api.remoteSources.update, {
+        id,
+        settings: { ...settings, ...patch },
+        ...(secrets ? { secrets } : {}),
+      });
+    const auth = (patch: Partial<(typeof settings)["auth"]>) => ({
+      auth: { ...settings.auth, ...patch },
+    });
+
+    await update({ url: "https://api.shop.example/v2" });
+    await update(auth({ tokenUrl: "https://login.shop.example/v2/token" }));
+    const refused = { data: { code: "VALIDATION_FAILED", details: { field: "secrets" } } };
+    await expect(update({ url: "https://elsewhere.example/v1" })).rejects.toMatchObject(refused);
+    await expect(update({ url: "http://api.shop.example/v1" })).rejects.toMatchObject(refused);
+    await expect(
+      update(auth({ tokenUrl: "https://elsewhere.example/token" })),
+    ).rejects.toMatchObject(refused);
+    // Only values of secrets the source has.
+    await expect(update({}, { other: "x" })).rejects.toMatchObject(refused);
+    expect(seen).toEqual([]);
+
+    await update({ url: "https://elsewhere.example/v1" }, { client: "new-secret" });
+    expect((await test()).outcome.ok).toBe(true);
+    expect(seen).toEqual([
+      {
+        url: "https://login.shop.example/token",
+        authorization: `Basic ${btoa("zelto:new-secret")}`,
+      },
+      { url: "https://elsewhere.example/v1/items", authorization: "Bearer tok_123" },
+    ]);
+    expect(await hasToken()).toBe(true);
+  });
+
+  it("drops the access token when the URL, the OAuth settings or a secret change", async () => {
+    const { t, owner, id, settings, test, hasToken } = await setupOauth();
+    const changes: { settings: typeof settings; secrets?: Record<string, string> }[] = [
+      { settings: { ...settings, url: "https://api.shop.example/v2" } },
+      { settings: { ...settings, auth: { ...settings.auth, clientId: "other" } } },
+      { settings, secrets: { client: "rotated" } },
+    ];
+    for (const change of changes) {
+      await owner.mutation(api.remoteSources.update, { id, settings });
+      await test();
+      expect(await hasToken()).toBe(true);
+      await owner.mutation(api.remoteSources.update, { id, ...change });
+      expect(await hasToken()).toBe(false);
+    }
+    // Another setting leaves it.
+    await owner.mutation(api.remoteSources.update, { id, settings });
+    await test();
+    await owner.mutation(api.remoteSources.update, { id, settings: { ...settings, debug: true } });
+    expect(await hasToken()).toBe(true);
+
+    // One fetched with settings that changed meanwhile isn't kept.
+    await owner.mutation(api.remoteSources.setSecret, { id, name: "client", value: "again" });
+    await t.mutation(internal.remoteSources.storeAccessToken, {
+      sourceRowId: id,
+      sourceUpdatedAt: 1,
+      sealed: "v1.x.y",
+      expiresAt: Date.now() + 3_600_000,
+    });
+    expect(await hasToken()).toBe(false);
+  });
+
+  it("refuses the headers Zelto sets itself", async () => {
+    const { owner, id, settings } = await setupOauth();
+    const update = (name: string) =>
+      owner.mutation(api.remoteSources.update, {
+        id,
+        settings: { ...settings, headers: [{ name, value: "x" }] },
+      });
+    for (const name of ["Host", "content-length", "Transfer-Encoding", "Connection"]) {
+      expect(await errorCode(update(name)), name).toBe("VALIDATION_FAILED");
+    }
+    await update("X-Api-Version");
+  });
+
+  it("refuses values that would change a path's structure", () => {
+    const path = (template: string, vars: Record<string, unknown>) =>
+      renderCall({ sourceId: "rsc_x", kind: "rest" }, { path: template }, vars).path;
+    for (const id of [".", "..", "a/../b", "..\\b"]) {
+      expect(() => path("customers/{{id}}/notes", { id }), id).toThrow(/"\.\."/);
+    }
+    expect(() => path("items/.{{id}}", { id: "." })).toThrow(/"\.\."/);
+    expect(() => path("items/%2e{{id}}?x=1", { id: "." })).toThrow(/"\.\."/);
+    // Dots inside a segment and in the query string are just text; separators stay encoded.
+    expect(path("items/{{id}}", { id: "v1..2" })).toBe("items/v1..2");
+    expect(path("items/{{id}}", { id: "a/b?c#d&e" })).toBe("items/a%2Fb%3Fc%23d%26e");
+    expect(path("items?q={{id}}&l=1", { id: "..&l=2" })).toBe("items?q=..%26l%3D2&l=1");
+  });
+
+  it("doesn't look up a record whose id is a path segment", async () => {
+    const fake = fakeSource();
+    const { owner, environmentId, sourceId } = await setupRemote(newBackend());
+    const lookup = (id: string) =>
+      owner.action(api.remoteSources.lookup, {
+        environmentId,
+        reference: { source: sourceId, type: "Item", id },
+      });
+    expect(await lookup("..")).toMatchObject({ record: null, error: expect.any(String) });
+    expect(fake.calls).toEqual([]);
+    expect((await lookup("sku-1")).record?.title).toBe("Blue shirt");
+  });
+});
+
 describe("remote content in the Content API", () => {
   it("resolves remote fields, external references and top-level fields in GraphQL", async () => {
     const fake = fakeSource();
@@ -311,6 +455,68 @@ describe("remote content in the Content API", () => {
     expect(logs.length).toBeGreaterThan(0);
     expect(JSON.stringify(logs)).not.toContain("supersecret");
     expect(logs[0]?.requestHeaders).toContainEqual({ name: "Authorization", value: "[redacted]" });
+  });
+
+  it("is set up, and its log read, only by those who may read all content", async () => {
+    fakeSource();
+    const t = newBackend();
+    const { owner, projectId, environmentId, sourceRowId: id } = await setupRemote(t);
+    const permissions = ["content:read", "settings:read", "settings:write"];
+    const limited = await addRoleMember(t, owner, projectId, "limited", {
+      permissions,
+      contentRules: [{ actions: ["read"], stages: ["PUBLISHED"] }],
+    });
+    const manager = await addRoleMember(t, owner, projectId, "manager", { permissions });
+    const { settings } = await owner.query(api.remoteSources.get, { id });
+    const create = (client: typeof owner) =>
+      client.mutation(api.remoteSources.create, { environmentId, kind: "rest" });
+    const update = (client: typeof owner) =>
+      client.mutation(api.remoteSources.update, { id, settings: { ...settings, timeoutMs: 6000 } });
+    expect(await errorCode(create(limited))).toBe("FORBIDDEN");
+    expect(await errorCode(update(limited))).toBe("FORBIDDEN");
+    const setSecret = (client: typeof owner) =>
+      client.mutation(api.remoteSources.setSecret, { id, name: "account", value: "theirs" });
+    const removeSecret = (client: typeof owner) =>
+      client.mutation(api.remoteSources.removeSecret, { id, name: "account" });
+    for (const change of [setSecret, removeSecret]) {
+      expect(await errorCode(change(limited))).toBe("FORBIDDEN");
+      await change(manager);
+    }
+    await create(manager);
+    await update(manager);
+
+    // Someone who can't change settings sees where a source is, not its full address.
+    const editor = await addMember(t, projectId, "eddie", "editor");
+    await t.run((ctx) => ctx.db.patch(id, { url: "https://shop.example.com/v1/key" }));
+    const urlFor = async (client: typeof owner) =>
+      (await client.query(api.remoteSources.list, { environmentId })).find((row) => row._id === id)
+        ?.url;
+    expect(await urlFor(editor)).toBe("https://shop.example.com");
+    expect(await urlFor(manager)).toBe("https://shop.example.com/v1/key");
+
+    await t.run((ctx) =>
+      ctx.db.insert("remoteDebugLogs", {
+        sourceRowId: id,
+        origin: "graphql",
+        method: "GET",
+        url: "https://shop.example.com/items/sku-1",
+        requestHeaders: [{ name: "Accept", value: "application/json" }],
+        outcome: "ok",
+        status: 200,
+        responseBody: '{"title":"Blue shirt"}',
+        durationMs: 5,
+      }),
+    );
+    const [full] = await manager.query(api.remoteSources.debugLogs, { id });
+    expect(full).toMatchObject({
+      url: "https://shop.example.com/items/sku-1",
+      responseBody: '{"title":"Blue shirt"}',
+    });
+    const [partial] = await limited.query(api.remoteSources.debugLogs, { id });
+    expect(partial).toMatchObject({ method: "GET", outcome: "ok", status: 200, durationMs: 5 });
+    for (const key of ["url", "requestHeaders", "requestBody", "responseBody", "error"]) {
+      expect(partial).not.toHaveProperty(key);
+    }
   });
 
   it("gives a failing source's field null and an error, without failing the query", async () => {
@@ -412,6 +618,42 @@ describe("remote content in the Content API", () => {
     expect(await errorCode(owner.mutation(api.remoteSources.remove, { id: sourceRowId }))).toBe(
       "CONFLICT",
     );
+  });
+
+  it("fetches nothing for a role the field is hidden from", async () => {
+    const source = fakeSource();
+    const t = newBackend();
+    const { owner, projectId, environmentId, product } = await setupRemote(t);
+    const entryId: Id<"entries"> = await product({ name: "Shirt", sku: "sku-1" });
+    const limits = {
+      permissions: ["content:read"],
+      fieldAccess: [{ modelId: "mdl_product", fieldId: "fld_details", access: "hidden" as const }],
+    };
+    const roleId = await owner.mutation(api.roles.create, { projectId, name: "Site", ...limits });
+    const { token } = await owner.mutation(api.apiTokens.create, {
+      environmentId,
+      name: "Site",
+      permissions: ["content:read"],
+      stages: ["DRAFT"],
+      roleId,
+    });
+    const response = await t.fetch("/graphql", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "{ products(stage: DRAFT) { name details { title } } }" }),
+    });
+    expect(await response.json()).toEqual({
+      data: { products: [{ name: "Shirt", details: null }] },
+    });
+
+    const member = await addRoleMember(t, owner, projectId, "reader", limits);
+    const preview = member.action(api.remoteSources.previewField, {
+      entryId,
+      fieldApiId: "details",
+      locale: "en",
+    });
+    expect(await errorCode(preview)).toBe("NOT_FOUND");
+    expect(source.calls).toEqual([]);
   });
 
   it("previews a remote field for an entry; an unsaved request only for schema writers", async () => {

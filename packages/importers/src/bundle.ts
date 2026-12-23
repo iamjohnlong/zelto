@@ -3,7 +3,7 @@ import { validate } from "convex-helpers/validators";
 import { isRecord } from "./guards";
 
 /**
- * The Zelto export bundle, format version 4: a directory or .zip holding
+ * The Zelto export bundle, format version 5: a directory or .zip holding
  *
  * - `manifest.json`: the format and its version, where the content came from, and counts;
  * - `schema.json`: the schema snapshot, with stable model, field and enumeration ids;
@@ -18,11 +18,15 @@ import { isRecord } from "./guards";
  * entries and terms it creates. Version 2 added the terms and the entries' `parent` and
  * `position` (hierarchies); version 3 the environment's `segments` and `maxVariantsPerEntry` and
  * the entries' `variants` (docs/VARIANTS.md); version 4 component item ids and translated
- * components (`localizedDocuments.ts`). Older bundles read as having none of them.
+ * components (`localizedDocuments.ts`); version 5 assets' `visibility`. Older bundles read as
+ * having none of them, their assets as public.
  */
 
 export const BUNDLE_FORMAT = "zelto-bundle";
-export const BUNDLE_VERSION = 4;
+export const BUNDLE_VERSION = 5;
+
+/** Who may fetch an asset's file (docs/ASSETS.md#private-assets). */
+const ASSET_VISIBILITIES = ["public", "private", "draft"] as const;
 
 /** The locale of an entry's locale-neutral document, holding its non-localized fields. */
 export const NEUTRAL_LOCALE = "*";
@@ -129,6 +133,8 @@ export interface BundleAsset {
   width?: number;
   height?: number;
   focalPoint?: { x: number; y: number };
+  /** Who may fetch the file (version 5; absent: anyone). */
+  visibility?: (typeof ASSET_VISIBILITIES)[number];
   /** Alt text and title, by locale code. */
   alt: Record<string, string>;
   title: Record<string, string>;
@@ -319,6 +325,15 @@ export function readBundle(files: Record<string, Uint8Array>): Bundle {
       typeof asset.mimeType !== "string"
     ) {
       throw new BundleError(`assets.jsonl line ${index + 1} needs id, fileName and mimeType`);
+    }
+    // Importing it as public instead would show a file that isn't meant to be.
+    if (
+      asset.visibility !== undefined &&
+      !ASSET_VISIBILITIES.some((visibility) => visibility === asset.visibility)
+    ) {
+      throw new BundleError(
+        `assets.jsonl line ${index + 1} has a visibility other than ${ASSET_VISIBILITIES.join(", ")}`,
+      );
     }
   }
   // Version 1 bundles have no terms.jsonl, so no terms.

@@ -118,11 +118,20 @@ export function buildMutationFields(
     uniqueInput: (modelId) => deps.filters.get(modelId)?.uniqueInput,
   });
 
-  /** The caller, once it may make this kind of change and read the stage the result is in. */
+  /** Fails unless the caller reads `stage`: a mutation finds, changes and returns content there. */
+  const assertReads = (context: GraphQLContext, stage: string) => {
+    if (!context.stages.includes(stage)) {
+      throw new GraphQLError(`This token can't read the ${stage} stage`, {
+        extensions: { code: "FORBIDDEN" },
+      });
+    }
+  };
+
+  /** The caller, once it may make this kind of change and read the stages the mutation uses. */
   const writerOf = (
     context: GraphQLContext,
     permission: keyof typeof ACTIONS,
-    readStage: string,
+    ...stages: string[]
   ) => {
     const writer = context.writer;
     if (!writer) {
@@ -135,11 +144,7 @@ export function buildMutationFields(
         extensions: { code: "FORBIDDEN" },
       });
     }
-    if (!context.stages.includes(readStage)) {
-      throw new GraphQLError(`This token can't read the ${readStage} stage this mutation returns`, {
-        extensions: { code: "FORBIDDEN" },
-      });
-    }
+    for (const stage of stages) assertReads(context, stage);
     return writer;
   };
 
@@ -151,6 +156,7 @@ export function buildMutationFields(
     chain: localeChain(environment, locale),
     views: context.views,
     guard: context.guard, // Content permissions (lib/contentRules.ts)
+    readable: (_model, readStage) => context.stages.includes(readStage),
   });
 
   /** The entry a mutation returns, read fresh in `stage` after the write. */
@@ -380,6 +386,7 @@ export function buildMutationFields(
         locale: localeArg,
       },
       resolve: async (_root, args, context) => {
+        assertReads(context, DRAFT);
         let entry: Doc<"entries"> | null = null;
         try {
           entry = await findOne(context, model, args.where, DRAFT);
@@ -411,7 +418,7 @@ export function buildMutationFields(
       args: { ...whereArg, locales: localesArg, to: { type: deps.stageEnum } },
       resolve: async (_root, args, context) => {
         const to = args.to ?? PUBLISHED;
-        const writer = writerOf(context, "content:publish", to);
+        const writer = writerOf(context, "content:publish", DRAFT, to);
         const entry = await findOne(context, model, args.where, DRAFT);
         await write(() =>
           publishEntry(writer.ctx, {
@@ -437,7 +444,7 @@ export function buildMutationFields(
       args: { ...whereArg, locales: localesArg, from: { type: deps.stageEnum } },
       resolve: async (_root, args, context) => {
         const from = args.from ?? PUBLISHED;
-        const writer = writerOf(context, "content:publish", DRAFT);
+        const writer = writerOf(context, "content:publish", DRAFT, from);
         const entry = await findOne(context, model, args.where, from);
         await write(() =>
           unpublishEntry(writer.ctx, {
@@ -492,6 +499,7 @@ export function buildMutationFields(
       description: `Publishes a ${model.apiId} entry's draft to \`to\` (PUBLISHED by default) at \`at\`, as the caller; their permission is checked when it runs.`,
       args: { ...whereArg, locales: localesArg, to: { type: deps.stageEnum }, at: atArg },
       resolve: async (_root, args, context) => {
+        writerOf(context, "content:publish", DRAFT);
         const entry = await findOne(context, model, args.where, DRAFT);
         const plan = {
           action: "publish" as const,
@@ -506,6 +514,7 @@ export function buildMutationFields(
       description: `Removes a ${model.apiId} entry from \`from\` (PUBLISHED by default), or only some locales of it, at \`at\`.`,
       args: { ...whereArg, locales: localesArg, from: { type: deps.stageEnum }, at: atArg },
       resolve: async (_root, args, context) => {
+        writerOf(context, "content:publish", DRAFT);
         const entry = await findOne(context, model, args.where, DRAFT);
         const plan = {
           action: "unpublish" as const,
@@ -525,7 +534,7 @@ export function buildMutationFields(
         act: (writer: Writer, entry: Doc<"entries">, args: ManyArgs) => Promise<unknown>,
       ) =>
       async (_root: unknown, args: ManyArgs, context: GraphQLContext) => {
-        const writer = writerOf(context, permission, DRAFT);
+        const writer = writerOf(context, permission, DRAFT, stage(args));
         const first = Math.min(Math.max(args.first ?? MAX_BATCH, 0), MAX_BATCH);
         const views = await findEntries(
           scopeFor(context, stage(args), environment.defaultLocale),

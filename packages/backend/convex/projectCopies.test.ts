@@ -176,6 +176,53 @@ describe("project clones", () => {
     expect(await posts(owner, source?._id as Id<"environments">, "PUBLISHED")).toEqual(["Hello"]);
   });
 
+  it("keeps a file the clone shares until the last asset using it is deleted", async () => {
+    const { t, owner, projectId, environmentId } = await demo();
+    const stored = async (id: Id<"_storage">) =>
+      await t.run(async (ctx) => (await ctx.db.system.get(id)) !== null);
+    const upload = async (text: string) => {
+      const storageId = await t.run((ctx) =>
+        ctx.storage.store(new Blob([text], { type: "text/plain" })),
+      );
+      const { assetId } = await owner.mutation(api.assets.create, {
+        environmentId,
+        storageId,
+        fileName: `${text}.txt`,
+      });
+      return { assetId, storageId };
+    };
+    const prices = await upload("prices");
+    const terms = await upload("terms");
+    const { projectId: cloneId } = await owner.mutation(api.projectClones.start, {
+      sourceProjectId: projectId,
+      name: "Copy",
+      slug: "copy",
+      includeContent: true,
+      includeVersions: false,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const copies = await t.run(async (ctx) =>
+      (await ctx.db.query("assets").collect()).filter((asset) => asset.projectId === cloneId),
+    );
+    expect(copies.map((copy) => copy.storageId).sort()).toEqual(
+      [prices.storageId, terms.storageId].sort(),
+    );
+    // Someone of the clone only: the source project's assets are out of their sight.
+    const editor = await addMember(t, cloneId, "clone-editor", "editor");
+    expect(await editor.query(api.assets.get, { assetId: prices.assetId })).toBeNull();
+    await editor.mutation(api.assets.removeMany, { assetIds: copies.map((copy) => copy._id) });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await stored(prices.storageId)).toBe(true);
+    expect(await stored(terms.storageId)).toBe(true);
+
+    await owner.mutation(api.assets.remove, { assetId: prices.assetId });
+    expect(await stored(prices.storageId)).toBe(false);
+    // Deleting the whole project deletes the files nothing else uses.
+    await owner.mutation(api.projects.remove, { projectId, confirmSlug: "demo" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await stored(terms.storageId)).toBe(false);
+  });
+
   it("takes project:admin on the source and an instance admin", async () => {
     const { owner, projectId, editor } = await demo();
     const args = {

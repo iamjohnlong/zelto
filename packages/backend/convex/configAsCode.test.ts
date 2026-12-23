@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Backend, changeSchema, newBackend, postModel, setupProject } from "../test/setup";
 import { api } from "./_generated/api";
 
@@ -25,6 +25,10 @@ async function setupToken(t: Backend, permissions: string[]) {
 }
 
 const KEY = "custom-0b7f8b3e-58c8-4f43-9a51-7c7f3f1d2a10";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("config as code: settings", () => {
   it("reads settings with hashes and applies a plan as the token, all or nothing", async () => {
@@ -149,6 +153,39 @@ describe("config as code: settings", () => {
     expect(environment?.stages.map((stage) => stage.apiId)).toEqual(["DRAFT", "PUBLISHED", "QA"]);
   });
 
+  it("doesn't move a webhook with secret headers to another origin", async () => {
+    vi.stubEnv("ZELTO_ENCRYPTION_KEY", "test-encryption-key-0123456789abcdef");
+    const { owner, environmentId, call } = await setupToken(newBackend(), [
+      "content:read",
+      "settings:write",
+    ]);
+    const webhook = {
+      name: "Deploy",
+      url: "https://receiver.example.com/a",
+      enabled: true,
+      events: ["entry.publish"],
+      modelIds: [],
+      stages: [],
+      includePayload: false,
+    };
+    const id = await owner.mutation(api.webhooks.create, {
+      environmentId,
+      ...webhook,
+      headers: [{ name: "Authorization", value: "Bearer one" }],
+    });
+    const apply = async (url: string) => {
+      const live = await call("GET", "settings");
+      return await call("POST", "settings/apply", {
+        base: { webhooks: live.body.hashes.webhooks },
+        changes: [{ section: "webhooks", action: "update", id, ...webhook, url }],
+      });
+    };
+    expect((await apply("https://receiver.example.com/b")).status).toBe(200);
+    const refused = await apply("https://other.example.com/b");
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(refused.body)).toContain("Authorization");
+  });
+
   it("needs the permission each section takes, and no more access than the token has", async () => {
     const t = newBackend();
     const { call } = await setupToken(t, ["content:read", "settings:write"]);
@@ -182,9 +219,69 @@ describe("config as code: settings", () => {
     expect((await reader.call("GET", "settings")).status).toBe(403);
   });
 
-  it("removes a stage that holds entries only when confirmed", async () => {
+  it("sets up what hands out content only with a token that reads all of it", async () => {
     const t = newBackend();
-    const { call, owner, environmentId } = await setupToken(t, ["content:read", "settings:write"]);
+    const { call, owner, projectId, tokenId } = await setupToken(t, [
+      "content:read",
+      "settings:write",
+    ]);
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Limited",
+      permissions: ["content:read", "settings:write"],
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_body", access: "hidden" }],
+    });
+    const apply = async (change: { section: string } & Record<string, unknown>) => {
+      const { hashes } = (await call("GET", "settings")).body;
+      return await call("POST", "settings/apply", {
+        base: { [change.section]: hashes[change.section] },
+        changes: [change],
+      });
+    };
+    const webhook = (includePayload: boolean) => ({
+      section: "webhooks",
+      action: "create",
+      name: "Deploy",
+      url: "https://example.com/hook",
+      enabled: true,
+      events: ["entry.publish"],
+      modelIds: [],
+      stages: [],
+      includePayload,
+    });
+    const previewUrl = {
+      section: "previewUrls",
+      action: "create",
+      modelId: postModel.id,
+      name: "Site",
+      template: "https://example.com/{slug}?preview={token}",
+    };
+    // Following a limited role, then without content:read, then with all it takes.
+    await t.run((ctx) => ctx.db.patch(tokenId, { roleId }));
+    expect(await apply(webhook(true))).toMatchObject({ status: 403 });
+    expect(await apply(previewUrl)).toMatchObject({ status: 403 });
+    expect(await apply(webhook(false))).toMatchObject({ status: 200 });
+    await t.run((ctx) =>
+      ctx.db.patch(tokenId, { roleId: undefined, permissions: ["settings:write"] }),
+    );
+    expect(await apply(webhook(true))).toMatchObject({ status: 403 });
+    expect(await apply(previewUrl)).toMatchObject({ status: 403 });
+    // Reading only some stages isn't reading everything.
+    const permissions = ["content:read", "settings:write"];
+    await t.run((ctx) => ctx.db.patch(tokenId, { permissions, stages: ["PUBLISHED"] }));
+    expect(await apply(webhook(true))).toMatchObject({ status: 403 });
+    expect(await apply(previewUrl)).toMatchObject({ status: 403 });
+    await t.run((ctx) => ctx.db.patch(tokenId, { stages: ["DRAFT", "PUBLISHED"] }));
+    expect(await apply(webhook(true))).toMatchObject({ status: 200 });
+    expect(await apply(previewUrl)).toMatchObject({ status: 200 });
+  });
+
+  it("removes a stage that holds entries only as one who may unpublish them, and confirmed", async () => {
+    const t = newBackend();
+    const { call, owner, environmentId, tokenId } = await setupToken(t, [
+      "content:read",
+      "settings:write",
+    ]);
     await owner.mutation(api.stages.create, {
       environmentId,
       apiId: "QA",
@@ -199,6 +296,18 @@ describe("config as code: settings", () => {
     await owner.mutation(api.entries.publish, { entryId, toStage: "QA" });
     const { hashes } = (await call("GET", "settings")).body;
     const remove = { section: "stages", action: "remove", apiId: "QA" };
+    const unable = await call("POST", "settings/apply", {
+      base: { stages: hashes.stages },
+      changes: [remove],
+      confirm: true,
+    });
+    expect(unable).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN" } } });
+    await t.run(async (ctx) => {
+      await ctx.db.patch(tokenId, {
+        permissions: ["content:read", "content:publish", "settings:write"],
+        stages: ["DRAFT", "QA", "PUBLISHED"],
+      });
+    });
     const refused = await call("POST", "settings/apply", {
       base: { stages: hashes.stages },
       changes: [remove],
@@ -217,6 +326,39 @@ describe("config as code: settings", () => {
 });
 
 describe("content migrations", () => {
+  it("republishes an entry whose stage holds only the values every locale shares", async () => {
+    const t = newBackend();
+    const { call, owner, environmentId } = await setupToken(t, [
+      "content:read",
+      "content:update",
+      "content:publish",
+    ]);
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello", slug: "hello", body: "before" },
+    });
+    await owner.mutation(api.entries.publish, { entryId });
+    await owner.mutation(api.entries.unpublish, { entryId, locales: ["en"] });
+    const written = await call("POST", "migrations/write", {
+      writes: [{ entryId, patches: [{ locale: "en", data: { body: "after" } }], republish: true }],
+    });
+    expect(written.body.results).toEqual([
+      { entryId, status: "updated", republished: ["PUBLISHED"] },
+    ]);
+    const live = await t.run((ctx) =>
+      ctx.db
+        .query("entryDocuments")
+        .withIndex("by_entry_stage_locale", (q) =>
+          q.eq("entryId", entryId).eq("stage", "PUBLISHED"),
+        )
+        .collect(),
+    );
+    // The shared values are the new ones, and no locale went live with them.
+    expect(live.map((doc) => doc.locale)).toEqual(["*"]);
+    expect(live[0]?.data).toMatchObject({ fld_body: "after" });
+  });
+
   it("pages a model, writes patches, republishes unchanged entries and records the run", async () => {
     const t = newBackend();
     const { call, owner, environmentId, projectId } = await setupToken(t, [

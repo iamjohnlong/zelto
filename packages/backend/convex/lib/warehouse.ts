@@ -74,9 +74,47 @@ export function assetRow(asset: Doc<"assets">): ExportRow {
   };
 }
 
-/** JSON Lines: one row per line, newline-terminated. */
-export const jsonLines = (rows: readonly ExportRow[]) =>
-  rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+/**
+ * The largest file written. A file's bytes go to the Node action that sends them as an argument
+ * (lib/remoteFetch.ts): Convex allows those 5 MiB, and bytes travel as base64, a third larger.
+ */
+export const MAX_FILE_BYTES = 3.5 * 1024 * 1024;
+
+/**
+ * Rows as JSON Lines files (one row per line, newline-terminated) of at most `maxBytes` each.
+ * Rows are never split, so one larger than a file throws, naming its entry: leaving it out
+ * would make the export incomplete without a sign.
+ */
+export function jsonLinesFiles(
+  rows: readonly ExportRow[],
+  maxBytes: number = MAX_FILE_BYTES,
+): ArrayBuffer[] {
+  const encoder = new TextEncoder();
+  const files: { lines: Uint8Array[]; size: number }[] = [];
+  for (const row of rows) {
+    const line = encoder.encode(`${JSON.stringify(row)}\n`);
+    if (line.byteLength > maxBytes) {
+      const where = [row._model, row._stage, row._locale].filter(Boolean).join(", ");
+      throw new Error(
+        `${row._id} (${where}) is too large to export: its row has ${line.byteLength} bytes, at most ${maxBytes} fit`,
+      );
+    }
+    const last = files.at(-1);
+    if (last && last.size + line.byteLength <= maxBytes) {
+      last.lines.push(line);
+      last.size += line.byteLength;
+    } else files.push({ lines: [line], size: line.byteLength });
+  }
+  return files.map(({ lines, size }) => {
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const line of lines) {
+      bytes.set(line, offset);
+      offset += line.byteLength;
+    }
+    return bytes.buffer;
+  });
+}
 
 /** The models as warehouse tables: their columns, for loaders that want a schema up front. */
 export function exportSchema(snapshot: SchemaSnapshot) {

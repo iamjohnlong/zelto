@@ -3,6 +3,7 @@ import { createConfirm } from "@ui-sdk/solid/alert-dialog";
 import { MenuItem, MenuItemIcon } from "@ui-sdk/solid/menu";
 import { toast } from "@ui-sdk/solid/toast";
 import { convexQuery, useConvexAction, useConvexMutation } from "@zelto/convex-solid";
+import { movesOrigin } from "@zelto/core";
 import {
   Badge,
   Button,
@@ -178,18 +179,18 @@ function SingleSignOn() {
             title={connection().name}
             actions={
               <div class="flex items-center gap-1">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={testing()}
-                  onClick={() => void runTest(connection().issuer)}
-                >
-                  <Icon name="zap" class="size-3.5" />
-                  {testing()
-                    ? t("singleSignOnSection.testing")
-                    : t("singleSignOnSection.testConnection")}
-                </Button>
                 <Show when={settings.data.canEdit}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={testing()}
+                    onClick={() => void runTest(connection().issuer)}
+                  >
+                    <Icon name="zap" class="size-3.5" />
+                    {testing()
+                      ? t("singleSignOnSection.testing")
+                      : t("singleSignOnSection.testConnection")}
+                  </Button>
                   <RowMenu label={t("singleSignOnSection.actionsForTheSsoConnection")}>
                     <MenuItem
                       destructive
@@ -353,6 +354,15 @@ function ConnectionDrawer() {
     },
   });
 
+  /** The stored secret stays with its issuer's origin: moving the issuer needs a new one. */
+  const needsNewSecret = () => {
+    const connection = settings.data.connection;
+    return (
+      connection?.hasClientSecret === true &&
+      movesOrigin([connection.issuer], [form.values().issuer.trim()])
+    );
+  };
+
   const checkIssuer = async () => {
     setChecked(null);
     try {
@@ -411,7 +421,11 @@ function ConnectionDrawer() {
         <TextField
           label={t("singleSignOnSection.issuerUrl")}
           type="url"
-          description={t("singleSignOnSection.itsDiscoveryDocumentIsReadFrom")}
+          description={
+            settings.data.connection
+              ? t("singleSignOnSection.changingTheIssuerUnlinksAccounts")
+              : t("singleSignOnSection.itsDiscoveryDocumentIsReadFrom")
+          }
           placeholder="https://example.okta.com"
           value={form.values().issuer}
           onValueChange={(value) => form.setValue("issuer", value)}
@@ -448,12 +462,15 @@ function ConnectionDrawer() {
         <PasswordField
           label={t("singleSignOnSection.clientSecret")}
           description={
-            settings.data.connection?.hasClientSecret
-              ? t("singleSignOnSection.aSecretIsStoredLeaveEmpty")
-              : settings.data.canSealSecrets
-                ? t("singleSignOnSection.encryptedBeforeItIsStoredNever")
-                : t("singleSignOnSection.setTheZeltoEncryptionKeyDeployment")
+            needsNewSecret()
+              ? t("singleSignOnSection.enterTheNewProvidersSecret")
+              : settings.data.connection?.hasClientSecret
+                ? t("singleSignOnSection.aSecretIsStoredLeaveEmpty")
+                : settings.data.canSealSecrets
+                  ? t("singleSignOnSection.encryptedBeforeItIsStoredNever")
+                  : t("singleSignOnSection.setTheZeltoEncryptionKeyDeployment")
           }
+          required={needsNewSecret()}
           autocomplete="new-password"
           value={form.values().clientSecret}
           onValueChange={(value) => form.setValue("clientSecret", value)}

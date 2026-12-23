@@ -40,7 +40,8 @@ export function requireAnyOf(token: Doc<"apiTokens">, permissions: string[], wha
 /**
  * The token's environment's settings with a hash per section, plus what the CLI needs to name
  * things: the project's system role keys and the environment's API tokens (workflow steps name
- * tokens). Webhook secret hashes only go to tokens that may change settings.
+ * tokens). Webhooks' full URLs and secret hashes only go to tokens that may change settings;
+ * others get the URL's origin.
  */
 export const settings = internalQuery({
   args: { token: v.string() },
@@ -68,7 +69,9 @@ export const settings = internalQuery({
       settings: {
         ...settings,
         webhooks: settings.webhooks.map(({ secretSha256, ...webhook }) =>
-          canWrite ? { ...webhook, secretSha256 } : webhook,
+          canWrite
+            ? { ...webhook, secretSha256 }
+            : { ...webhook, url: new URL(webhook.url).origin },
         ),
       },
       systemRoles: roles.filter((role) => role.system).map((role) => role.key),

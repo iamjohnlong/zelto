@@ -191,6 +191,8 @@ overrides:
   "@convex-dev/auth>next": "-"
   "@convex-dev/r2>vue": "-"
   "@convex-dev/r2>svelte": "-"
+  # Convex pins ws exactly; this is a newer patch of the same major. Drop it once Convex moves on.
+  "convex>ws": 8.23.1
 
 minimumReleaseAgeExclude:
   - "@fontsource-variable/inter@5.3.1"

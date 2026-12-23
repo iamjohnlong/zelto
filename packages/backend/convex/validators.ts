@@ -4,6 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { assertUnrestricted } from "./lib/contentRules";
 import { fieldsUsing, getValidator, loadValidators, MAX_VALIDATORS } from "./lib/customValidators";
 import { validatorRunOnV } from "./lib/customValidatorsSchema";
 import { fail } from "./lib/errors";
@@ -135,6 +136,10 @@ async function compileOrFail(source: string): Promise<string> {
   return compiled.code;
 }
 
+/** Fails for a role limited to some content: validators run on whole entries, whoever saves them. */
+const assertMayChange = (ctx: MutationCtx, environment: Doc<"environments">, actorId: string) =>
+  assertUnrestricted(ctx, environment.projectId, actorId, "change custom validators");
+
 /**
  * Creates a validator (`validatorId` absent) or saves a new version of one. Shared by the
  * Studio's mutation and settings as code (lib/configSettings.ts).
@@ -150,6 +155,7 @@ export async function saveValidator(
     newValidatorId?: string | undefined;
   },
 ): Promise<string> {
+  await assertMayChange(ctx, environment, actorId);
   const name = input.name.trim();
   const description = input.description?.trim() || undefined;
   if (!name || name.length > MAX_NAME_LENGTH) {
@@ -240,6 +246,7 @@ export async function removeValidator(
   actorId: string,
   validatorId: string,
 ): Promise<void> {
+  await assertMayChange(ctx, environment, actorId);
   const row = await getValidator(ctx, environment._id, validatorId);
   if (!row) fail("NOT_FOUND", "Validator not found");
   const usedBy = fieldsUsing(await loadSnapshot(ctx, environment._id), validatorId);

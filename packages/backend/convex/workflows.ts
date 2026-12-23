@@ -4,12 +4,18 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
+import { actorGuard, canReadEntry } from "./lib/contentRules";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
-import { entrySummaryV, summarizeEntries } from "./lib/publishing";
+import { entryReader, entrySummaryV, findRows, summarizeEntries } from "./lib/publishing";
 import { loadSnapshot } from "./lib/snapshot";
 import { usernamesOf } from "./lib/users";
-import { type MoveResult, moveEntryLocales, moveEntryToStep } from "./lib/workflowMoves";
+import {
+  type MoveResult,
+  moveEntryLocales,
+  moveEntryToStep,
+  notifyMove as notifyOfMove,
+} from "./lib/workflowMoves";
 import {
   allowedTargets,
   currentStep,
@@ -455,6 +461,10 @@ export const entryState = query({
       environment.projectId,
       "content:read",
     );
+    // Content permissions: nothing about an entry the caller can't read (lib/contentRules.ts).
+    if (!(await canReadEntry(ctx, await actorGuard(ctx, environment, userId), { entry }))) {
+      return null;
+    }
     const workflow = await workflowOfModel(ctx, environment._id, entry.modelId);
     if (!workflow) return null;
     const actor = await workflowActor(ctx, environment.projectId, userId);
@@ -580,8 +590,21 @@ export const moveAtomically = internalMutation({
   },
 });
 
+/** Tells whoever acts on an entry next that it moved (lib/workflowMoves.ts). */
+export const notifyMove = internalMutation({
+  args: { transitionId: v.id("entryTransitions") },
+  returns: v.null(),
+  handler: async (ctx, { transitionId }) => {
+    const transition = await ctx.db.get(transitionId);
+    if (transition) await notifyOfMove(ctx, transition);
+    return null;
+  },
+});
+
 /** At most this many entries in "Waiting for you". */
 const WAITING_LIMIT = 20;
+/** Entries looked at for ones the caller can read and move, over all the steps. */
+const WAITING_SCAN = 1000;
 
 /**
  * Entries waiting for the caller: in a step past the first whose next step the caller may move
@@ -624,55 +647,64 @@ export const waiting = query({
       next !== undefined &&
       mayEnter(next, actor) &&
       (next.publishStages.length === 0 || permissions.includes("content:publish"));
-    const live = (workflow: Doc<"workflows">, entry: Doc<"entries"> | null) =>
-      entry !== null && entry.deletedAt === undefined && workflow.modelIds.includes(entry.modelId);
+    // Content permissions: entries the caller can't read are left out (lib/contentRules.ts).
+    const canRead = entryReader(ctx, await actorGuard(ctx, environment, userId));
+    const shows = async (workflow: Doc<"workflows">, entry: Doc<"entries">) =>
+      entry.deletedAt === undefined &&
+      workflow.modelIds.includes(entry.modelId) &&
+      (await canRead(entry._id));
+    const steps = workflows.reduce((total, workflow) => total + workflow.steps.length - 1, 0);
+    const bounds = {
+      take: WAITING_LIMIT,
+      scan: Math.max(Math.floor(WAITING_SCAN / Math.max(steps, 1)), WAITING_LIMIT),
+    };
     for (const workflow of workflows) {
       const governed = workflow.perLocale ? governedLocales(workflow, environment) : [];
       for (const step of workflow.steps.slice(1)) {
-        const entries = await ctx.db
+        const entries = ctx.db
           .query("entries")
           .withIndex("by_env_workflowStep", (q) =>
             q.eq("environmentId", environmentId).eq("workflowStepId", step.id),
-          )
-          .take(WAITING_LIMIT);
+          );
         if (!workflow.perLocale) {
           const next = nextStep(workflow, step);
           if (!actsOn(next)) continue;
-          for (const entry of entries) {
-            if (live(workflow, entry)) found.push({ entry, workflow, step, next });
-          }
+          found.push(
+            ...(await findRows(ctx, entries, bounds, async (entry) =>
+              (await shows(workflow, entry)) ? [{ entry, workflow, step, next }] : [],
+            )),
+          );
           continue;
         }
         // Per-locale workflows (L10N-07): each locale's own step, else the shared one.
-        const rows = await ctx.db
+        const moves = new Map<string, WorkflowStep>();
+        for (const locale of governed) {
+          const next = nextStep(workflow, step, locale);
+          if (actsOn(next) && (!step.locales || step.locales.includes(locale))) {
+            moves.set(locale, next);
+          }
+        }
+        if (moves.size === 0) continue;
+        const rows = ctx.db
           .query("entryLocaleSteps")
           .withIndex("by_env_step", (q) =>
             q.eq("environmentId", environmentId).eq("stepId", step.id),
-          )
-          .take(WAITING_LIMIT);
-        const waitingLocales: { entry: Doc<"entries">; locale: string }[] = [];
-        for (const row of rows) {
-          const entry = await ctx.db.get(row.entryId);
-          if (entry && governed.includes(row.locale)) {
-            waitingLocales.push({ entry, locale: row.locale });
-          }
-        }
-        for (const entry of entries) {
-          const own = await localeStepsOf(ctx, entry._id);
-          for (const locale of governed) {
-            if (!own.some((row) => row.locale === locale)) waitingLocales.push({ entry, locale });
-          }
-        }
-        for (const { entry, locale } of waitingLocales) {
-          const next = nextStep(workflow, step, locale);
-          if (
-            live(workflow, entry) &&
-            actsOn(next) &&
-            (!step.locales || step.locales.includes(locale))
-          ) {
-            found.push({ entry, workflow, step, next, locale });
-          }
-        }
+          );
+        found.push(
+          ...(await findRows(ctx, rows, bounds, async ({ entryId, locale }) => {
+            const next = moves.get(locale);
+            const entry = next ? await ctx.db.get(entryId) : null;
+            if (!next || !entry || !(await shows(workflow, entry))) return [];
+            return [{ entry, workflow, step, next, locale }];
+          })),
+          ...(await findRows(ctx, entries, bounds, async (entry) => {
+            if (!(await shows(workflow, entry))) return [];
+            const own = new Set((await localeStepsOf(ctx, entry._id)).map((row) => row.locale));
+            return [...moves]
+              .filter(([locale]) => !own.has(locale))
+              .map(([locale, next]) => ({ entry, workflow, step, next, locale }));
+          })),
+        );
       }
     }
     // When each arrived in its step: its latest move.
@@ -690,16 +722,15 @@ export const waiting = query({
       .map((item, index) => ({ ...item, since: arrivals[index] ?? 0 }))
       .sort((a, b) => b.since - a.since)
       .slice(0, WAITING_LIMIT);
-    const snapshot = await loadSnapshot(ctx, environment._id);
     const summaries = await summarizeEntries(
       ctx,
       environment,
-      snapshot,
+      userId,
       ordered.map((item) => item.entry._id),
     );
     return ordered.flatMap((item) => {
       const summary = summaries.get(item.entry._id);
-      return summary
+      return summary && summary !== "hidden"
         ? [
             {
               entry: summary,

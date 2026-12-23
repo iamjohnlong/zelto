@@ -3,6 +3,7 @@ import { markdownToRichText, Warnings } from "@zelto/importers";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { permissionsOf } from "./access";
+import { actorGuard } from "./contentRules";
 import { readableData } from "./copilotRead";
 import { describeEntry, type EntryView, localeChain } from "./entryView";
 import { createEntry, DRAFT, PUBLISHED, updateDraft } from "./entryWrites";
@@ -73,6 +74,8 @@ function titleOf(model: ModelDef, view: EntryView | null): string | null {
   return typeof title === "string" && title.length > 0 ? title : null;
 }
 
+const noEntry = (id: string) => `There's no entry "${id}"; readEntries gives entries' ids.`;
+
 const warned = (warnings: Warnings) => {
   const list = warnings.list();
   return list.length > 0 ? { warnings: list } : {};
@@ -88,9 +91,7 @@ export async function updateEntryFor(ctx: MutationCtx, args: WriteArgs & { id: s
   }
   const entryId = ctx.db.normalizeId("entries", args.id);
   const entry = entryId ? await ctx.db.get(entryId) : null;
-  if (!entry || entry.environmentId !== environment._id) {
-    return { error: `There's no entry "${args.id}"; readEntries gives entries' ids.` };
-  }
+  if (!entry || entry.environmentId !== environment._id) return { error: noEntry(args.id) };
   const snapshot = await loadSnapshot(ctx, environment._id);
   const model = snapshot.models.find((candidate) => candidate.id === entry.modelId);
   if (!model) return { error: "The entry's model is gone." };
@@ -100,8 +101,11 @@ export async function updateEntryFor(ctx: MutationCtx, args: WriteArgs & { id: s
   const locale = args.locale ?? environment.defaultLocale;
   const warnings = new Warnings();
   const data = writableData(model, snapshot, args.fields, warnings);
-  const chain = localeChain(environment, locale);
-  const before = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain });
+  // Content permissions: the Copilot sees what the person it works for may read.
+  const guard = await actorGuard(ctx, environment, args.userId, snapshot);
+  const read = { entry, snapshot, stage: DRAFT, chain: localeChain(environment, locale), guard };
+  const before = await describeEntry(ctx, read);
+  if (!before) return { error: noEntry(args.id) };
   await updateDraft(ctx, {
     entry,
     environment,
@@ -110,8 +114,8 @@ export async function updateEntryFor(ctx: MutationCtx, args: WriteArgs & { id: s
     data,
     agentFields: Object.keys(data),
   });
-  const after = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain });
-  const was = readableData(model, snapshot, before?.data ?? {});
+  const after = await describeEntry(ctx, read);
+  const was = readableData(model, snapshot, before.data);
   const now = readableData(model, snapshot, after?.data ?? {});
   const written = inFieldOrder(model, data);
   const changed = written.filter((apiId) => !isDeepEqual(was[apiId], now[apiId]));
@@ -177,6 +181,7 @@ export async function createEntryFor(ctx: MutationCtx, args: WriteArgs & { model
       snapshot,
       stage: DRAFT,
       chain: localeChain(environment, locale),
+      guard: await actorGuard(ctx, environment, args.userId, snapshot),
     }));
   const now = readableData(model, snapshot, view?.data ?? {});
   return {

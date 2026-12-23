@@ -61,7 +61,7 @@ export const pending = internalQuery({
   handler: async (ctx, { limit }) => await ctx.db.query("telemetrySpans").take(limit),
 });
 
-/** Deletes sent spans and counts them. */
+/** Deletes sent spans and counts them; an earlier failure is over. */
 export const settle = internalMutation({
   args: { ids: v.array(v.id("telemetrySpans")) },
   returns: v.null(),
@@ -74,13 +74,18 @@ export const settle = internalMutation({
       await ctx.db.patch(exporter._id, {
         exportedSpans: exporter.exportedSpans + ids.length,
         lastExportAt: Date.now(),
+        lastError: undefined,
+        lastErrorAt: undefined,
       });
     }
     return null;
   },
 });
 
-/** Records a failed send and drops spans past their age. */
+/**
+ * Records a failed send and drops spans past their age. Every project's Health page shows
+ * `error`: it says no more than `CollectorError`'s message.
+ */
 export const failed = internalMutation({
   args: { error: v.string() },
   returns: v.null(),
@@ -124,17 +129,38 @@ export const finish = internalMutation({
   },
 });
 
-/** POSTs one OTLP JSON payload; throws with the reason when it isn't accepted. */
+/**
+ * The collector didn't take a payload. The message is fit for every project's Health page: the
+ * collector's address and answer are the operator's, in `detail` for the logs.
+ */
+class CollectorError extends Error {
+  constructor(
+    message: string,
+    readonly detail: string,
+  ) {
+    super(message);
+  }
+}
+
+/** POSTs one OTLP JSON payload; throws CollectorError when it isn't accepted. */
 async function post(url: string, headers: Record<string, string>, body: unknown): Promise<void> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    throw new CollectorError("The collector didn't answer", `${url}: ${errorMessage(error)}`);
+  }
   if (!response.ok) {
-    const text = (await response.text()).slice(0, 200);
-    throw new Error(`${url} answered ${response.status}${text ? `: ${text}` : ""}`);
+    const text = (await response.text().catch(() => "")).slice(0, 200);
+    throw new CollectorError(
+      `The collector answered ${response.status}`,
+      `${url} answered ${response.status}${text ? `: ${text}` : ""}`,
+    );
   }
 }
 
@@ -167,9 +193,14 @@ export const flush = internalAction({
             }),
           );
         } catch (error) {
-          const message = errorMessage(error);
-          logEvent("warn", "otel.export_failed", { spans: rows.length, error: message });
-          await ctx.runMutation(internal.telemetry.failed, { error: message });
+          const collector = error instanceof CollectorError ? error : null;
+          logEvent("warn", "otel.export_failed", {
+            spans: rows.length,
+            error: collector?.detail ?? errorMessage(error),
+          });
+          await ctx.runMutation(internal.telemetry.failed, {
+            error: collector?.message ?? "Spans couldn't be sent",
+          });
           retry = true;
           break;
         }

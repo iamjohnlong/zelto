@@ -7,8 +7,9 @@ import {
   segmentValue,
   toPlaceholders,
 } from "@zelto/core";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { ContentGuard } from "./contentRules";
 
 /**
  * The project's translation memory (L10N-08, docs/TRANSLATION-FILES.md): approved pairs of
@@ -26,9 +27,35 @@ export interface MemoryLocales {
   targetLocale: string;
 }
 
-/** The remembered translation of each segment that has one, as tokens with its own code ids. */
+/**
+ * Whether the caller behind `guard` may see a memory row: every row without content rules or
+ * field access limits; with them, only rows whose model and top-level field they may read here,
+ * in both locales. Rows that don't say where they came from (remembered before that was
+ * recorded) stay hidden from restricted roles.
+ */
+export function seesMemory(
+  guard: ContentGuard,
+  row: Pick<Doc<"translationMemory">, "modelId" | "fieldId" | "sourceLocale" | "targetLocale">,
+): boolean {
+  if (!guard.restricted) return true;
+  const model = guard.snapshot?.models.find((candidate) => candidate.id === row.modelId);
+  const field = model?.fields.find((candidate) => candidate.id === row.fieldId);
+  return (
+    !!model &&
+    !!field &&
+    guard.fields(model.id)[field.apiId] !== "hidden" &&
+    guard.allows("read", { modelId: model.id, locale: row.sourceLocale }) &&
+    guard.allows("read", { modelId: model.id, locale: row.targetLocale })
+  );
+}
+
+/**
+ * The remembered translation of each segment that has one the caller behind `guard` may see, as
+ * tokens with its own code ids.
+ */
 export async function memoryMatches(
   ctx: QueryCtx | MutationCtx,
+  guard: ContentGuard,
   locales: MemoryLocales,
   segments: readonly { id: string; source: readonly InlineToken[] }[],
 ): Promise<Map<string, InlineToken[]>> {
@@ -49,7 +76,8 @@ export async function memoryMatches(
         )
         .unique();
       // Exact matches only: a key collision with other text doesn't count.
-      looked.set(key, row && row.source === form.text ? row.target : null);
+      const known = row?.source === form.text && seesMemory(guard, row);
+      looked.set(key, known ? row.target : null);
     }
     const target = looked.get(key);
     const tokens = target ? fromMemoryForm(target, form.ids) : null;

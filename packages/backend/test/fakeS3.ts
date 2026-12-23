@@ -11,6 +11,7 @@ import {
   UploadPartCopyCommand,
 } from "@aws-sdk/client-s3";
 import { vi } from "vitest";
+import { objectHeaders } from "../convex/lib/fileHeaders";
 
 /**
  * An in-memory S3 bucket for tests of R2 storage (lib/assetStorage.ts): the R2 component's and
@@ -24,10 +25,15 @@ export const FAKE_R2_ENV = {
   R2_ACCESS_KEY_ID: "test-key",
   R2_SECRET_ACCESS_KEY: "test-secret",
 };
+/** The bucket for files that aren't public, for tests that set `R2_PRIVATE_BUCKET`. */
+export const FAKE_PRIVATE_BUCKET = "zelto-test-private";
 
 interface StoredObject {
   bytes: Uint8Array;
   contentType: string;
+  /** The `Content-Disposition` it was stored with. */
+  disposition: string | undefined;
+  cacheControl?: string | undefined;
 }
 
 const noSuchUpload = () => Object.assign(new Error("NoSuchUpload"), { name: "NoSuchUpload" });
@@ -52,9 +58,26 @@ async function bytesOf(body: unknown): Promise<Uint8Array> {
 
 export function fakeS3() {
   const objects = new Map<string, StoredObject>();
+  const privateObjects = new Map<string, StoredObject>();
+  const bucketNamed = (name: string | undefined) => {
+    if (name === FAKE_R2_ENV.R2_BUCKET) return objects;
+    if (name === FAKE_PRIVATE_BUCKET) return privateObjects;
+    throw new Error(`fakeS3: no bucket ${name}`);
+  };
+  /** The object an `x-amz-copy-source` header (`/bucket/key`) names. */
+  const sourceOf = (copySource: string) => {
+    const [, bucket, ...key] = copySource.split("/");
+    return bucketNamed(bucket).get(decodeURIComponent(key.join("/")));
+  };
   const uploads = new Map<
     string,
-    { key: string; contentType: string; parts: Map<number, Uint8Array> }
+    {
+      bucket: string;
+      key: string;
+      contentType: string;
+      disposition: string | undefined;
+      parts: Map<number, Uint8Array>;
+    }
   >();
   let nextUpload = 1;
   const etag = (bytes: Uint8Array) => `"${bytes.length}-${bytes[0] ?? 0}"`;
@@ -64,14 +87,15 @@ export function fakeS3() {
     .mockImplementation(async (command: unknown): Promise<unknown> => {
       if (command instanceof PutObjectCommand) {
         const input = command.input;
-        objects.set(input.Key ?? "", {
+        bucketNamed(input.Bucket).set(input.Key ?? "", {
           bytes: await bytesOf(input.Body),
           contentType: input.ContentType ?? "application/octet-stream",
+          disposition: input.ContentDisposition,
         });
         return {};
       }
       if (command instanceof HeadObjectCommand) {
-        const object = objects.get(command.input.Key ?? "");
+        const object = bucketNamed(command.input.Bucket).get(command.input.Key ?? "");
         if (!object) throw Object.assign(new Error("NotFound"), { name: "NotFound" });
         return {
           ContentLength: object.bytes.length,
@@ -80,14 +104,16 @@ export function fakeS3() {
         };
       }
       if (command instanceof DeleteObjectCommand) {
-        objects.delete(command.input.Key ?? "");
+        bucketNamed(command.input.Bucket).delete(command.input.Key ?? "");
         return {};
       }
       if (command instanceof CreateMultipartUploadCommand) {
         const id = `upload-${nextUpload++}`;
         uploads.set(id, {
+          bucket: command.input.Bucket ?? "",
           key: command.input.Key ?? "",
           contentType: command.input.ContentType ?? "application/octet-stream",
+          disposition: command.input.ContentDisposition,
           parts: new Map(),
         });
         return { UploadId: id };
@@ -102,10 +128,7 @@ export function fakeS3() {
       if (command instanceof UploadPartCopyCommand) {
         const upload = uploads.get(command.input.UploadId ?? "");
         if (!upload) throw noSuchUpload();
-        const sourceKey = decodeURIComponent(
-          (command.input.CopySource ?? "").split("/").slice(1).join("/"),
-        );
-        const source = objects.get(sourceKey);
+        const source = sourceOf(command.input.CopySource ?? "");
         const [start = 0, end = 0] = (command.input.CopySourceRange ?? "")
           .replace("bytes=", "")
           .split("-")
@@ -135,9 +158,10 @@ export function fakeS3() {
         const numbers = (command.input.MultipartUpload?.Parts ?? []).map(
           (part) => part.PartNumber ?? 0,
         );
-        objects.set(upload.key, {
+        bucketNamed(upload.bucket).set(upload.key, {
           bytes: concat(numbers.map((number) => upload.parts.get(number) ?? new Uint8Array())),
           contentType: upload.contentType,
+          disposition: upload.disposition,
         });
         uploads.delete(command.input.UploadId ?? "");
         return {};
@@ -150,7 +174,7 @@ export function fakeS3() {
     });
 
   const realFetch = globalThis.fetch;
-  const prefix = `${FAKE_R2_ENV.R2_ENDPOINT}/${FAKE_R2_ENV.R2_BUCKET}/`;
+  const prefix = `${FAKE_R2_ENV.R2_ENDPOINT}/`;
   const fetchSpy = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -162,7 +186,9 @@ export function fakeS3() {
       if (!url.searchParams.get("X-Amz-Signature") && !headers.get("authorization")) {
         return new Response(null, { status: 403 });
       }
-      const key = decodeURIComponent(url.pathname.slice(`/${FAKE_R2_ENV.R2_BUCKET}/`.length));
+      const [, bucket = "", ...segments] = url.pathname.split("/");
+      const stored = bucketNamed(bucket);
+      const key = decodeURIComponent(segments.join("/"));
       const method = init?.method ?? "GET";
       const uploadId = url.searchParams.get("uploadId");
       const xml = (body: string, status = 200) =>
@@ -171,8 +197,10 @@ export function fakeS3() {
       if (method === "POST" && url.searchParams.has("uploads")) {
         const id = `upload-${nextUpload++}`;
         uploads.set(id, {
+          bucket,
           key,
           contentType: headers.get("content-type") ?? "application/octet-stream",
+          disposition: headers.get("content-disposition") ?? undefined,
           parts: new Map(),
         });
         return xml(
@@ -202,9 +230,10 @@ export function fakeS3() {
           const numbers = [...body.matchAll(/<PartNumber>(\d+)<\/PartNumber>/g)].map((m) =>
             Number(m[1]),
           );
-          objects.set(upload.key, {
+          bucketNamed(upload.bucket).set(upload.key, {
             bytes: concat(numbers.map((number) => upload.parts.get(number) ?? new Uint8Array())),
             contentType: upload.contentType,
+            disposition: upload.disposition,
           });
           uploads.delete(uploadId);
           return xml("<CompleteMultipartUploadResult></CompleteMultipartUploadResult>");
@@ -212,8 +241,7 @@ export function fakeS3() {
         const partNumber = Number(url.searchParams.get("partNumber"));
         const copySource = headers.get("x-amz-copy-source");
         if (copySource) {
-          const sourceKey = decodeURIComponent(copySource.split("/").slice(2).join("/"));
-          const source = objects.get(sourceKey);
+          const source = sourceOf(copySource);
           const [start = 0, end = 0] = (headers.get("x-amz-copy-source-range") ?? "")
             .replace("bytes=", "")
             .split("-")
@@ -228,53 +256,70 @@ export function fakeS3() {
         return new Response(null, { status: 200, headers: { ETag: etag(bytes) } });
       }
       if (method === "PUT" && headers.get("x-amz-copy-source")) {
-        const sourceKey = decodeURIComponent(
-          (headers.get("x-amz-copy-source") ?? "").split("/").slice(2).join("/"),
-        );
-        const source = objects.get(sourceKey);
+        const source = sourceOf(headers.get("x-amz-copy-source") ?? "");
         if (!source) return xml("<Error><Code>NoSuchKey</Code></Error>", 404);
-        objects.set(key, { bytes: source.bytes.slice(), contentType: source.contentType });
+        const replaces = headers.get("x-amz-metadata-directive") === "REPLACE";
+        stored.set(key, {
+          bytes: source.bytes.slice(),
+          contentType: replaces
+            ? (headers.get("content-type") ?? "application/octet-stream")
+            : source.contentType,
+          disposition: replaces
+            ? (headers.get("content-disposition") ?? undefined)
+            : source.disposition,
+          cacheControl: replaces
+            ? (headers.get("cache-control") ?? undefined)
+            : source.cacheControl,
+        });
         return xml("<CopyObjectResult></CopyObjectResult>");
       }
       if (method === "PUT") {
-        // Presigned PUTs that sign their size are refused with another size, as S3 does.
+        // Presigned PUTs are refused with another size, or without a header, than they sign.
         const signed = url.searchParams.get("X-Amz-SignedHeaders")?.split(";") ?? [];
         const sent = await bytesOf(init?.body);
         const declared = headers.get("content-length");
         if (
-          signed.includes("content-length") &&
-          declared !== null &&
-          Number(declared) !== sent.length
+          (signed.includes("content-length") &&
+            declared !== null &&
+            Number(declared) !== sent.length) ||
+          (signed.includes("content-disposition") && !headers.has("content-disposition"))
         ) {
           return xml("<Error><Code>SignatureDoesNotMatch</Code></Error>", 403);
         }
-        objects.set(key, {
+        stored.set(key, {
           bytes: sent,
           contentType: headers.get("Content-Type") ?? "application/octet-stream",
+          disposition: headers.get("Content-Disposition") ?? undefined,
         });
         return new Response(null, { status: 200 });
       }
-      const object = objects.get(key);
+      const object = stored.get(key);
       if (!object) return new Response(null, { status: 404 });
       const range = /bytes=(\d+)-(\d+)/.exec(new Headers(init?.headers).get("Range") ?? "");
       const bytes = range
         ? object.bytes.slice(Number(range[1]), Number(range[2]) + 1)
         : object.bytes;
-      return new Response(new Uint8Array(bytes), {
+      return new Response(method === "HEAD" ? null : new Uint8Array(bytes), {
         status: range ? 206 : 200,
-        headers: { "Content-Type": object.contentType },
+        headers: {
+          "Content-Type": object.contentType,
+          ...(object.disposition ? { "Content-Disposition": object.disposition } : {}),
+          ...(object.cacheControl ? { "Cache-Control": object.cacheControl } : {}),
+        },
       });
     });
 
   return {
+    /** The main bucket's objects by key, and the private bucket's. */
     objects,
+    privateObjects,
     uploads,
     /** Sends bytes to a presigned URL, as a browser would. */
     put: async (url: string, bytes: Uint8Array, contentType = "application/octet-stream") =>
       await fetch(url, {
         method: "PUT",
         body: new Uint8Array(bytes),
-        headers: { "Content-Type": contentType },
+        headers: objectHeaders(contentType),
       }),
     restore: () => {
       send.mockRestore();

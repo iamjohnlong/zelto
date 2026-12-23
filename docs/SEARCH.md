@@ -15,7 +15,7 @@ Built-in search needs nothing and is always current; use it for the Studio and s
 
 ## External search engines
 
-Each environment can sync to one engine. Zelto copies the content you choose, as it changes: publishing, unpublishing, deleting and restoring an entry updates the engine within seconds. Configure it under **Settings → Search → External search engine** (`settings:write`).
+Each environment can sync to one engine. Zelto copies the content you choose, as it changes: publishing, unpublishing, deleting and restoring an entry updates the engine within seconds. Configure it under **Settings → Search → External search engine** (`settings:write` and `content:read`). Someone whose own role is [limited to some content](./PERMISSIONS.md#what-a-limited-role-cant-set-up) can only save a sync that follows a role no broader than theirs.
 
 | Setting                 | Meaning                                                                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,6 +32,8 @@ Each environment can sync to one engine. Zelto copies the content you choose, as
 | **Follow a role**       | A custom role whose [content rules](./PERMISSIONS.md) and hidden fields the sync applies                                                    |
 
 Keys need the `ZELTO_ENCRYPTION_KEY` deployment variable (32+ random characters), like every stored secret. The engine's URL goes through the same checks as [remote sources](./REMOTE-CONTENT.md#security): `http(s)` only, and no private, loopback or link-local addresses unless the deployment sets `ZELTO_REMOTE_ALLOW_PRIVATE=1` (for an engine on your own machine during development).
+
+Both keys go only to the host they were saved for. When the URL (or Algolia's application ID) moves the engine to another scheme, host or port, enter them again.
 
 Saving settings that change what's copied (engine, URL, stages, locales, index name, models, fields, access) starts a [full reindex](#reindexing). Changing only a key doesn't.
 
@@ -172,5 +174,5 @@ The sync runs on the server, so no one's role limits it: what you configure is w
 - **Public content only, by default.** With **Only public content** on, a model is copied only in the stages the Public API makes public; turning a model's public access off removes its documents at the next reindex. Turn it off only when every key to the engine is private (e.g. the proxy with a token, or a server-side search).
 - **Hidden fields.** Pick a custom role under **Follow a role** to leave out entries the role's content rules hide and fields its field access hides. Fields you don't pick are never sent either.
 - **Keys.** Both keys are sealed with `ZELTO_ENCRYPTION_KEY`; the admin key is only used by the sync, the search-only key only by the proxy. Give the search-only key search rights alone.
-- **Network.** The engine URL can't point at private addresses unless `ZELTO_REMOTE_ALLOW_PRIVATE=1`. Host names are checked as written, so run the deployment where private networks are firewalled from it (DNS rebinding).
+- **Network.** The engine URL can't point at private addresses unless `ZELTO_REMOTE_ALLOW_PRIVATE=1`. What its host name resolves to is checked before each request ([SECURITY.md](./SECURITY.md#outbound-requests)).
 - **Audit.** Changing, reindexing and disconnecting are in the audit log (`externalSearch.update`, `externalSearch.reindex`, `externalSearch.remove`).

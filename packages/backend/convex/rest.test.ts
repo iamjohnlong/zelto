@@ -232,4 +232,62 @@ describe("REST Content API", () => {
     });
     expect(doc.body.servers[0].url).toMatch(/\/rest\/v1$/);
   });
+
+  it("answers a write with the entry's id only, unless the token reads content", async () => {
+    const t = newBackend();
+    const { owner, environmentId, request } = await setupRest(
+      t,
+      WRITE.filter((permission) => permission !== "content:read"),
+    );
+    const id = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Unreleased" },
+    });
+    expect(await request("PATCH", `posts/${id}`, {})).toEqual({
+      status: 200,
+      body: { data: { id } },
+    });
+    const created = await request("POST", "posts", { title: "New" });
+    expect(created).toEqual({ status: 201, body: { data: { id: expect.any(String) } } });
+    expect(await request("POST", `posts/${id}/publish`)).toMatchObject({
+      status: 200,
+      body: { data: { id }, unchanged: false },
+    });
+    expect((await request("POST", `posts/${id}/unpublish`)).body).toEqual({ data: { id } });
+    expect((await request("PUT", "siteSettings", { siteName: "Site" })).body).toEqual({
+      data: { id: expect.any(String) },
+    });
+    const mutation = await t.run(async (ctx) => (await ctx.db.query("apiTokens").first())?._id);
+    if (!mutation) throw new Error("no token");
+    await t.run((ctx) => ctx.db.patch(mutation, { permissions: WRITE }));
+    expect((await request("PATCH", `posts/${id}`, {})).body.data.fields.title).toBe("Unreleased");
+  });
+
+  it("writes only with a token that reads DRAFT, and names only stages it reads", async () => {
+    const t = newBackend();
+    const { owner, environmentId, request } = await setupRest(t);
+    const id = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello" },
+    });
+    await owner.mutation(api.entries.publish, { entryId: id });
+    expect((await request("GET", `posts/${id}`)).body.data.documentInStages).toEqual([
+      "DRAFT",
+      "PUBLISHED",
+    ]);
+    await t.run(async (ctx) => {
+      const token = await ctx.db.query("apiTokens").first();
+      if (token) await ctx.db.patch(token._id, { stages: ["PUBLISHED"] });
+    });
+    const refused = {
+      status: 403,
+      body: { error: { message: "This token can't read the DRAFT stage" } },
+    };
+    expect(await request("PATCH", `posts/${id}`, { title: "Changed" })).toMatchObject(refused);
+    expect(await request("POST", `posts/${id}/publish`)).toMatchObject(refused);
+    expect(await request("DELETE", `posts/${id}`)).toMatchObject(refused);
+    expect((await request("GET", `posts/${id}`)).body.data.documentInStages).toEqual(["PUBLISHED"]);
+  });
 });

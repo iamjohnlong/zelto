@@ -8,14 +8,14 @@ Zelto can read data from other APIs and serve it next to your own content (FED-0
 
 ## Remote sources
 
-Manage sources under **Settings → Remote sources**. Everyone who can read settings sees the list (name, kind, host, type prefix, cache TTL and whether debug logging is on); adding, editing and deleting need `settings:write`. **Add source** starts a blank REST or GraphQL source, or one from a [preset](#presets), which asks only for the preset's inputs. **Edit** opens the source in a sheet whose header shows its id (`rsc_…`, what [schema-as-code](./SCHEMA-AS-CODE.md#remote-data-and-external-references) fields name) and the fields that read it. Its tabs:
+Manage sources under **Settings → Remote sources**. Everyone who can read settings sees the list (name, kind, host, type prefix, cache TTL and whether debug logging is on; without `settings:write`, only the origin of a source's URL is given out); adding, editing and deleting need `settings:write`. A source receives the entry values its requests name, so adding and editing one, its secrets included, also take `content:read` and a role without [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up). **Add source** starts a blank REST or GraphQL source, or one from a [preset](#presets), which asks only for the preset's inputs. **Edit** opens the source in a sheet whose header shows its id (`rsc_…`, what [schema-as-code](./SCHEMA-AS-CODE.md#remote-data-and-external-references) fields name) and the fields that read it. Its tabs:
 
 - **Connection:** name, type prefix, URL, timeout, headers, secrets, OAuth client credentials, and caching and limits with **Clear cache**.
 - **Types:** the SDL editor and, for GraphQL sources, [Import from introspection](#sdl).
 - **Picker & Query fields:** external types and top-level fields, each with its [request](#requests-and-templates).
 - **Test request** and **Debug log**: see [Debugging](#debugging).
 
-**Save source** saves everything but the secrets and the debug switch, which take effect at once. A source has these settings:
+**Save source** saves everything but the secrets and the debug switch, which take effect at once. A source's secrets go only to the origins (scheme, host and port) they were saved for: when its URL or token URL moves to another one, the **Connection** tab asks for every secret again, and they're saved with the source. A source has these settings:
 
 | Setting                   | What it does                                                                                                                                                                                                      |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,6 +32,8 @@ Manage sources under **Settings → Remote sources**. Everyone who can read sett
 | Timeout                   | 500 ms to 30 s.                                                                                                                                                                                                   |
 | Cache TTL, stale-if-error | See [Caching and limits](#caching-and-limits).                                                                                                                                                                    |
 | Rate limit                | Requests per minute to this source. 0 turns the limit off.                                                                                                                                                        |
+
+Zelto sets the headers `Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Content-Type` and `User-Agent` itself, so a source can't.
 
 A source can't be deleted while fields still read it (the ⋯ menu's **Delete source** says which ones). Its SDL can't drop a type that a field uses either. Cloning an environment copies its sources with the same ids, so the cloned fields keep working. Export bundles carry the fields but not the sources, because sources hold secrets: create the source in the target environment first, then point the fields at it.
 
@@ -80,7 +82,7 @@ Placeholders available in templates:
 | External lookup  | `{{id}}`, `{{locale}}`                                                                                                  |
 | Header values    | `{{secrets.<name>}}`                                                                                                    |
 
-In a path, filled-in values are URL-encoded. In a JSON template, a placeholder that is a whole string, `"{{doc.price}}"`, becomes the value with its JSON type (`null` when it's missing). Any other placeholder becomes JSON-escaped text, so it works inside a string such as `"id:\"{{id}}\""`, and works bare for numbers.
+In a path, filled-in values are URL-encoded, and a request whose path would have a `.` or `..` segment is refused (`REMOTE_URL_REFUSED`). In a JSON template, a placeholder that is a whole string, `"{{doc.price}}"`, becomes the value with its JSON type (`null` when it's missing). Any other placeholder becomes JSON-escaped text, so it works inside a string such as `"id:\"{{id}}\""`, and works bare for numbers.
 
 ## Remote fields
 
@@ -145,12 +147,12 @@ A second source made from the same preset gets numbered type prefixes and top-le
 
 ## Security
 
-- Requests go only to `http`/`https` URLs, never with credentials in the URL. Private, loopback and link-local addresses are refused, including `localhost`, `*.local`, `*.internal`, `10/8`, `172.16/12`, `192.168/16`, `127/8`, `169.254/16` (cloud metadata), `fc00::/7` and `fe80::/10`. Redirects are followed by hand, at most 3, and each target is checked the same way.
+- Requests go only to `http`/`https` URLs, never with credentials in the URL. Private, loopback and link-local addresses are refused, including `localhost`, `*.local`, `*.internal`, `10/8`, `172.16/12`, `192.168/16`, `127/8`, `169.254/16` (cloud metadata), `fc00::/7` and `fe80::/10`. Redirects are followed by hand, at most 3, and each target is checked the same way. A redirect to another origin gets none of the source's headers but `Accept`, `Accept-Language` and `User-Agent`, and is refused when it would send a body on.
 - Host names are resolved before each request, and the request is refused when any address they resolve to is private; the connection then goes to the checked address, so a name can't be switched to a private address between the check and the request ([SECURITY.md](./SECURITY.md#outbound-requests)).
 - For local development against a mock server, set `ZELTO_REMOTE_ALLOW_PRIVATE=1` on the deployment (`npx convex env set ZELTO_REMOTE_ALLOW_PRIVATE 1`). Unset it again afterwards (`npx convex env remove ZELTO_REMOTE_ALLOW_PRIVATE`); never set it in production. While it's set, the source's sheet shows **Private addresses allowed**.
 - `scripts/dev/mock-remote.mjs` is such a mock: `node scripts/dev/mock-remote.mjs` serves a small product API on `http://127.0.0.1:4545` (`GET /products?q=`, `GET /products/:id`) that wants the header `x-api-key: dev-key-0123456789`. Point a REST source at it with that header read from a secret, an SDL `Product { id title price currency inStock image tags }`, and an external type `Product` (search `/products?q={{query}}` with result path `items`, lookup `/products/{{id}}`, image path `image`).
 - Secrets need `ZELTO_ENCRYPTION_KEY` (at least 32 random characters); without it the **Secrets** form says so and can't store any. Changing the key makes stored secrets unreadable (`REMOTE_SECRET_UNAVAILABLE`); set them again.
-- Debug logs redact headers that read secrets, the OAuth token, and any secret value that appears in a URL, body or response.
+- Debug logs redact headers that read secrets, the OAuth token, and any secret value that appears in a URL, body or response. People who may change settings but not read all of the project's content see each call's method, status, outcome and duration, not its URL, headers, bodies or error.
 
 ## Debugging
 

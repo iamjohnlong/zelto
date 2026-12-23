@@ -72,6 +72,13 @@ const ACCESS_OPTIONS = [
     },
   },
 ];
+/** Offered where the environment has stages of its own, like QA. */
+const EVERY_STAGE_OPTION = {
+  value: "all",
+  get label() {
+    return t("apiTokensSection.everyStage");
+  },
+};
 const STAGES_BY_ACCESS: Record<string, string[]> = {
   published: ["PUBLISHED"],
   preview: ["DRAFT", "PUBLISHED"],
@@ -253,6 +260,15 @@ export function ApiTokensSection() {
   );
 }
 
+/** Who made a token, or null once they're gone. */
+function creatorText(createdBy: { kind: "user" | "token"; name: string | null }): string | null {
+  const { kind, name } = createdBy;
+  if (name === null) return null;
+  return kind === "token"
+    ? t("apiTokensSection.createdWithToken", { name })
+    : t("apiTokensSection.createdBy", { name });
+}
+
 function TokensTable() {
   const workspace = useWorkspace();
   const tokens = useQuery(() =>
@@ -354,6 +370,9 @@ function TokensTable() {
                         )}
                       </Show>
                     </span>
+                    <Show when={creatorText(token.createdBy)}>
+                      {(text) => <span class="block text-xs font-normal text-muted">{text()}</span>}
+                    </Show>
                   </td>
                   <td class={`${tableClasses.cell} whitespace-nowrap ${tableClasses.hideBelow.sm}`}>
                     <span class="inline-flex items-center gap-0.5">
@@ -386,7 +405,15 @@ function TokensTable() {
                           <span class="text-[0.8125rem] text-muted">{t("common.readOnly")}</span>
                         }
                       >
-                        {(option) => <Badge tone="warning">{option.short}</Badge>}
+                        {(option) => (
+                          <Badge tone="warning">
+                            {option.value === "content:publish" && token.publishStages.length > 0
+                              ? t("apiTokensSection.publishTo", {
+                                  stages: token.publishStages.map(stageName).join(", "),
+                                })
+                              : option.short}
+                          </Badge>
+                        )}
                       </For>
                     </div>
                   </td>
@@ -485,6 +512,11 @@ function TokenDrawer(props: { onCreated: (token: string) => void }) {
   const create = useConvexMutation(api.apiTokens.create);
   const [open, setOpen] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const stages = () => workspace().environment.stages.map((stage) => stage.apiId);
+  const accessOptions = () =>
+    stages().some((stage) => !STAGES_BY_ACCESS.preview?.includes(stage))
+      ? [...ACCESS_OPTIONS, EVERY_STAGE_OPTION]
+      : ACCESS_OPTIONS;
 
   const form = createForm<TokenFormValues>({
     defaultValues: EMPTY_TOKEN,
@@ -504,7 +536,7 @@ function TokenDrawer(props: { onCreated: (token: string) => void }) {
           environmentId: workspace().environment._id,
           name: values.name,
           permissions: ["content:read", ...values.writes],
-          stages: STAGES_BY_ACCESS[values.access] ?? ["PUBLISHED"],
+          stages: values.access === "all" ? stages() : (STAGES_BY_ACCESS[values.access] ?? []),
           ...(values.expiry === "never"
             ? {}
             : { expiresAt: Date.now() + Number(values.expiry) * DAY_MS }),
@@ -564,7 +596,7 @@ function TokenDrawer(props: { onCreated: (token: string) => void }) {
       >
         <SelectField
           label={t("apiTokensSection.canRead")}
-          options={ACCESS_OPTIONS}
+          options={accessOptions()}
           value={form.values().access}
           onValueChange={(value) => form.setValue("access", value ?? "published")}
         />

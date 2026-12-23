@@ -1,5 +1,11 @@
 import type { Infer } from "convex/values";
-import { createRemoteJWKSet, errors as joseErrors, jwtVerify } from "jose";
+import {
+  createRemoteJWKSet,
+  customFetch,
+  type FetchImplementation,
+  errors as joseErrors,
+  jwtVerify,
+} from "jose";
 import type { SsoIdentity, tokenAuthMethodV } from "./ssoSchema";
 
 /**
@@ -58,6 +64,7 @@ export async function discover(issuerInput: string, hasSecret: boolean): Promise
   try {
     response = await fetch(`${issuer}/.well-known/openid-configuration`, {
       headers: { Accept: "application/json" },
+      redirect: "error",
     });
   } catch (error) {
     throw new OidcError(
@@ -155,7 +162,12 @@ export async function exchangeCode(args: {
   }
   let response: Response;
   try {
-    response = await fetch(args.tokenEndpoint, { method: "POST", headers, body });
+    response = await fetch(args.tokenEndpoint, {
+      method: "POST",
+      headers,
+      body,
+      redirect: "error",
+    });
   } catch (error) {
     throw new OidcError(
       "TOKEN_EXCHANGE_FAILED",
@@ -188,6 +200,10 @@ const ALGORITHMS = [
   "EdDSA",
 ];
 
+/** The key set request of `jwtVerify`, refusing redirects like the other requests here. */
+const fetchKeySet: FetchImplementation = (url, options) =>
+  fetch(url, { ...options, redirect: "error" });
+
 /**
  * Validates the id_token (OIDC Core §3.1.3.7): signature against the issuer's JWKS, `iss`,
  * `aud` (and `azp` when there are several audiences), `exp`/`iat`, and the request's `nonce`.
@@ -206,7 +222,8 @@ export async function verifyIdToken(
 ): Promise<SsoIdentity> {
   let claims: Record<string, unknown>;
   try {
-    const verified = await jwtVerify(idToken, createRemoteJWKSet(new URL(expected.jwksUri)), {
+    const keySet = createRemoteJWKSet(new URL(expected.jwksUri), { [customFetch]: fetchKeySet });
+    const verified = await jwtVerify(idToken, keySet, {
       issuer: expected.issuer,
       audience: expected.clientId,
       algorithms: ALGORITHMS,

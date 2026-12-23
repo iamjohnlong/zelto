@@ -1,6 +1,6 @@
-import type { LanguageModelV4Content } from "@ai-sdk/provider";
+import { APICallError, type LanguageModelV4Content } from "@ai-sdk/provider";
 import { mockModel } from "@convex-dev/agent";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   addMember,
   type Backend,
@@ -171,5 +171,29 @@ describe("Copilot", () => {
       .find((part) => part.kind === "tool");
     expect(proposal).toMatchObject({ output: { error: expect.stringContaining("can't change") } });
     expect(await editor.query(api.changesets.list, { environmentId, status: "draft" })).toEqual([]);
+  });
+
+  it("says the provider refused, without its address or answer", async () => {
+    const t = newBackend();
+    const { owner, environmentId } = await setup(t);
+    model = mockModel({ contentSteps: [[{ type: "text", text: "unused" }]] });
+    const refusal = new APICallError({
+      message: "Bad key at models.intranet.example",
+      url: "http://models.intranet.example/v1/chat",
+      requestBodyValues: {},
+      statusCode: 401,
+      isRetryable: false,
+    });
+    const fails = () => Promise.reject(refusal);
+    Object.assign(model, { doGenerate: fails, doStream: fails });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    await owner.mutation(api.copilot.send, { environmentId, prompt: "Hello", pageTools: [] });
+    await settle(t);
+    expect(await owner.query(api.copilot.state, { environmentId })).toMatchObject({
+      status: "idle",
+      error: "The AI provider refused the request (status 401)",
+    });
+    expect(JSON.stringify(log.mock.calls)).toContain("models.intranet.example");
   });
 });

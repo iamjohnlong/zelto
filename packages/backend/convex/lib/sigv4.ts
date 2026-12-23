@@ -1,6 +1,6 @@
 /**
  * AWS Signature Version 4 (header-based) with Web Crypto, so S3-compatible storage (AWS S3,
- * Cloudflare R2, MinIO, Backblaze B2…) is written with plain `fetch` and no AWS SDK. See
+ * Cloudflare R2, MinIO, Backblaze B2…) is written with plain requests and no AWS SDK. See
  * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html.
  * Used by the warehouse export (convex/warehouseExports.ts, docs/DATA-EXPORT.md).
  */
@@ -154,8 +154,6 @@ export interface S3Target {
   bucket: string;
   /** `endpoint/bucket/key` instead of `bucket.endpoint-host/key`. */
   pathStyle: boolean;
-  /** Called with the object URL right before each request; throws to refuse it. */
-  beforeSend?: (url: string) => Promise<void>;
   credentials: SigV4Credentials;
 }
 
@@ -177,39 +175,41 @@ export function objectUrl(target: S3Target, key: string): string {
     : `${endpoint.protocol}//${target.bucket}.${endpoint.host}${base}/${path}`;
 }
 
-/** Writes one object; throws with S3's error code and message when it isn't stored. */
+/**
+ * Makes a signed request. The storage's address is one someone typed, so this has to go through
+ * the guarded fetch (`safeFetch`, lib/remoteFetch.ts), without following redirects.
+ */
+export type SendSigned = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: ArrayBuffer },
+) => Promise<{ status: number; text: string }>;
+
+/** Writes one object with `send`; throws with S3's error code and message when it isn't stored. */
 export async function putObject(
+  send: SendSigned,
   target: S3Target,
   key: string,
-  body: string,
+  body: ArrayBuffer,
   contentType: string,
 ): Promise<void> {
   const url = objectUrl(target, key);
-  await target.beforeSend?.(url);
-  const bytes = encoder.encode(body);
   const headers = await signRequest({
     method: "PUT",
     url,
     headers: { "content-type": contentType },
-    body: bytes,
+    body: new Uint8Array(body),
     region: target.region,
     service: "s3",
     credentials: target.credentials,
   });
-  // `host` is set by fetch itself.
+  // `host` is set by the HTTP client itself.
   const { host: _host, ...sent } = headers;
-  const response = await fetch(url, {
-    method: "PUT",
-    headers: sent,
-    body: bytes,
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!response.ok) {
-    const text = await response.text();
+  const { status, text } = await send(url, { method: "PUT", headers: sent, body });
+  if (status < 200 || status >= 300) {
     const code = /<Code>([^<]*)<\/Code>/.exec(text)?.[1];
     const message = /<Message>([^<]*)<\/Message>/.exec(text)?.[1];
     throw new Error(
-      `Storage answered ${response.status}${code ? ` ${code}` : ""}${message ? `: ${message}` : ""}`,
+      `Storage answered ${status}${code ? ` ${code}` : ""}${message ? `: ${message}` : ""}`,
     );
   }
 }

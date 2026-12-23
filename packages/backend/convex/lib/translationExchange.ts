@@ -25,7 +25,7 @@ import { ConvexError } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { audit } from "./audit";
-import { actorGuard, type ContentGuard } from "./contentRules";
+import { actorGuard, assertFieldsVisible, type ContentGuard } from "./contentRules";
 import { describeEntry, type EntryView } from "./entryView";
 import { DRAFT, updateDraft } from "./entryWrites";
 import { fail } from "./errors";
@@ -151,11 +151,17 @@ function assertLocales(environment: Doc<"environments">, source: string, target:
 /** The entries a selection names, in order, at most MAX_TRANSLATION_ENTRIES (and whether more). */
 async function selectedEntries(
   ctx: QueryCtx | MutationCtx,
-  environment: Doc<"environments">,
-  snapshot: SchemaSnapshot,
-  selection: TranslationSelection,
-  sourceLocale: string,
+  args: {
+    environment: Doc<"environments">;
+    snapshot: SchemaSnapshot;
+    selection: TranslationSelection;
+    sourceLocale: string;
+    /** Who exports, and what they may read: a view's filters see only that. */
+    actorId: string;
+    guard: ContentGuard;
+  },
 ): Promise<{ entries: Doc<"entries">[]; truncated: boolean }> {
+  const { environment, snapshot, selection, sourceLocale, guard } = args;
   const live = (entry: Doc<"entries"> | null): entry is Doc<"entries"> =>
     entry !== null && entry.environmentId === environment._id && entry.deletedAt === undefined;
   if (selection.kind === "entries") {
@@ -187,9 +193,19 @@ async function selectedEntries(
   const view = selection.viewId ? await ctx.db.get(selection.viewId) : null;
   if (
     selection.viewId &&
-    (!view || view.environmentId !== environment._id || view.modelId !== model.id)
+    (!view ||
+      view.environmentId !== environment._id ||
+      view.modelId !== model.id ||
+      (!view.shared && view.ownerId !== args.actorId))
   ) {
     fail("NOT_FOUND", "Saved view not found");
+  }
+  if (view) {
+    assertFieldsVisible(
+      guard,
+      model,
+      view.config.filters.map((filter) => filter.field),
+    );
   }
   // A view's filters are checked on each entry's draft in the source locale; reading stops at a
   // bounded number of entries, so a narrow view over a big model may report `truncated`.
@@ -204,12 +220,7 @@ async function selectedEntries(
   const entries: Doc<"entries">[] = [];
   for (const entry of rows.filter(live)) {
     if (view && view.config.filters.length > 0) {
-      const row = await describeEntry(ctx, {
-        entry,
-        snapshot,
-        stage: DRAFT,
-        chain: [sourceLocale],
-      });
+      const row = await ownView(ctx, guard, entry, snapshot, sourceLocale);
       if (!row || !view.config.filters.every((filter) => matchesFilter(model, row, filter)))
         continue;
     }
@@ -228,17 +239,15 @@ function titleOf(model: ModelDef, view: EntryView): string | null {
   return typeof value === "string" && value ? value : null;
 }
 
-/** The own (no fallback) draft views of an entry in a locale, as the caller may read them. */
-async function ownView(
+/** The own (no fallback) draft view of an entry in a locale, as the caller may read it. */
+const ownView = (
   ctx: QueryCtx | MutationCtx,
   guard: ContentGuard,
   entry: Doc<"entries">,
   snapshot: SchemaSnapshot,
   locale: string,
-): Promise<EntryView | null> {
-  const view = await describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain: [locale] });
-  return view && guard.view(view);
-}
+): Promise<EntryView | null> =>
+  describeEntry(ctx, { entry, snapshot, stage: DRAFT, chain: [locale], guard });
 
 export interface ExportResult {
   filename: string;
@@ -275,13 +284,14 @@ export async function exportTranslations(
   assertLocales(environment, sourceLocale, targetLocale);
   const snapshot = await loadSnapshot(ctx, environment._id);
   const guard = await actorGuard(ctx, environment, args.actorId, snapshot);
-  const { entries, truncated } = await selectedEntries(
-    ctx,
+  const { entries, truncated } = await selectedEntries(ctx, {
     environment,
     snapshot,
-    args.selection,
+    selection: args.selection,
     sourceLocale,
-  );
+    actorId: args.actorId,
+    guard,
+  });
   const memory = { projectId: environment.projectId, sourceLocale, targetLocale };
   const units: TranslationFileUnit[] = [];
   const titles: Record<string, string> = {};
@@ -300,7 +310,7 @@ export async function exportTranslations(
       const segmented = segmentValue(unit.type, unit.value);
       if (segmented.segments.length === 0) continue;
       const matches = args.useMemory
-        ? await memoryMatches(ctx, memory, segmented.segments)
+        ? await memoryMatches(ctx, guard, memory, segmented.segments)
         : new Map<string, InlineToken[]>();
       prefilled += matches.size;
       units.push({

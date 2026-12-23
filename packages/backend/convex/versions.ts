@@ -4,8 +4,8 @@ import type { Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requirePermission } from "./lib/access";
 import { audit } from "./lib/audit";
-import { actorGuard } from "./lib/contentRules";
-import { assertLocale, modelById, updateDraft } from "./lib/entryWrites";
+import { actorGuard, readsEntryIn } from "./lib/contentRules";
+import { assertLocale, DRAFT, modelById, updateDraft } from "./lib/entryWrites";
 import { fail } from "./lib/errors";
 import { mutation, query } from "./lib/functions";
 import { loadSnapshot } from "./lib/snapshot";
@@ -31,6 +31,11 @@ export const data = query({
     const { userId } = await requirePermission(ctx, environment.projectId, "content:read");
     const snapshot = await loadSnapshot(ctx, environment._id);
     const model = modelById(snapshot, entry.modelId);
+    // Content permissions: the role must read the entry, and versions in this locale and stage
+    // (the current draft is no version); hidden fields are left out (lib/contentRules.ts).
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const stage = args.ref.kind === "revision" ? args.ref.stage : DRAFT;
+    if (!(await readsEntryIn(ctx, guard, entry, [DRAFT, stage]))) return null;
     const stored = await loadVersionData(ctx, {
       entry,
       model,
@@ -39,13 +44,10 @@ export const data = query({
       ref: args.ref,
     });
     if (!stored) return null;
-    // Content permissions: the role must read versions in this locale and stage; hidden fields
-    // are left out (lib/contentRules.ts).
-    const guard = await actorGuard(ctx, environment, userId, snapshot);
     const data = toApi(model, snapshot, stored);
-    const stage = args.ref.kind === "revision" ? args.ref.stage : "DRAFT";
     const target = { modelId: model.id, locale: args.locale, stage, data };
-    return guard.allows("readVersions", target) ? guard.strip(model.id, data) : null;
+    const action = args.ref.kind === "draft" ? "read" : "readVersions";
+    return guard.allows(action, target) ? guard.strip(model.id, data) : null;
   },
 });
 
@@ -69,6 +71,13 @@ export const restore = mutation({
     assertLocale(environment, args.locale);
     const snapshot = await loadSnapshot(ctx, environment._id);
     const model = modelById(snapshot, entry.modelId);
+    // Content permissions: restoring reads the version, and a whole-entry restore leaves the
+    // fields the role can't change as they are (lib/contentRules.ts).
+    const guard = await actorGuard(ctx, environment, userId, snapshot);
+    const stage = args.ref.kind === "revision" ? args.ref.stage : DRAFT;
+    if (!(await readsEntryIn(ctx, guard, entry, [DRAFT, stage]))) {
+      fail("NOT_FOUND", "Entry not found");
+    }
     const stored = await loadVersionData(ctx, {
       entry,
       model,
@@ -78,16 +87,13 @@ export const restore = mutation({
     });
     if (!stored) fail("NOT_FOUND", "That version doesn't exist");
     const version = toApi(model, snapshot, stored);
-    // Content permissions: restoring reads the version, and a whole-entry restore leaves the
-    // fields the role can't change as they are (lib/contentRules.ts).
-    const guard = await actorGuard(ctx, environment, userId, snapshot);
-    const stage = args.ref.kind === "revision" ? args.ref.stage : "DRAFT";
     const target = { modelId: model.id, locale: args.locale, stage, data: version };
     if (!guard.allows("readVersions", target)) fail("NOT_FOUND", "That version doesn't exist");
     const limited = guard.fields(model.id);
     const { fields } = args;
     for (const apiId of fields ?? []) {
-      if (!model.fields.some((field) => field.apiId === apiId)) {
+      const known = model.fields.some((field) => field.apiId === apiId);
+      if (!known || limited[apiId] === "hidden") {
         fail("VALIDATION_FAILED", `"${apiId}" isn't a field of ${model.displayName}`);
       }
     }

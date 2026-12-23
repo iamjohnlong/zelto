@@ -100,8 +100,6 @@ export function describeAuthError(error: { error: string } & Record<string, unkn
   switch (error.error) {
     case "USERNAME_TAKEN":
       return t("authProviders.thatUsernameIsAlreadyTaken");
-    case "USER_NOT_FOUND":
-      return t("authProviders.noAccountExistsWithThatUsername");
     case "INVALID_CREDENTIALS":
       return t("authProviders.incorrectUsernameOrPassword");
     case "PASSWORD_TOO_SHORT":
@@ -112,6 +110,8 @@ export function describeAuthError(error: { error: string } & Record<string, unkn
       return t("authProviders.thatPasswordIsTooCommonChoose");
     case "USERNAME_HAS_INVALID_CHARACTERS":
       return t("authProviders.theUsernameContainsCharactersThatArent");
+    case "INVALID_RESET_LINK":
+      return t("authProviders.thisResetLinkNoLongerWorks");
     case "RATE_LIMITED":
       return t("authProviders.tooManyAttemptsTryAgainIn");
     case "INVALID_EMAIL":

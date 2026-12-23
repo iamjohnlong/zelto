@@ -6,9 +6,14 @@ import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { type AiUse, meteredModel } from "./ai";
 import { type EmbeddingConfig, type EmbeddingPurpose, embeddingConfig } from "./embeddings";
+import { fail } from "./errors";
+import { errorMessage, logEvent } from "./log";
+import { limitPublicLookups } from "./rateLimits";
 import { callKey, type RemoteCall, type RemoteOutcome } from "./remoteCalls";
 import {
   type HitSummary,
+  MAX_LOOKUPS,
+  MAX_SIMILAR_LIMIT,
   MAX_SIMILAR_TEXT,
   namespaceOf,
   type SimilarCallBody,
@@ -186,21 +191,43 @@ export async function searchSimilar(
 
 /**
  * Runs the semantic lookups a Content API query asked for (lib/semantic.ts `lookupSimilar`), for
- * its HTTP action (lib/remoteResolve.ts `withRemoteData`). Never throws: a failed lookup is an
- * outcome the query reports.
+ * its HTTP action (lib/remoteResolve.ts `withRemoteData`): MAX_LOOKUPS per request, `before` of
+ * them made already, and those of a request without a token (`publicRequest`) within a limit of
+ * their own. Never throws: a failed or refused lookup is an outcome the query reports.
  */
 export async function resolveSimilarCalls(
   ctx: ActionCtx,
   environmentId: Id<"environments">,
   calls: readonly RemoteCall[],
+  options: { before: number; publicRequest: Request | undefined },
 ): Promise<Record<string, RemoteOutcome>> {
   const results: Record<string, RemoteOutcome> = {};
   if (calls.length === 0) return results;
+  const { publicRequest } = options;
+  const refuse = (refused: readonly RemoteCall[], message: string) => {
+    for (const call of refused) {
+      results[callKey(call)] = { ok: false, code: "SEMANTIC_SEARCH_LIMITED", message };
+    }
+  };
+  const left = Math.max(0, MAX_LOOKUPS - options.before);
+  const allowed = calls.slice(0, left);
+  refuse(
+    calls.slice(left),
+    `A request can run at most ${MAX_LOOKUPS} semantic lookups (each _similar, and related on each entry): split it up`,
+  );
+  if (publicRequest && allowed.length > 0) {
+    const limited = await limitPublicLookups(ctx, publicRequest, environmentId, allowed.length);
+    if (limited) {
+      const seconds = Math.max(1, Math.ceil(limited.retryAfterMs / 1000));
+      refuse(allowed, `Too many semantic searches: try again in ${seconds} seconds`);
+      return results;
+    }
+  }
   const projectId = await ctx.runQuery(internal.semantic.projectOf, { environmentId });
-  for (const call of calls) {
+  for (const call of allowed) {
     const key = callKey(call);
     try {
-      if (!projectId) throw new Error("The environment is gone");
+      if (!projectId) fail("NOT_FOUND", "The environment is gone");
       const body: SimilarCallBody = JSON.parse(call.body ?? "{}");
       results[key] = {
         ok: true,
@@ -308,17 +335,25 @@ export async function searchAs(
   },
 ): Promise<HitSummary[]> {
   const { environmentId, userId, locale } = args;
-  const chain = await ctx.runQuery(internal.semantic.chainOf, { environmentId, locale });
+  if (args.modelIds.length === 0) return [];
+  const reads = await ctx.runQuery(internal.semantic.reading, {
+    environmentId,
+    userId,
+    locale,
+    ...(args.id !== undefined ? { likeId: args.id } : {}),
+  });
+  if (!reads) return [];
   const hits = await searchSimilar(ctx, {
     environmentId,
     projectId: args.projectId,
     userId,
     modelIds: args.modelIds,
     stage: DRAFT,
-    locales: chain,
+    locales: reads.locales,
     ...(args.text !== undefined ? { text: args.text } : {}),
     ...(args.id !== undefined ? { id: args.id } : {}),
-    limit: args.limit,
+    // Entries the person can't read don't take a place among the closest.
+    limit: reads.limited ? MAX_SIMILAR_LIMIT : args.limit,
     ...(args.threshold !== undefined ? { threshold: args.threshold } : {}),
   });
   return await ctx.runQuery(internal.semantic.summarize, {
@@ -327,6 +362,7 @@ export async function searchAs(
     stage: DRAFT,
     locale,
     hits,
+    limit: args.limit,
   });
 }
 
@@ -364,7 +400,10 @@ export async function searchContentFor(
   };
 }
 
-/** The code and message of a thrown error: a ConvexError's data, else the error's message. */
+/**
+ * The code and message of a failed lookup or sync, for API callers and the Studio: what a
+ * ConvexError says. Anything else is the deployment's business, and only logged.
+ */
 function errorInfo(error: unknown): { code?: string; message: string } {
   const data = error instanceof ConvexError ? error.data : undefined;
   if (typeof data === "object" && data !== null && "message" in data) {
@@ -373,5 +412,6 @@ function errorInfo(error: unknown): { code?: string; message: string } {
       message: String(data.message),
     };
   }
-  return { message: error instanceof Error ? error.message : String(error) };
+  logEvent("error", "semantic.failed", { error: errorMessage(error) });
+  return { message: "the search index couldn't be reached" };
 }

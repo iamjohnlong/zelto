@@ -11,8 +11,13 @@ export const localeOf = (segment: string): Locale | null =>
 export const PREVIEW_COOKIE = "zelto-preview";
 
 /** A path on this site, so a preview link can't redirect anywhere else. */
-export const localPath = (to: string | null) =>
-  to?.startsWith("/") && !to.startsWith("//") ? to : "/";
+export const localPath = (to: string | null) => {
+  const base = "http://local.invalid";
+  if (!to?.startsWith("/") || !URL.canParse(to, base)) return "/";
+  const url = new URL(to, base);
+  if (url.origin !== base) return "/";
+  return url.pathname.replace(/^\/+/, "/") + url.search + url.hash;
+};
 
 /** Dates (`YYYY-MM-DD`) are calendar days, so they're formatted in UTC to keep the same day. */
 export const formatDate = (value: string, locale: Locale) =>

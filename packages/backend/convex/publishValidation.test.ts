@@ -1,7 +1,15 @@
-import type { ModelDef } from "@zelto/core";
+import { EMPTY_BRAND_KIT, type ModelDef } from "@zelto/core";
 import { ConvexError } from "convex/values";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { changeSchema, field, newBackend, postModel, setupProject } from "../test/setup";
+import {
+  addRoleMember,
+  changeSchema,
+  field,
+  newBackend,
+  postModel,
+  type SessionClient,
+  setupProject,
+} from "../test/setup";
 import { api } from "./_generated/api";
 
 beforeEach(() => vi.useFakeTimers());
@@ -178,5 +186,61 @@ describe("publishing (PUB-08)", () => {
       ]),
     );
     expect(data.details.errors).toHaveLength(4);
+  });
+
+  it("tells a limited role about problems it can't see without quoting them", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await owner.mutation(api.environments.updateLocales, {
+      environmentId,
+      defaultLocale: "en",
+      locales: [
+        { code: "en", displayName: "English", fallbacks: [] },
+        { code: "de", displayName: "German", fallbacks: [] },
+      ],
+    });
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    await owner.mutation(api.brandKit.save, {
+      environmentId,
+      kit: {
+        ...EMPTY_BRAND_KIT,
+        bannedTerms: [{ term: "falcon" }],
+        blockPublishOnBannedTerms: true,
+      },
+    });
+    const permissions = ["content:read", "content:update", "content:publish"];
+    const noBody = await addRoleMember(t, owner, projectId, "no-body", {
+      permissions,
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_body", access: "hidden" }],
+    });
+    const german = await addRoleMember(t, owner, projectId, "german", {
+      permissions,
+      contentRules: [{ actions: ["read"], locales: ["de"] }],
+    });
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Project falcon", body: "Codename falcon" },
+    });
+    const problems = async (client: SessionClient) => {
+      const error = await client
+        .mutation(api.entries.publish, { entryId })
+        .catch((caught: unknown) => caught);
+      const data = error instanceof ConvexError ? error.data : error;
+      return data.details.errors.map((issue: { path: string; code: string }) => [
+        issue.path,
+        issue.code,
+        JSON.stringify(issue).includes("falcon"),
+      ]);
+    };
+    expect(await problems(owner)).toEqual([
+      ["title", "bannedTerm", true],
+      ["body", "bannedTerm", true],
+    ]);
+    expect(await problems(noBody)).toEqual([
+      ["title", "bannedTerm", true],
+      ["", "hidden", false],
+    ]);
+    expect(await problems(german)).toEqual([["", "hidden", false]]);
   });
 });

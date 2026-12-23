@@ -6,6 +6,7 @@ import { ChangeFeedError, changesRetentionMs, listChanges } from "./lib/changes"
 import { contentGuard } from "./lib/contentRules";
 import { tokenEnvironment } from "./lib/environments";
 import { query } from "./lib/functions";
+import { liveRefusal } from "./lib/tokenIp";
 
 /**
  * The change feed's entry points (lib/changes.ts): `read` serves `GET /rest/v1/changes`, and
@@ -17,6 +18,7 @@ const STATUS: Record<string, number> = {
   BAD_REQUEST: 400,
   UNAUTHENTICATED: 401,
   FORBIDDEN: 403,
+  IP_NOT_ALLOWED: 403,
   NOT_FOUND: 404,
   CURSOR_EXPIRED: 410,
 };
@@ -33,13 +35,16 @@ const feedArgs = {
   limit: v.optional(v.number()),
 };
 
-/** The token's view of its environment's feed. */
+/** The token's view of its environment's feed; `live` when a client reads it as a query. */
 async function readFeed(
   ctx: QueryCtx,
   args: { token: string; since?: string | undefined; limit?: number | undefined },
+  live: boolean,
 ) {
   const token = await authenticateToken(ctx, args.token);
   if (!token) return failure("UNAUTHENTICATED", "Invalid or expired API token");
+  const refused = live ? liveRefusal(token) : null;
+  if (refused) return failure(refused.code, refused.message);
   if (!token.permissions.includes("content:read")) {
     return failure("FORBIDDEN", "This token can't read content");
   }
@@ -76,14 +81,14 @@ export const read = internalQuery({
     body: v.string(),
     touchTokenId: v.union(v.id("apiTokens"), v.null()),
   }),
-  handler: readFeed,
+  handler: (ctx, args) => readFeed(ctx, args, false),
 });
 
 /** The same read as a reactive query: subscribers get a new page when changes arrive. */
 export const feed = query({
   args: feedArgs,
   returns: v.string(),
-  handler: async (ctx, args) => (await readFeed(ctx, args)).body,
+  handler: async (ctx, args) => (await readFeed(ctx, args, true)).body,
 });
 
 /** Changes kept per run of the purge; more reschedules it. */

@@ -16,6 +16,7 @@ import {
   rowOfField,
   writeBack,
 } from "./lib/coEditing";
+import { actorGuard, canReadEntry } from "./lib/contentRules";
 import { NEUTRAL_LOCALE } from "./lib/entryStore";
 import { mutation, query } from "./lib/functions";
 import { usernamesOf } from "./lib/users";
@@ -107,8 +108,12 @@ export const lastEdit = query({
   ),
   handler: async (ctx, { entryId }) => {
     const entry = await ctx.db.get(entryId);
-    if (!entry) return null;
-    await requirePermission(ctx, entry.projectId, "content:read");
+    const environment = entry && (await ctx.db.get(entry.environmentId));
+    if (!entry || !environment) return null;
+    const { userId } = await requirePermission(ctx, entry.projectId, "content:read");
+    if (!(await canReadEntry(ctx, await actorGuard(ctx, environment, userId), { entry }))) {
+      return null;
+    }
     const names = await usernamesOf(ctx, [entry.updatedBy]);
     return {
       userId: entry.updatedBy,
@@ -118,7 +123,7 @@ export const lastEdit = query({
   },
 });
 
-/** Where this session's caret (or selection) is in a co-edited document. */
+/** Where this session's caret (or selection) is in a co-edited document. Sessions are per person. */
 export const cursor = mutation({
   args: { docId: v.string(), session: v.string(), from: v.number(), to: v.number() },
   returns: v.null(),
@@ -126,7 +131,7 @@ export const cursor = mutation({
     const { userId } = await loadDocTarget(ctx, args.docId, "read");
     const existing = await ctx.db
       .query("coEditCursors")
-      .withIndex("by_session", (q) => q.eq("session", args.session))
+      .withIndex("by_session", (q) => q.eq("session", args.session).eq("userId", userId))
       .unique();
     const row = { ...args, userId, lastSeen: Date.now() };
     if (existing) await ctx.db.replace(existing._id, row);
@@ -143,9 +148,9 @@ export const leave = mutation({
     const userId = await requireUserId(ctx);
     const existing = await ctx.db
       .query("coEditCursors")
-      .withIndex("by_session", (q) => q.eq("session", session))
+      .withIndex("by_session", (q) => q.eq("session", session).eq("userId", userId))
       .unique();
-    if (existing?.userId === userId) await ctx.db.delete(existing._id);
+    if (existing) await ctx.db.delete(existing._id);
     return null;
   },
 });

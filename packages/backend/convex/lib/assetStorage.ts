@@ -3,23 +3,32 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { R2 } from "@convex-dev/r2";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
+  type FileEdit,
   MULTIPART_MIN_PART_BYTES,
   MULTIPART_PART_BYTES,
   MULTIPART_THRESHOLD_BYTES,
   multipartPartSize,
+  type PhotoFile,
+  photoFile,
 } from "@zelto/core";
 import { type Infer, v } from "convex/values";
-import { components } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import { components, internal } from "../_generated/api";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { ActionCtx, MutationCtx, QueryCtx } from "../_generated/server";
 import type { StorageBackend } from "./assetStorageSchema";
-import { contentDisposition, isInlineSafe } from "./fileHeaders";
+import type { AssetVisibility } from "./assetsSchema";
+import { fail } from "./errors";
+import { contentDisposition, isInlineSafe, objectHeaders } from "./fileHeaders";
 import {
   abortMultipartUpload,
+  bucketOf,
   completeMultipartUpload,
   copyObject,
   createMultipartUpload,
+  isPrivateKey,
   listUploadParts,
+  PRIVATE_KEY_PREFIX,
+  privateBucket,
   uploadPart,
   uploadPartCopy,
 } from "./s3Multipart";
@@ -33,6 +42,9 @@ import {
  *   `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`; Convex storage
  *   otherwise. Each file keeps a reference to where it is (`storageId` or `objectKey`), so both
  *   kinds are served side by side and `assetMigration` moves them.
+ * - Files of assets that aren't public never stay in a bucket with a public address
+ *   (`R2_PUBLIC_URL`): they go to `R2_PRIVATE_BUCKET`, under keys starting with `private/`
+ *   (`bucketOf`, lib/s3Multipart.ts). `newObjectKey` refuses to make a key for one otherwise.
  * - Objects are never changed in place: a replaced file, a file without its location and a moved
  *   file are new objects. Rows that point at the same object (environment and project clones)
  *   share it; it's deleted with the last row using it.
@@ -55,23 +67,26 @@ export const storedFileV = v.object({
 });
 export type StoredFile = Infer<typeof storedFileV>;
 
-let current: { credentials: string; client: R2 } | null = null;
+const clients = new Map<string, R2>();
 
 /**
- * The R2 component's client for the current credentials, made when first used: deployments
- * without R2 never build one, and a change of credentials gets a new one.
+ * The R2 component's client for the bucket `objectKey` lives in, made when first used:
+ * deployments without R2 never build one, and a change of credentials gets a new one.
  */
-export function r2(): R2 {
+export function r2(objectKey: string): R2 {
+  const bucket = bucketOf(objectKey);
   const credentials = [
-    process.env.R2_BUCKET,
+    bucket,
     process.env.R2_ENDPOINT,
     process.env.R2_ACCESS_KEY_ID,
     process.env.R2_SECRET_ACCESS_KEY,
   ].join("\n");
-  if (current?.credentials !== credentials) {
-    current = { credentials, client: new R2(components.r2) };
+  let client = clients.get(credentials);
+  if (!client) {
+    client = new R2(components.r2, { bucket });
+    clients.set(credentials, client);
   }
-  return current.client;
+  return client;
 }
 
 const MiB = 1024 * 1024;
@@ -127,8 +142,31 @@ export function partSizeFor(size: number): number {
   );
 }
 
-/** The public base URL of the bucket (an R2 custom domain), for public assets; optional. */
-const publicBaseUrl = () => process.env.R2_PUBLIC_URL?.replace(/\/+$/, "") || null;
+/** The public base URL of the main bucket (an R2 custom domain), for public assets; optional. */
+export const r2PublicUrl = () => process.env.R2_PUBLIC_URL?.replace(/\/+$/, "") || null;
+
+/** Fails when a file of an asset that isn't public would have to stay in a public bucket. */
+export function requirePrivateBucket(): void {
+  if (r2PublicUrl() && !privateBucket()) {
+    fail(
+      "CONFLICT",
+      "The asset bucket has a public address (R2_PUBLIC_URL), so files that aren't public need a second bucket: set R2_PRIVATE_BUCKET on the deployment",
+    );
+  }
+}
+
+/** Where new objects of an asset go: the private bucket for assets that aren't public. */
+function keyPrefix(visibility: AssetVisibility | undefined): string {
+  return (visibility ?? "public") !== "public" && privateBucket() ? PRIVATE_KEY_PREFIX : "assets/";
+}
+
+/** Whether a file is in the bucket its asset's visibility calls for; Convex storage always is. */
+export const inRightBucket = (ref: AssetFileRef, visibility: AssetVisibility | undefined) =>
+  !("objectKey" in ref) || ref.objectKey.startsWith(keyPrefix(visibility));
+
+/** Whether an address of the asset's files may be known to anyone: it's public, or was until now. */
+export const hasPublicAddress = (asset: Pick<Doc<"assets">, "visibility" | "retiring">) =>
+  (asset.visibility ?? "public") === "public" || asset.retiring !== undefined;
 
 /** A row's file: its R2 object, or its Convex storage file. */
 export function fileRefOf(row: {
@@ -154,18 +192,20 @@ export const sameRef = (a: AssetFileRef, b: AssetFileRef) =>
     ? "objectKey" in b && a.objectKey === b.objectKey
     : "storageId" in b && a.storageId === b.storageId;
 
-/** A new object key: a random folder with the file's name, so public URLs read well. */
-export function newObjectKey(fileName: string): string {
+/**
+ * A new object key for a file of an asset with this visibility, which decides the bucket: a
+ * random folder with the file's name, so public URLs read well.
+ */
+export function newObjectKey(fileName: string, visibility: AssetVisibility | undefined): string {
+  if ((visibility ?? "public") !== "public") requirePrivateBucket();
   const name =
     fileName
       .normalize("NFKD")
       .replace(/[^A-Za-z0-9._-]+/g, "-")
       .replace(/^[-.]+|-+$/g, "")
       .slice(-100) || "file";
-  return `assets/${crypto.randomUUID()}/${name}`;
+  return `${keyPrefix(visibility)}${crypto.randomUUID()}/${name}`;
 }
-
-const bucket = () => r2().config.bucket;
 
 /** Presign options: signed as of the current window, so repeated reads give the same URL. */
 function presignOptions(ttlSeconds: number) {
@@ -176,16 +216,20 @@ function presignOptions(ttlSeconds: number) {
   };
 }
 
-/** A presigned GET of an object, valid at least `ttlSeconds`; `inline` names the file. */
+/**
+ * A presigned GET of an object, valid at least `ttlSeconds`, or exactly that long from
+ * `signedAt` (ms) when given; `inline` names the file.
+ */
 async function objectUrl(
   objectKey: string,
   ttlSeconds: number,
   inline?: { fileName: string; mimeType: string },
+  signedAt?: number,
 ): Promise<string> {
   return await getSignedUrl(
-    r2().client,
+    r2(objectKey).client,
     new GetObjectCommand({
-      Bucket: bucket(),
+      Bucket: bucketOf(objectKey),
       Key: objectKey,
       // Inline (and typed) only for safe types; anything else downloads (lib/assetUrls.ts).
       ...(inline
@@ -195,50 +239,66 @@ async function objectUrl(
           }
         : {}),
     }),
-    presignOptions(ttlSeconds),
+    signedAt === undefined
+      ? presignOptions(ttlSeconds)
+      : { expiresIn: ttlSeconds, signingDate: new Date(signedAt) },
   );
 }
 
 /**
- * A URL to read a file, valid at least `ttlSeconds` (R2; Convex storage URLs don't expire).
- * `inline` names the file for browsers. `public` uses the bucket's public URL when one is set.
+ * A URL to read a file, valid at least `ttlSeconds`, or exactly that long from `signedAt` (R2;
+ * Convex storage URLs don't expire). `inline` names the file for browsers. `public` uses the
+ * main bucket's public URL when one is set, except for types that must arrive as a download:
+ * only a presigned URL says so.
  */
 export async function fileUrl(
   ctx: Pick<QueryCtx, "storage">,
   ref: AssetFileRef,
   options: {
     ttlSeconds?: number;
+    signedAt?: number;
     inline?: { fileName: string; mimeType: string };
     public?: boolean;
   } = {},
 ): Promise<string | null> {
   if ("storageId" in ref) return await ctx.storage.getUrl(ref.storageId);
-  const base = options.public ? publicBaseUrl() : null;
-  if (base) return `${base}/${ref.objectKey.split("/").map(encodeURIComponent).join("/")}`;
-  return await objectUrl(ref.objectKey, options.ttlSeconds ?? 3600, options.inline);
+  const { objectKey } = ref;
+  const base =
+    options.public &&
+    !isPrivateKey(objectKey) &&
+    (!options.inline || isInlineSafe(options.inline.mimeType))
+      ? r2PublicUrl()
+      : null;
+  if (base) return `${base}/${objectKey.split("/").map(encodeURIComponent).join("/")}`;
+  return await objectUrl(objectKey, options.ttlSeconds ?? 3600, options.inline, options.signedAt);
 }
 
 /** How long a presigned upload URL (whole file or part) can be started: 5 minutes. */
-const UPLOAD_URL_SECONDS = 300;
+export const UPLOAD_URL_SECONDS = 300;
 
 /**
- * A presigned PUT for a whole file of exactly `file.size` bytes and `file.contentType`, both
- * signed in, valid 5 minutes. The client must send that Content-Type. `finish` copies the
- * object to a key no URL points at (assetUploads.ts), so the URL can't change a committed file.
+ * A presigned PUT for a whole file of exactly `file.size` bytes, valid 5 minutes. The size and
+ * the type's `objectHeaders` are signed in: the client must send those headers. `finish` copies
+ * the object to a key no URL points at (assetUploads.ts), so the URL can't change a committed file.
  */
 export async function presignPut(
   objectKey: string,
   file: { size: number; contentType: string },
 ): Promise<string> {
+  const disposition = objectHeaders(file.contentType)["Content-Disposition"];
   return await getSignedUrl(
-    r2().client,
+    r2(objectKey).client,
     new PutObjectCommand({
-      Bucket: bucket(),
+      Bucket: bucketOf(objectKey),
       Key: objectKey,
       ContentLength: file.size,
       ContentType: file.contentType,
+      ...(disposition ? { ContentDisposition: disposition } : {}),
     }),
-    { expiresIn: UPLOAD_URL_SECONDS, signableHeaders: new Set(["content-length", "content-type"]) },
+    {
+      expiresIn: UPLOAD_URL_SECONDS,
+      signableHeaders: new Set(["content-length", "content-type", "content-disposition"]),
+    },
   );
 }
 
@@ -256,9 +316,9 @@ export async function presignParts(
     parts.map(async ({ partNumber, size }) => ({
       partNumber,
       url: await getSignedUrl(
-        r2().client,
+        r2(objectKey).client,
         new UploadPartCommand({
-          Bucket: bucket(),
+          Bucket: bucketOf(objectKey),
           Key: objectKey,
           UploadId: multipartId,
           PartNumber: partNumber,
@@ -270,14 +330,15 @@ export async function presignParts(
   );
 }
 
-/** Copies an object of the bucket to `destinationKey` (server-side) and deletes the source. */
+/** Copies an object of type `contentType` to `destinationKey` (server-side) and deletes the source. */
 export async function moveObject(
   ctx: ActionCtx,
   sourceKey: string,
   destinationKey: string,
+  contentType: string,
 ): Promise<void> {
-  await copyObject(sourceKey, destinationKey);
-  await r2().deleteObject(ctx, sourceKey);
+  await copyObject(sourceKey, destinationKey, contentType);
+  await r2(sourceKey).deleteObject(ctx, sourceKey);
 }
 
 /** The parts a multipart upload has received so far, by number; null once it's gone. */
@@ -307,11 +368,11 @@ export async function objectInfo(
   objectKey: string,
 ): Promise<{ size: number; contentType: string } | null> {
   try {
-    await r2().syncMetadata(ctx, objectKey);
+    await r2(objectKey).syncMetadata(ctx, objectKey);
   } catch {
     return null;
   }
-  const metadata = await r2().getMetadata(ctx, objectKey);
+  const metadata = await r2(objectKey).getMetadata(ctx, objectKey);
   if (!metadata || metadata.size === undefined) return null;
   return { size: metadata.size, contentType: metadata.contentType ?? "application/octet-stream" };
 }
@@ -350,49 +411,130 @@ export async function hashObject(objectKey: string): Promise<{ sha256: string; s
   return { sha256: base64(hash.digest()), size };
 }
 
-/** The first `bytes` bytes of a file (all of it without a count); null when it's gone. */
+/** The whole of a file; null when it's gone. */
 export async function readFile(
   ctx: ActionCtx,
   ref: AssetFileRef,
-  bytes?: number,
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   if ("storageId" in ref) {
     const blob = await ctx.storage.get(ref.storageId);
-    if (!blob) return null;
-    return new Uint8Array(await (bytes ? blob.slice(0, bytes) : blob).arrayBuffer());
+    return blob && new Uint8Array(await blob.arrayBuffer());
   }
-  const url = await objectUrl(ref.objectKey, 3600);
-  const response = await fetch(url, bytes ? { headers: { Range: `bytes=0-${bytes - 1}` } } : {});
+  const response = await fetch(await objectUrl(ref.objectKey, 3600));
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Reading the file failed (${response.status})`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/** Bytes `start` up to `end` of an R2 object. */
+async function readRange(
+  objectKey: string,
+  start: number,
+  end: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const response = await fetch(await objectUrl(objectKey, 3600), {
+    headers: { Range: `bytes=${start}-${end - 1}` },
+  });
+  if (response.status === 404) throw new Error("the file couldn't be read");
+  if (!response.ok) throw new Error(`reading the file failed (${response.status})`);
   const data = new Uint8Array(await response.arrayBuffer());
-  return bytes && data.length > bytes ? data.slice(0, bytes) : data;
+  // A storage that ignores ranges answers 200 with the whole object.
+  return response.status === 206 ? data : data.slice(start, end);
 }
 
 /**
- * Copies a file into the other storage without holding it in memory (actions have 64 MB): the
- * Convex blob is PUT to a presigned URL, the bucket's answer body is stored in Convex. The bytes
- * don't change, so the file's size and SHA-256 stay as recorded. Null when it's gone.
+ * Reads pieces of a Convex storage file by walking its stream, so only the piece is in memory:
+ * the runtime keeps everything past a `slice` of the blob until the action ends, and its buffers
+ * hold 64 MB. The stream goes on from one read to the next, and starts over to go back.
+ */
+function streamReader(ctx: Pick<ActionCtx, "storage">, storageId: Id<"_storage">) {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  /** Bytes from `position` on that were read past the last piece. */
+  let rest: Uint8Array = new Uint8Array();
+  let position = 0;
+  return async (start: number, end: number): Promise<Uint8Array> => {
+    if (!reader || start < position) {
+      await reader?.cancel();
+      const blob = await ctx.storage.get(storageId);
+      if (!blob) throw new Error("the file couldn't be read");
+      reader = blob.stream().getReader();
+      rest = new Uint8Array();
+      position = 0;
+    }
+    const piece = new Uint8Array(end - start);
+    while (position < end) {
+      const { value, done } = rest.length > 0 ? { value: rest, done: false } : await reader.read();
+      if (done || !value) throw new Error("the file couldn't be read to its end");
+      const used = Math.min(value.length, end - position);
+      if (position + used > start) {
+        const skipped = Math.max(start - position, 0);
+        piece.set(value.subarray(skipped, used), position + skipped - start);
+      }
+      rest = new Uint8Array(value.buffer, value.byteOffset + used, value.length - used);
+      position += used;
+    }
+    return piece;
+  };
+}
+
+/** A file of `size` bytes to read in pieces, without ever being held whole. */
+export const openFile = (
+  ctx: Pick<ActionCtx, "storage">,
+  ref: AssetFileRef,
+  size: number,
+): PhotoFile =>
+  photoFile(
+    size,
+    "objectKey" in ref
+      ? (start, end) => readRange(ref.objectKey, start, end)
+      : streamReader(ctx, ref.storageId),
+  );
+
+/**
+ * Copies a file to a new place in `to` without holding it in memory (actions have 64 MB): a
+ * Convex blob is PUT to a presigned URL or stored again, an object is copied inside R2 (into the
+ * bucket its asset's `visibility` calls for) or its body stored in Convex. The bytes don't
+ * change, so the file's size and SHA-256 stay as recorded. Null when it's gone.
  */
 export async function copyFile(
   ctx: ActionCtx,
   ref: AssetFileRef,
-  file: { fileName: string; mimeType: string },
+  to: StorageBackend,
+  file: {
+    fileName: string;
+    mimeType: string;
+    size: number;
+    visibility?: AssetVisibility | undefined;
+  },
 ): Promise<AssetFileRef | null> {
   if ("storageId" in ref) {
     const blob = await ctx.storage.get(ref.storageId);
     if (!blob) return null;
-    const objectKey = newObjectKey(file.fileName);
+    if (to === "convex") return { storageId: await ctx.storage.store(blob) };
+    const objectKey = newObjectKey(file.fileName, file.visibility);
     const response = await fetch(
       await presignPut(objectKey, { size: blob.size, contentType: file.mimeType }),
       {
         method: "PUT",
-        headers: { "Content-Type": file.mimeType },
+        headers: objectHeaders(file.mimeType),
         body: blob,
       },
     );
     if (!response.ok) throw new Error(`The bucket answered ${response.status}`);
-    await r2().syncMetadata(ctx, objectKey);
+    await r2(objectKey).syncMetadata(ctx, objectKey);
+    return { objectKey };
+  }
+  if (to === "r2") {
+    const objectKey = newObjectKey(file.fileName, file.visibility);
+    try {
+      const contentType = file.mimeType;
+      if (file.size <= COPY_PART_BYTES) await copyObject(ref.objectKey, objectKey, contentType);
+      else await copyInParts(ref.objectKey, objectKey, { ...file, contentType });
+    } catch (error) {
+      if (error instanceof Error && error.name === "NoSuchKey") return null;
+      throw error;
+    }
+    await r2(objectKey).syncMetadata(ctx, objectKey);
     return { objectKey };
   }
   const response = await fetch(await objectUrl(ref.objectKey, 3600));
@@ -401,11 +543,19 @@ export async function copyFile(
   return { storageId: await ctx.storage.store(await response.blob()) };
 }
 
-/** Stores bytes as a new file in `backend` (the deployment's default without). */
+/**
+ * Stores bytes as a new file in `backend` (the deployment's default without), for an asset with
+ * `visibility` (a new, public one without).
+ */
 export async function storeFile(
   ctx: ActionCtx,
   data: Uint8Array<ArrayBuffer>,
-  options: { fileName: string; contentType: string; backend?: StorageBackend },
+  options: {
+    fileName: string;
+    contentType: string;
+    backend?: StorageBackend;
+    visibility?: AssetVisibility | undefined;
+  },
 ): Promise<StoredFile> {
   const backend = options.backend ?? defaultBackend();
   const sha = await sha256Base64(data);
@@ -414,9 +564,12 @@ export async function storeFile(
     const storageId = await ctx.storage.store(new Blob([data], { type: contentType }));
     return { ref: { storageId }, size: data.length, sha256: sha, contentType };
   }
-  const objectKey = await r2().store(ctx, data, {
-    key: newObjectKey(options.fileName),
+  const objectKey = newObjectKey(options.fileName, options.visibility);
+  const disposition = objectHeaders(contentType)["Content-Disposition"];
+  await r2(objectKey).store(ctx, data, {
+    key: objectKey,
     type: contentType,
+    ...(disposition ? { disposition } : {}),
   });
   return { ref: { objectKey }, size: data.length, sha256: sha, contentType };
 }
@@ -436,72 +589,153 @@ export async function convexUpload(
   };
 }
 
+/**
+ * Fails when an asset or a theme already uses `ref`. A reference that comes from a caller proves
+ * nothing about who uploaded the file, so it's claimed only while nobody uses it. Checked before
+ * anything that deletes the file. `details` go with the error.
+ */
+export async function requireUnusedFile(
+  ctx: MutationCtx,
+  ref: AssetFileRef,
+  details?: { field: string },
+): Promise<void> {
+  if (await ctx.runQuery(internal.assets.fileInUse, { ref })) {
+    fail("CONFLICT", "That uploaded file is already in use; upload the file again", details);
+  }
+}
+
 /** Deletes a file now (Convex) or through the component's retried deletion (R2). */
 export async function deleteFile(ctx: MutationCtx | ActionCtx, ref: AssetFileRef): Promise<void> {
   if ("storageId" in ref) await ctx.storage.delete(ref.storageId);
-  else await r2().deleteObject(ctx, ref.objectKey);
+  else await r2(ref.objectKey).deleteObject(ctx, ref.objectKey);
 }
 
 /**
- * Deletes a file unless an asset row still uses it: cloned environments and projects share
- * their source's files (convex/environmentClones.ts, convex/projectClones.ts).
+ * Deletes the files no asset of any project and no theme uses: cloned environments and projects
+ * share their source's files (convex/environmentClones.ts, convex/projectClones.ts). Call it once
+ * the rows that held them are gone or changed. An internal mutation does the work, because in a
+ * public function row-level security hides other projects' rows.
+ *
+ * `wasPublic` when a row that let go of them `hasPublicAddress`: assets that aren't public and
+ * share such a file then move to a file of their own, since only a public asset may keep it.
  */
-export async function deleteFileIfUnused(ctx: MutationCtx, ref: AssetFileRef): Promise<void> {
-  const other =
-    "storageId" in ref
-      ? await ctx.db
-          .query("assets")
-          .withIndex("by_storage", (q) => q.eq("storageId", ref.storageId))
-          .first()
-      : await ctx.db
-          .query("assets")
-          .withIndex("by_object", (q) => q.eq("objectKey", ref.objectKey))
-          .first();
-  if (!other) await deleteFile(ctx, ref);
-}
-
-/**
- * A copy of a file whose first bytes are `head` instead (the location removed from a photo):
- * a new file, so rows sharing the old one keep it. Large R2 objects aren't downloaded: the new
- * start is uploaded as the first part and the rest is copied inside the bucket.
- */
-export async function replaceHead(
-  ctx: ActionCtx,
-  ref: AssetFileRef,
-  file: { size: number; contentType: string; fileName: string },
-  head: Uint8Array<ArrayBuffer>,
-): Promise<StoredFile | null> {
-  if ("storageId" in ref || file.size <= Math.max(MULTIPART_MIN_PART_BYTES, head.length)) {
-    const whole = await readFile(ctx, ref);
-    if (!whole) return null;
-    whole.set(head, 0);
-    return await storeFile(ctx, whole, { ...file, backend: backendOf(ref) });
+export async function deleteFilesIfUnused(
+  ctx: MutationCtx | ActionCtx,
+  refs: AssetFileRef[],
+  wasPublic = false,
+): Promise<void> {
+  if (refs.length > 0) {
+    await ctx.runMutation(internal.assets.deleteUnusedFiles, { refs, wasPublic });
   }
-  const first = await readFile(ctx, ref, Math.max(MULTIPART_MIN_PART_BYTES, head.length));
-  if (!first) return null;
-  first.set(head, 0);
-  const objectKey = newObjectKey(file.fileName);
+}
+
+export const deleteFileIfUnused = (
+  ctx: MutationCtx | ActionCtx,
+  ref: AssetFileRef,
+  wasPublic = false,
+) => deleteFilesIfUnused(ctx, [ref], wasPublic);
+
+/** Writes the `edits` that reach into `bytes`, which start at `start` in their file. */
+function applyEdits(bytes: Uint8Array, start: number, edits: readonly FileEdit[]): void {
+  for (const { at, bytes: written } of edits) {
+    const from = Math.max(start - at, 0);
+    if (from >= written.length || at >= start + bytes.length) continue;
+    bytes.set(written.subarray(from, start + bytes.length - at), at + from - start);
+  }
+}
+
+/** Stores a Convex storage file again with `edits`, as it's read; null when it's gone. */
+async function editStoredFile(
+  ctx: Pick<ActionCtx, "storage">,
+  storageId: Id<"_storage">,
+  contentType: string,
+  edits: readonly FileEdit[],
+): Promise<StoredFile | null> {
+  const blob = await ctx.storage.get(storageId);
+  if (!blob) return null;
+  const reader = blob.stream().getReader();
+  const hash = sha256.create();
+  let size = 0;
+  const edited = new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      const { value, done } = await reader.read();
+      if (done) return controller.close();
+      applyEdits(value, size, edits);
+      hash.update(value);
+      size += value.length;
+      controller.enqueue(value);
+    },
+  });
+  // With its length known, the runtime passes a response's body on without collecting it.
+  const response = new Response(edited, {
+    headers: { "Content-Type": contentType, "Content-Length": String(blob.size) },
+  });
+  const copy = await ctx.storage.store(await response.blob());
+  return { ref: { storageId: copy }, size, sha256: base64(hash.digest()), contentType };
+}
+
+/**
+ * Copies an object to `objectKey` in parts, inside R2. Parts that `edits` touch are read,
+ * changed and uploaded instead. All parts but the last have one size, as R2 requires.
+ */
+async function copyInParts(
+  sourceKey: string,
+  objectKey: string,
+  file: { size: number; contentType: string },
+  edits: readonly FileEdit[] = [],
+): Promise<void> {
+  const partSize = edits.length > 0 ? partSizeFor(file.size) : COPY_PART_BYTES;
   const multipartId = await createMultipartUpload(objectKey, file.contentType);
   try {
-    const parts = [{ partNumber: 1, etag: await uploadPart(objectKey, multipartId, 1, first) }];
-    for (let start = first.length; start < file.size; start += COPY_PART_BYTES) {
-      const end = Math.min(start + COPY_PART_BYTES, file.size) - 1;
+    const parts: { partNumber: number; etag: string }[] = [];
+    for (let start = 0; start < file.size; start += partSize) {
+      const end = Math.min(start + partSize, file.size);
       const partNumber = parts.length + 1;
-      parts.push({
-        partNumber,
-        etag: await uploadPartCopy(objectKey, multipartId, partNumber, {
-          key: ref.objectKey,
-          start,
-          end,
-        }),
-      });
+      let etag: string;
+      if (edits.some((edit) => edit.at < end && edit.at + edit.bytes.length > start)) {
+        const part = await readRange(sourceKey, start, end);
+        applyEdits(part, start, edits);
+        etag = await uploadPart(objectKey, multipartId, partNumber, part);
+      } else {
+        const range = { key: sourceKey, start, end: end - 1 };
+        etag = await uploadPartCopy(objectKey, multipartId, partNumber, range);
+      }
+      parts.push({ partNumber, etag });
     }
     await completeMultipartUpload(objectKey, multipartId, parts);
   } catch (error) {
     await abortMultipart(objectKey, multipartId);
     throw error;
   }
-  await r2().syncMetadata(ctx, objectKey);
+}
+
+/**
+ * A copy of a file with `edits` written over it (the location removed from a photo): a new file,
+ * so rows sharing the old one keep it. A Convex storage file is changed as it streams from the
+ * old file into the new one. Of a large R2 object only the parts that change are downloaded; the
+ * rest is copied inside the bucket.
+ */
+export async function editFile(
+  ctx: ActionCtx,
+  ref: AssetFileRef,
+  file: {
+    size: number;
+    contentType: string;
+    fileName: string;
+    visibility?: AssetVisibility | undefined;
+  },
+  edits: readonly FileEdit[],
+): Promise<StoredFile | null> {
+  if ("storageId" in ref) return await editStoredFile(ctx, ref.storageId, file.contentType, edits);
+  if (file.size <= MULTIPART_MIN_PART_BYTES) {
+    const whole = await readFile(ctx, ref);
+    if (!whole) return null;
+    applyEdits(whole, 0, edits);
+    return await storeFile(ctx, whole, { ...file, backend: "r2" });
+  }
+  const objectKey = newObjectKey(file.fileName, file.visibility);
+  await copyInParts(ref.objectKey, objectKey, file, edits);
+  await r2(objectKey).syncMetadata(ctx, objectKey);
   const { sha256: sha, size } = await hashObject(objectKey);
   return { ref: { objectKey }, size, sha256: sha, contentType: file.contentType };
 }

@@ -1,12 +1,15 @@
 import { signWebhook, WEBHOOK_PRESETS } from "@zelto/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addMember,
   type Backend,
   changeSchema,
   errorCode,
   newBackend,
   postModel,
+  type SessionClient,
   setupProject,
+  signUp,
 } from "../test/setup";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -207,7 +210,9 @@ describe("webhook templates", () => {
       modelIds: [],
       includePayload: true,
     });
-    expect("body" in preview && JSON.parse(preview.body).embeds[0].title).toBe("Sample source");
+    expect("body" in preview && JSON.parse(preview.body ?? "{}").embeds[0].title).toBe(
+      "Sample source",
+    );
     const broken = await owner.query(api.webhooks.preview, {
       environmentId,
       event: "entry.publish",
@@ -229,6 +234,317 @@ describe("webhook templates", () => {
       title: "Sample source",
       test: true,
     });
+  });
+});
+
+/** A member who may change settings, with a role that hides the Post's body. */
+async function limitedManager(t: Backend, owner: SessionClient, projectId: Id<"projects">) {
+  const roleId = await owner.mutation(api.roles.create, {
+    projectId,
+    name: "Limited manager",
+    permissions: ["content:read", "settings:read", "settings:write"],
+    fieldAccess: [{ modelId: postModel.id, fieldId: "fld_body", access: "hidden" }],
+  });
+  const client = await signUp(t, "limited");
+  await client.mutation(api.instance.ensureMember, {});
+  await t.run(async (ctx) => {
+    await ctx.db.insert("projectMembers", { projectId, userId: client.userId, roleId });
+  });
+  return Object.assign(client, { roleId });
+}
+
+describe("webhooks with entry data", () => {
+  it("are set up only by those who may read all of it", async () => {
+    const { t, owner, projectId, environmentId } = await setup();
+    const limited = await limitedManager(t, owner, projectId);
+    const developer = await addMember(t, projectId, "developer", "developer");
+
+    const create = (client: SessionClient, includePayload: boolean) =>
+      client.mutation(api.webhooks.create, { environmentId, ...webhookSettings, includePayload });
+    expect(await errorCode(create(limited, true))).toBe("FORBIDDEN");
+    const webhookId = await create(developer, true);
+    // Without entry data, changing settings is enough.
+    const plain = await create(limited, false);
+
+    interface Changes {
+      name?: string;
+      url?: string;
+      enabled?: boolean;
+      events?: string[];
+      modelIds?: string[];
+      stages?: string[];
+      sources?: string[];
+      template?: string;
+      includePayload?: boolean;
+    }
+    const update = (client: SessionClient, id: Id<"webhooks">, changes: Changes) =>
+      client.mutation(api.webhooks.update, { webhookId: id, ...webhookSettings, ...changes });
+    const refused: Changes[] = [
+      { url: "https://elsewhere.example.com/hook" },
+      { events: ["entry.update"] },
+      { stages: ["PUBLISHED"] },
+      { modelIds: [postModel.id] },
+      { sources: ["member"] },
+      { template: '{"title":"{{ data.title }}"}' },
+      { includePayload: false },
+    ];
+    for (const changes of refused) {
+      expect(await errorCode(update(limited, webhookId, changes))).toBe("FORBIDDEN");
+    }
+    // Renaming and turning it off stay possible; turning it on again takes a full reader.
+    await update(limited, webhookId, { name: "Renamed" });
+    await update(limited, webhookId, { enabled: false });
+    expect(await errorCode(update(limited, webhookId, {}))).toBe("FORBIDDEN");
+    await update(developer, webhookId, { url: "https://elsewhere.example.com/hook" });
+
+    await update(limited, plain, { includePayload: false, events: ["entry.update"] });
+    expect(await errorCode(update(limited, plain, { includePayload: true }))).toBe("FORBIDDEN");
+    await limited.mutation(api.webhooks.remove, { webhookId });
+  });
+
+  it("keep their address for as long as logged deliveries hold entry data", async () => {
+    const { t, owner, projectId, environmentId } = await setup();
+    const limited = await limitedManager(t, owner, projectId);
+    const webhookId = await owner.mutation(api.webhooks.create, {
+      environmentId,
+      ...webhookSettings,
+    });
+    const without = { webhookId, ...webhookSettings, includePayload: false };
+    const move = () =>
+      limited.mutation(api.webhooks.update, { ...without, url: "https://new.example.com/hook" });
+    const deliveries = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query("webhookDeliveries")
+          .withIndex("by_webhook", (q) => q.eq("webhookId", webhookId))
+          .collect(),
+      );
+    const send = () => limited.mutation(api.webhooks.sendTest, { webhookId });
+    const deliveryId = await send();
+    await owner.mutation(api.webhooks.update, without);
+    expect(await errorCode(move())).toBe("FORBIDDEN");
+    // A redelivery holds it as well, however old the first one is.
+    await limited.mutation(api.webhooks.redeliver, { deliveryId });
+    await t.run((ctx) => ctx.db.delete(deliveryId));
+    expect(await errorCode(move())).toBe("FORBIDDEN");
+    // So does a delivery that doesn't say.
+    const [copy] = await deliveries();
+    if (!copy) throw new Error("no delivery");
+    await t.run((ctx) => ctx.db.patch(copy._id, { entryData: undefined }));
+    expect(await errorCode(move())).toBe("FORBIDDEN");
+    // With only deliveries without entry data left, the address can change.
+    await t.run((ctx) => ctx.db.delete(copy._id));
+    await send();
+    expect((await deliveries()).map((row) => row.entryData)).toEqual([false]);
+    await move();
+  });
+
+  it("get header values only from those who may read all of it", async () => {
+    vi.stubEnv("ZELTO_ENCRYPTION_KEY", "test-encryption-key-0123456789abcdef");
+    const { t, owner, projectId, environmentId } = await setup();
+    const limited = await limitedManager(t, owner, projectId);
+    const kept = { name: "Authorization" };
+    const create = (includePayload: boolean) =>
+      owner.mutation(api.webhooks.create, {
+        environmentId,
+        ...webhookSettings,
+        includePayload,
+        headers: [{ ...kept, value: "Bearer ours" }],
+      });
+    const webhookId = await create(true);
+    const plain = await create(false);
+    const update = (
+      client: SessionClient,
+      id: Id<"webhooks">,
+      headers: { name: string; value?: string }[],
+    ) =>
+      client.mutation(api.webhooks.update, {
+        webhookId: id,
+        ...webhookSettings,
+        includePayload: id === webhookId,
+        headers,
+      });
+    const changes = [
+      [{ ...kept, value: "Bearer theirs" }],
+      [kept, { name: "X-Account", value: "theirs" }],
+      [],
+    ];
+    for (const headers of changes) {
+      expect(await errorCode(update(limited, webhookId, headers))).toBe("FORBIDDEN");
+    }
+    await update(limited, webhookId, [kept]);
+    for (const headers of changes) await update(limited, plain, headers);
+    for (const headers of changes) await update(owner, webhookId, headers);
+  });
+
+  it("carry the text people write in tasks; the others get tasks without it", async () => {
+    const { owner, environmentId, run } = await setup();
+    const received = receiver();
+    for (const includePayload of [true, false]) {
+      await owner.mutation(api.webhooks.create, {
+        environmentId,
+        ...webhookSettings,
+        url: `https://hooks.example.com/${includePayload ? "full" : "plain"}`,
+        events: ["task.create"],
+        includePayload,
+      });
+    }
+    await owner.mutation(api.tasks.create, { environmentId, title: "Between us" });
+    await run();
+    const bodies = new Map(received.map((request) => [request.url, JSON.parse(request.body)]));
+    expect(bodies.get("https://hooks.example.com/full").task).toMatchObject({
+      title: "Between us",
+      status: "open",
+    });
+    const plain = bodies.get("https://hooks.example.com/plain");
+    expect(plain.task).toMatchObject({ status: "open", assignees: [] });
+    expect(plain.task).not.toHaveProperty("title");
+
+    // Previews show the same shapes.
+    const sample = async (event: string, includePayload: boolean) => {
+      const preview = await owner.query(api.webhooks.preview, {
+        environmentId,
+        event,
+        template: null,
+        modelIds: [],
+        includePayload,
+      });
+      return JSON.parse("body" in preview ? (preview.body ?? "{}") : "{}");
+    };
+    for (const [event, block, text] of [
+      ["task.create", "task", "title"],
+      ["variant.publish", "variant", "name"],
+      ["entry.transition", "transition", "comment"],
+    ] as const) {
+      expect((await sample(event, true))[block]).toHaveProperty(text);
+      expect((await sample(event, false))[block]).not.toHaveProperty(text);
+    }
+  });
+
+  it("show their payloads and answers only to those who may read all content", async () => {
+    const { t, owner, projectId, environmentId, run } = await setup();
+    receiver();
+    const limited = await limitedManager(t, owner, projectId);
+    const editor = await addMember(t, projectId, "editor", "editor");
+    const webhookId = await owner.mutation(api.webhooks.create, {
+      environmentId,
+      ...webhookSettings,
+    });
+    await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello", body: "Between us" },
+    });
+    await run();
+    const latest = async (client: SessionClient) => {
+      const { page } = await client.query(api.webhooks.deliveries, {
+        webhookId,
+        paginationOpts: { numItems: 1, cursor: null },
+      });
+      if (!page[0]) throw new Error("no delivery");
+      return page[0];
+    };
+    const full = await latest(editor);
+    expect(full.body).toContain("Between us");
+    expect(full.responseText).toBe("ok");
+    const partial = await latest(limited);
+    expect(partial).toMatchObject({
+      event: "entry.create",
+      status: "succeeded",
+      responseStatus: 200,
+    });
+    expect(partial).not.toHaveProperty("body");
+    expect(partial).not.toHaveProperty("responseText");
+
+    const preview = (client: SessionClient) =>
+      client.query(api.webhooks.preview, {
+        environmentId,
+        event: "entry.create",
+        template: null,
+        modelIds: [],
+        includePayload: true,
+      });
+    expect(await preview(limited)).toEqual({ hidden: true });
+    expect(JSON.stringify(await preview(owner))).toContain("Between us");
+
+    // Redelivery and test sends go to the webhook's own address and answer only an id.
+    const deliveryId = partial._id;
+    expect(await limited.mutation(api.webhooks.redeliver, { deliveryId })).toBeTypeOf("string");
+    expect(await limited.mutation(api.webhooks.sendTest, { webhookId })).toBeTypeOf("string");
+  });
+
+  it("show their full URL only to those who may change settings", async () => {
+    const { t, owner, projectId, environmentId } = await setup();
+    const contributor = await addMember(t, projectId, "contributor", "contributor");
+    const url = "https://hooks.example.com/services/T0/B0/key?token=abc";
+    await owner.mutation(api.webhooks.create, { environmentId, ...webhookSettings, url });
+    const urlFor = async (client: SessionClient) =>
+      (await client.query(api.webhooks.list, { environmentId }))[0]?.url;
+    expect(await urlFor(owner)).toBe(url);
+    expect(await urlFor(contributor)).toBe("https://hooks.example.com");
+
+    // The same for API tokens and the audit log.
+    const urlForToken = async (permission: string) => {
+      const { token } = await owner.mutation(api.apiTokens.create, {
+        environmentId,
+        name: permission,
+        permissions: [permission],
+        stages: ["PUBLISHED"],
+      });
+      const response = await t.fetch("/management/v1/settings", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return (await response.json()).settings.webhooks[0].url;
+    };
+    expect(await urlForToken("settings:read")).toBe("https://hooks.example.com");
+    expect(await urlForToken("settings:write")).toBe(url);
+    const log = await owner.query(api.audit.list, {
+      projectId,
+      paginationOpts: { numItems: 20, cursor: null },
+    });
+    expect(log.page.find((row) => row.action === "webhook.create")?.details).toMatchObject({
+      url: "https://hooks.example.com",
+    });
+  });
+
+  it("show receivers' addresses in the audit log and its exports as their origin", async () => {
+    const { t, owner, projectId, environmentId } = await setup();
+    await t.run(async (ctx) => {
+      for (const action of ["webhook.create", "webhook.update", "translationConnector.create"]) {
+        await ctx.db.insert("auditLog", {
+          projectId,
+          actorId: owner.userId,
+          action,
+          targetType: "webhook",
+          targetId: "gone",
+          details: { name: "Hook", url: "https://hooks.example.com/services/key" },
+        });
+      }
+    });
+    await owner.mutation(api.translations.createConnector, {
+      environmentId,
+      name: "Agency",
+      url: "https://agency.example.com/services/key",
+    });
+    const log = await owner.query(api.audit.list, {
+      projectId,
+      paginationOpts: { numItems: 50, cursor: null },
+    });
+    expect(JSON.stringify(log.page)).not.toContain("services/key");
+    expect(log.page.find((row) => row.action === "webhook.update")?.details).toEqual({
+      name: "Hook",
+      url: "https://hooks.example.com",
+    });
+    const file = await owner.action(api.audit.exportLog, { projectId, format: "jsonl" });
+    expect(file.content).toContain("https://agency.example.com");
+    expect(file.content).not.toContain("services/key");
+    const stored = await t.run((ctx) =>
+      ctx.db
+        .query("auditLog")
+        .filter((q) => q.eq(q.field("targetType"), "translationConnector"))
+        .collect(),
+    );
+    expect(stored[0]?.details).toMatchObject({ url: "https://agency.example.com" });
   });
 });
 
@@ -377,19 +693,57 @@ describe("zelto listen", () => {
     expect(await owner.query(api.webhooks.list, { environmentId })).toEqual([]);
   });
 
-  it("need a token that may change settings", async () => {
-    const { t, owner, environmentId } = await setup();
-    const { token } = await owner.mutation(api.apiTokens.create, {
+  it("need a token that may change settings and read all content", async () => {
+    const { t, owner, projectId, environmentId } = await setup();
+    const { roleId } = await limitedManager(t, owner, projectId);
+    const listen = async (
+      permissions: string[],
+      role?: Id<"roles">,
+      stages = ["DRAFT", "PUBLISHED"],
+    ) => {
+      const { token } = await owner.mutation(api.apiTokens.create, {
+        environmentId,
+        name: "ci",
+        permissions,
+        stages,
+        ...(role ? { roleId: role } : {}),
+      });
+      const response = await t.fetch("/management/v1/webhooks/listen", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ forward: "http://localhost:3001/api/webhook" }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    for (const permission of ["content:read", "settings:write"]) {
+      expect(await listen([permission])).toMatchObject({
+        status: 403,
+        body: { error: { message: expect.stringContaining("settings:write and content:read") } },
+      });
+    }
+    const both = ["content:read", "settings:write"];
+    expect(await listen(both, roleId)).toMatchObject({
+      status: 403,
+      body: { error: { message: expect.stringContaining("role limited to some content") } },
+    });
+    expect(await listen(both, undefined, ["PUBLISHED"])).toMatchObject({
+      status: 403,
+      body: { error: { message: expect.stringContaining("reads every stage") } },
+    });
+    expect((await listen(both)).status).toBe(200);
+  });
+
+  it("end when the token may no longer read all content", async () => {
+    const { t, owner, environmentId, token, tokenId } = await setup();
+    const { webhookId } = await startSession(t, token);
+    await owner.mutation(api.entries.create, {
       environmentId,
-      name: "Reader",
-      permissions: ["content:read"],
-      stages: ["PUBLISHED"],
+      modelApiId: "Post",
+      data: { title: "Hello" },
     });
-    const response = await t.fetch("/management/v1/webhooks/listen", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ forward: "http://localhost:3001/api/webhook" }),
-    });
-    expect(response.status).toBe(403);
+    const pending = () => t.query(api.webhookListeners.pending, { token, webhookId });
+    expect((await pending())?.deliveries).toHaveLength(1);
+    await t.run((ctx) => ctx.db.patch(tokenId, { permissions: ["settings:write"] }));
+    expect(await pending()).toBeNull();
   });
 });

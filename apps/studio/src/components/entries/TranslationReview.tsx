@@ -116,7 +116,10 @@ export function TranslationReview(props: {
               {t("translationReview.suggestionsFollowTheGlossarySettingsLocales")}
             </DialogDescription>
             <Show when={providerOptions().length > 1}>
-              <div class="mt-2 max-w-60">
+              <div
+                class="mt-2 max-w-60"
+                data-agent-confirm={t("translationReview.theTextIsSentToTheProvider")}
+              >
                 <SelectField
                   label={t("translationReview.translateWith")}
                   options={providerOptions()}

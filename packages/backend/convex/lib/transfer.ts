@@ -29,19 +29,32 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { sha256Hex } from "./assetLibrary";
-import { defaultBackend } from "./assetStorage";
+import {
+  defaultBackend,
+  fileRefOf,
+  requirePrivateBucket,
+  requireUnusedFile,
+  sameRef,
+} from "./assetStorage";
 import { keepsLocation } from "./assetStorageSettings";
-import { assetFileUrl } from "./assetUrls";
+import { type AssetVisibility, assetVisibilityV } from "./assetsSchema";
+import { assetFileUrl, ensureSigningKey } from "./assetUrls";
 import { audit } from "./audit";
 import type { ContentGuard } from "./contentRules";
 import { NEUTRAL_LOCALE } from "./entryStore";
 import { createEntry, DRAFT, publishEntry, updateDraft } from "./entryWrites";
 import { fail } from "./errors";
-import { placeEntry } from "./hierarchy";
+import { assertCanMove, placeEntry } from "./hierarchy";
 import { loadSnapshot } from "./snapshot";
 import { getTerm } from "./taxonomies";
-import { allVariantDocs, entryVariants } from "./variantStore";
-import { createVariant, publishVariant, segmentsById, updateVariantDraft } from "./variants";
+import { allVariantDocs, entryVariants, mergeVariantDocs } from "./variantStore";
+import {
+  createVariant,
+  publishVariant,
+  segmentsById,
+  updateVariantDraft,
+  variantReader,
+} from "./variants";
 import { emitWebhookEvent } from "./webhooks";
 
 /**
@@ -67,6 +80,8 @@ export const importAssetV = v.object({
   alt: v.optional(v.record(v.string(), v.string())),
   title: v.optional(v.record(v.string(), v.string())),
   focalPoint: v.optional(v.object({ x: v.number(), y: v.number() })),
+  /** Who may fetch the file; anyone without. */
+  visibility: v.optional(assetVisibilityV),
 });
 
 export const bundleSegmentV = v.object({
@@ -214,7 +229,8 @@ export async function exportEntries(
 
 /**
  * An exported entry's variants in order, by apiId: each one's documents in the stages and
- * locales the entry was exported in, its segments by apiId.
+ * locales the entry was exported in and the exporter may read the variant in, its segments by
+ * apiId.
  */
 async function exportVariants(
   ctx: QueryCtx,
@@ -231,17 +247,42 @@ async function exportVariants(
   if (rows.length === 0) return [];
   const segments = await segmentsById(ctx, args.entry.environmentId);
   const values = variantModel(model, new Set());
+  const readers = new Map<string, ReturnType<typeof variantReader>>();
+  /** Content permissions: whether the exporter reads the entry as the variant shows it there. */
+  const readable = async (docs: Doc<"variantDocuments">[], stage: string, locale: string) => {
+    const key = `${stage}|${locale}`;
+    let reader = readers.get(key);
+    if (!reader) {
+      const entryId = args.entry._id;
+      reader = variantReader(ctx, { entryId, model, snapshot, stage, chain: [locale], guard });
+      readers.set(key, reader);
+    }
+    const stageDocs = docs.filter((doc) => doc.stage === stage);
+    return (await reader)(toApi(values, snapshot, mergeVariantDocs(model, stageDocs, [locale])));
+  };
   const variants: BundleVariant[] = [];
   for (const row of rows) {
+    const docs = await allVariantDocs(ctx, row._id);
+    // Where the entry itself was exported (stage and locale), so permissions carry over.
+    const locales = new Map<string, string[]>();
+    for (const [stage, exported] of Object.entries(documents)) {
+      const kept: string[] = [];
+      for (const locale of Object.keys(exported)) {
+        if (locale === NEUTRAL_LOCALE) continue;
+        if (await readable(docs, stage, locale)) kept.push(locale);
+      }
+      // The shared values go with any locale the variant is read in.
+      if (kept.length > 0 || !guard.limitsRead) kept.push(NEUTRAL_LOCALE);
+      locales.set(stage, kept);
+    }
     const variant: BundleVariant = {
       id: row._id,
       ...(row.name ? { name: row.name } : {}),
       segments: row.segmentIds.flatMap((id) => segments.get(id)?.apiId ?? []),
       documents: {},
     };
-    for (const doc of await allVariantDocs(ctx, row._id)) {
-      // Only where the entry itself was exported (stage and locale), so permissions carry over.
-      if (!documents[doc.stage]?.[doc.locale]) continue;
+    for (const doc of docs) {
+      if (!locales.get(doc.stage)?.includes(doc.locale)) continue;
       const stage = variant.documents[doc.stage] ?? {};
       stage[doc.locale] = guard.strip(model.id, toApi(values, snapshot, doc.data));
       variant.documents[doc.stage] = stage;
@@ -318,6 +359,10 @@ export async function exportAssets(
       ...(asset.width !== undefined ? { width: asset.width } : {}),
       ...(asset.height !== undefined ? { height: asset.height } : {}),
       ...(asset.focalPoint ? { focalPoint: asset.focalPoint } : {}),
+      // Bundle version 5: a file that isn't public stays that way where it's imported.
+      ...(asset.visibility && asset.visibility !== "public"
+        ? { visibility: asset.visibility }
+        : {}),
       alt: asset.alt,
       title: asset.title,
     });
@@ -668,14 +713,10 @@ export async function importEntries(
       }
       // Hierarchies: the entry goes under its parent's copy, where it sat among its siblings.
       if (model.hierarchical && (entry.parent !== undefined || entry.position !== undefined)) {
-        const parentId = entry.parent ? await mapped("entry", entry.parent) : undefined;
-        await placeEntry(
-          ctx,
-          target,
-          model,
-          (parentId && ctx.db.normalizeId("entries", parentId)) || undefined,
-          entry.position,
-        );
+        const copy = entry.parent ? await mapped("entry", entry.parent) : undefined;
+        const parentId = (copy && ctx.db.normalizeId("entries", copy)) || undefined;
+        await assertCanMove(ctx, { entry: target, environment, userId, model, parentId });
+        await placeEntry(ctx, target, model, parentId, entry.position);
       }
       /**
        * A locale's view with every field it lacks set to null, so writing it over the draft
@@ -961,7 +1002,8 @@ const localeTexts = (texts: Record<string, string> | undefined, locales: Set<str
 
 /**
  * Adds an uploaded file to the library as a bundle's asset, or, when the environment already
- * has the same file, remembers that one and drops the upload, as uploading does.
+ * has the same file, remembers that one and drops the upload, as uploading does. Committing the
+ * same upload again gives the asset it became. An asset that's there already keeps its visibility.
  */
 export async function commitAsset(
   ctx: MutationCtx,
@@ -975,6 +1017,7 @@ export async function commitAsset(
       alt?: Record<string, string> | undefined;
       title?: Record<string, string> | undefined;
       focalPoint?: { x: number; y: number } | undefined;
+      visibility?: AssetVisibility | undefined;
     };
     storageId: Id<"_storage">;
     maxBytes: number;
@@ -984,7 +1027,6 @@ export async function commitAsset(
   const file = await ctx.db.system.get("_storage", storageId);
   if (!file) fail("NOT_FOUND", "The upload wasn't found; upload the file again");
   if (file.size > args.maxBytes) {
-    await ctx.storage.delete(storageId);
     fail("VALIDATION_FAILED", `Files can be up to ${args.maxBytes / 1024 / 1024} MB`);
   }
   const remember = (assetId: Id<"assets">) =>
@@ -1001,10 +1043,17 @@ export async function commitAsset(
       q.eq("environmentId", environment._id).eq("sha256", file.sha256),
     )
     .first();
+  const committed = same !== null && sameRef(fileRefOf(same), { storageId });
+  if (!committed) await requireUnusedFile(ctx, { storageId });
   if (same) {
-    await ctx.storage.delete(storageId);
+    if (!committed) await ctx.storage.delete(storageId);
     await remember(same._id);
     return { assetId: same._id, duplicate: true };
+  }
+  const visibility = asset.visibility === "public" ? undefined : asset.visibility;
+  if (visibility) {
+    if (defaultBackend() === "r2") requirePrivateBucket();
+    await ensureSigningKey(ctx);
   }
   const locales = new Set(environment.locales.map((locale) => locale.code));
   const fileName = asset.fileName.trim().slice(0, 255) || "file";
@@ -1016,7 +1065,7 @@ export async function commitAsset(
     "application/octet-stream";
   const kind = assetKind(mimeType);
   // Images aren't served until `analyze` has checked them for a location (docs/ASSETS.md).
-  const checkLocation = kind === "image" && !(await keepsLocation(ctx, environment.projectId));
+  const removesLocation = !(await keepsLocation(ctx, environment.projectId));
   const assetId = await ctx.db.insert("assets", {
     projectId: environment.projectId,
     environmentId: environment._id,
@@ -1034,10 +1083,14 @@ export async function commitAsset(
     searchText: [fileName, ...Object.values(title), ...Object.values(alt)].join("\n"),
     createdBy: args.userId,
     updatedAt: Date.now(),
-    ...(checkLocation ? { locationCheck: "pending" as const } : {}),
+    ...(kind === "image" && removesLocation ? { locationCheck: "pending" as const } : {}),
+    ...(visibility ? { visibility } : {}),
   });
   await remember(assetId);
-  if (kind === "image") await ctx.scheduler.runAfter(0, internal.assets.analyze, { assetId });
+  // Files of other types are looked at too: a photo may be uploaded as one.
+  if (kind === "image" || removesLocation) {
+    await ctx.scheduler.runAfter(0, internal.assets.analyze, { assetId });
+  }
   // Bundles upload to Convex storage; on an R2 deployment the file moves there (AST-01).
   if (defaultBackend() === "r2") {
     await ctx.scheduler.runAfter(0, internal.assetMigration.moveOne, { assetId, to: "r2" });

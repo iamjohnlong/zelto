@@ -83,11 +83,20 @@ async function connect(
   expect(tokens.status).toBe(200);
   const access: string = tokens.body.access_token;
   let id = 0;
-  const mcp = async (method: string, params?: unknown, token = access) => {
+  const mcp = async (
+    method: string,
+    params?: unknown,
+    token = access,
+    headers: Record<string, string> = {},
+  ) => {
     id += 1;
     const response = await t.fetch("/mcp", {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        ...headers,
+      },
       body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }),
     });
     return {
@@ -110,6 +119,7 @@ async function connect(
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -291,6 +301,215 @@ describe("MCP OAuth", () => {
     ).toBe("FORBIDDEN");
   });
 
+  it("publishes only to the stages the person may, as their role is now", async () => {
+    const t = newBackend();
+    const { owner, environmentId, projectId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    await owner.mutation(api.stages.create, {
+      environmentId,
+      apiId: "QA",
+      displayName: "QA",
+      color: "#D97706",
+    });
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello" },
+    });
+    const role = {
+      name: "Publisher",
+      permissions: [
+        "content:read",
+        "content:create",
+        "content:update",
+        "content:delete",
+        "content:publish",
+      ],
+    };
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      ...role,
+      publishStages: ["QA"],
+    });
+    const member = await addMember(t, projectId, "quinn", "viewer");
+    const setRole = (id: Id<"roles">) =>
+      t.run(async (ctx) => {
+        const row = await ctx.db
+          .query("projectMembers")
+          .withIndex("by_project_user", (q) =>
+            q.eq("projectId", projectId).eq("userId", member.userId),
+          )
+          .unique();
+        if (row) await ctx.db.patch(row._id, { roleId: id });
+      });
+    await setRole(roleId);
+    const connection = await connect(t, member, environmentId, "content:write");
+    const publish = async (to: string, token?: string) => {
+      const reply = await connection.mcp(
+        "tools/call",
+        { name: "publish_entry", arguments: { model: "Post", id: entryId, to } },
+        token,
+      );
+      return reply.body.result.isError as boolean;
+    };
+    expect(await publish("PUBLISHED")).toBe(true);
+    expect(await owner.query(api.entries.get, { entryId, stage: "PUBLISHED", locale: "en" })).toBe(
+      null,
+    );
+    expect(await publish("QA")).toBe(false);
+
+    // Lifting the limit reaches the connection with its next refresh, narrowing it at once.
+    await owner.mutation(api.roles.update, { roleId, ...role });
+    const renewed = await exchange(t, {
+      grant_type: "refresh_token",
+      refresh_token: connection.tokens.refresh_token,
+      client_id: connection.clientId,
+    });
+    const access: string = renewed.body.access_token;
+    expect(await publish("PUBLISHED", access)).toBe(false);
+    const narrower = await owner.mutation(api.roles.create, {
+      projectId,
+      ...role,
+      name: "QA only",
+      publishStages: ["QA"],
+    });
+    await setRole(narrower);
+    expect(await publish("PUBLISHED", access)).toBe(true);
+    expect(await publish("QA", access)).toBe(false);
+  });
+
+  it("has only the access the person has now, before any refresh", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const entryId = await owner.mutation(api.entries.create, {
+      environmentId,
+      modelApiId: "Post",
+      data: { title: "Hello" },
+    });
+    const member = await addMember(t, projectId, "mona", "editor");
+    const { call, mcp } = await connect(t, member, environmentId, "content:write");
+    const entry = { model: "Post", id: entryId };
+    expect((await call("publish_entry", entry)).isError).toBe(false);
+    const readTitle = async () =>
+      JSON.stringify((await call("get_entry", { ...entry, stage: "DRAFT" })).data);
+    expect(await readTitle()).toContain("Hello");
+
+    const membership = await t.run(async (ctx) =>
+      ctx.db
+        .query("projectMembers")
+        .withIndex("by_project_user", (q) =>
+          q.eq("projectId", projectId).eq("userId", member.userId),
+        )
+        .unique(),
+    );
+    if (!membership) throw new Error("no member");
+    // A role that only reads, and doesn't see titles.
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Reader",
+      permissions: ["content:read"],
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_title", access: "hidden" }],
+    });
+    await t.run((ctx) => ctx.db.patch(membership._id, { roleId }));
+    const refused = await call("unpublish_entry", entry);
+    expect(refused.status).toBe(403);
+    expect(refused.challenge).toContain("insufficient_scope");
+    const read = await call("get_entry", { ...entry, stage: "DRAFT" });
+    expect(read.isError).toBe(false);
+    expect(JSON.stringify(read.data)).not.toContain("Hello");
+
+    await t.run((ctx) => ctx.db.delete(membership._id));
+    expect((await mcp("tools/list")).status).toBe(401);
+  });
+
+  it("doesn't limit an instance owner by the custom role they also have", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "QA reader",
+      permissions: ["content:read"],
+      publishStages: ["QA"],
+      fieldAccess: [{ modelId: postModel.id, fieldId: "fld_title", access: "hidden" }],
+    });
+    const connected = async (client: SessionClient) => {
+      await t.run(async (ctx) => {
+        const row = await ctx.db
+          .query("projectMembers")
+          .withIndex("by_project_user", (q) =>
+            q.eq("projectId", projectId).eq("userId", client.userId),
+          )
+          .unique();
+        if (row) await ctx.db.patch(row._id, { roleId });
+        else await ctx.db.insert("projectMembers", { projectId, userId: client.userId, roleId });
+      });
+      await connect(t, client, environmentId, "content:read");
+      return await t.run(
+        async (ctx) =>
+          (await ctx.db.query("apiTokens").collect()).find(
+            (token) => token.oauth?.userId === client.userId,
+          )?.roleId ?? null,
+      );
+    };
+    expect(await connected(owner)).toBeNull();
+    expect(await connected(await addMember(t, projectId, "rita", "viewer"))).toBe(roleId);
+  });
+
+  it("connects someone who may publish to none of the stages without publishing", async () => {
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const member = await addMember(t, projectId, "quinn", "editor");
+    const names = async () => {
+      const { mcp } = await connect(t, member, environmentId, "content:write");
+      const { tools } = (await mcp("tools/list")).body.result;
+      return tools.map((tool: { name: string }) => tool.name);
+    };
+    expect(await names()).toContain("publish_entry");
+    const permissions = ["read", "create", "update", "delete", "publish"].map(
+      (p) => `content:${p}`,
+    );
+    const roleId = await owner.mutation(api.roles.create, {
+      projectId,
+      name: "Elsewhere",
+      permissions,
+      publishStages: ["QA"],
+    });
+    await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query("projectMembers")
+        .withIndex("by_project_user", (q) =>
+          q.eq("projectId", projectId).eq("userId", member.userId),
+        )
+        .unique();
+      if (row) await ctx.db.patch(row._id, { roleId });
+    });
+    const limited = await names();
+    expect(limited).toContain("update_entry");
+    expect(limited).not.toContain("publish_entry");
+  });
+
+  it("enforces a connection's IP allowlist at /mcp", async () => {
+    vi.stubEnv("ZELTO_CLIENT_IP_HEADER", "X-Real-IP");
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    const { mcp } = await connect(t, owner, environmentId, "content:read");
+    const listed = await owner.query(api.apiTokens.list, { projectId });
+    const connection = listed.find((row) => row.oauth);
+    if (!connection) throw new Error("no connection");
+    await owner.mutation(api.apiTokens.setIpAllowlist, {
+      tokenId: connection._id,
+      ipAllowlist: ["203.0.113.0/24"],
+    });
+    const from = (ip: string) => mcp("tools/list", undefined, undefined, { "X-Real-IP": ip });
+    const outside = await from("198.51.100.9");
+    expect(outside.status).toBe(403);
+    expect(outside.body.error.data.code).toBe("IP_NOT_ALLOWED");
+    expect((await from("203.0.113.7")).status).toBe(200);
+  });
+
   it("refresh follows the person's current custom role", async () => {
     const t = newBackend();
     const { owner, environmentId, projectId } = await setupProject(t);
@@ -422,6 +641,54 @@ describe("MCP OAuth", () => {
       ]),
     );
     expect(revocations).toHaveLength(2);
+  });
+
+  it("runs a scheduled release only while the person who connected may still publish", async () => {
+    vi.useFakeTimers();
+    const t = newBackend();
+    const { owner, projectId, environmentId } = await setupProject(t);
+    await changeSchema(owner, environmentId, [{ op: "createModel", model: postModel }]);
+    const memberRow = (userId: string) =>
+      t.run(async (ctx) =>
+        ctx.db
+          .query("projectMembers")
+          .withIndex("by_project_user", (q) => q.eq("projectId", projectId).eq("userId", userId))
+          .unique(),
+      );
+    const plan = async (client: SessionClient, title: string) => {
+      const entryId = await owner.mutation(api.entries.create, {
+        environmentId,
+        modelApiId: "Post",
+        data: { title },
+      });
+      const { call } = await connect(t, client, environmentId, "content:write");
+      const release = (await call("create_release", { name: title })).data.id;
+      await call("add_to_release", { release, entries: [entryId], action: "publish" });
+      const runAt = new Date(Date.now() + 60_000).toISOString();
+      expect((await call("schedule_release", { release, runAt })).isError).toBe(false);
+      return entryId;
+    };
+    const [stays, leaves, demoted] = await Promise.all(
+      ["stays", "leaves", "demoted"].map((name) => addMember(t, projectId, name, "editor")),
+    );
+    if (!stays || !leaves || !demoted) throw new Error("no members");
+    const kept = await plan(stays, "kept");
+    const gone = await plan(leaves, "gone");
+    const lost = await plan(demoted, "lost");
+    const [left, viewing] = [await memberRow(leaves.userId), await memberRow(demoted.userId)];
+    await t.run(async (ctx) => {
+      const viewer = await ctx.db
+        .query("roles")
+        .withIndex("by_project_key", (q) => q.eq("projectId", projectId).eq("key", "viewer"))
+        .unique();
+      if (!left || !viewing || !viewer) throw new Error("no member");
+      await ctx.db.delete(left._id);
+      await ctx.db.patch(viewing._id, { roleId: viewer._id });
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const live = async (entryId: Id<"entries">) =>
+      (await owner.query(api.entries.get, { entryId, stage: "PUBLISHED", locale: "en" })) !== null;
+    expect([await live(kept), await live(gone), await live(lost)]).toEqual([true, false, false]);
   });
 
   it("works releases as the client, audited as its token", async () => {

@@ -19,10 +19,10 @@ export ZELTO_TOKEN=zlt_…
 
 Create the token under **Settings → API tokens** in the environment you export from or import into:
 
-| Command        | The token needs                                                                                               |
-| -------------- | ------------------------------------------------------------------------------------------------------------- |
-| `zelto export` | Read access. It exports the stages the token reads: choose "Published and draft content" for a full copy.     |
-| `zelto import` | Read access, every write permission (create, change drafts, publish) and **Change the schema (for the CLI)**. |
+| Command        | The token needs                                                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `zelto export` | Read access. It exports the stages the token reads: choose "Published and draft content" for a full copy.                      |
+| `zelto import` | Read access, every write permission (create, change drafts, publish) and **Change the schema (for the CLI)**, reading `DRAFT`. |
 
 ## Exporting
 
@@ -46,14 +46,23 @@ zelto import ./demo.zip --project copy --env main
 1. **Plans the schema.** Models, components, fields, enumerations and their values, and taxonomies are matched by apiId. What the environment lacks is added; what it has is kept as it is. A field whose type differs between the two is a conflict, and nothing is imported. The changes are listed, then applied as a changeset from code (it's in the audit log), the same as `zelto apply`.
 2. **Checks locales and stages.** Content in a locale the environment doesn't have is left out, with a warning: add the locale under **Settings → Locales**, or map it with `--locale en-US=en` (repeatable). The same goes for stages.
 3. **Asks.** `--dry-run` stops here, after checking every entry against the merged schema (types, required fields on published content). Otherwise the CLI asks you to type the environment's name; `--yes` skips that, which is needed where nobody can type, like CI.
-4. **Uploads assets.** Files that are already in the library (same SHA-256) aren't uploaded again: the existing asset is used, as with uploads in the Studio.
+4. **Uploads assets.** Files that are already in the library (same SHA-256) aren't uploaded again: the existing asset is used, as with uploads in the Studio. Assets the bundle only has a `url` for are downloaded first, with [some limits](#asset-files-from-urls).
 5. **Adds taxonomy terms,** parents first. A term whose taxonomy already has its apiId is matched to that term, which stays as it is; a new term keeps the bundle's id when the environment doesn't use it (so fields' subtrees still point at it). Entries' taxonomy values are rewritten to the matched or created terms.
 6. **Creates entries,** in batches (`--batch`, 25 by default; at most 50), through the same write path as the Studio and the content APIs, so validation, indexing, the audit log and webhooks all apply. This first pass writes each entry's draft without its links.
-7. **Links and publishes.** The second pass sets references and rich text embeds to the entries the first pass created, puts entries of [hierarchical models](./TAXONOMIES.md#hierarchies-mod-16) under their parent's copy at their old position, then publishes each entry's content to the stages it had in the bundle (in the bundle's locales), and finally writes its draft. An entry whose draft moved on after publishing keeps both: the published version and the newer draft.
+7. **Links and publishes.** The second pass sets references and rich text embeds to the entries the first pass created, puts entries of [hierarchical models](./TAXONOMIES.md#hierarchies-mod-16) under their parent's copy at their old position (which takes what [moving them](./TAXONOMIES.md#hierarchies-mod-16) does; an entry that may not be moved is reported as failed and stays where it is), then publishes each entry's content to the stages it had in the bundle (in the bundle's locales), and finally writes its draft. An entry whose draft moved on after publishing keeps both: the published version and the newer draft.
 
 Entries that fail (a value the schema refuses, a unique value another entry already has) are listed at the end, and the rest go on. Every created entry and asset is remembered under the bundle's source id, so **running the same import again resumes**: what was created is skipped, what was linked isn't linked again. Fix what failed and run it again.
 
 Importing a bundle into the environment it was exported from makes copies of its entries.
+
+### Asset files from URLs
+
+Bundles that hold their asset files, as `zelto export` writes them, need no downloads. When an asset has only a `url` (`--no-assets` bundles, other CMSs' exports), the CLI downloads the file, on your machine:
+
+- Only from public `http` and `https` addresses. An address on your machine or a private network is refused, also when a host name resolves to one or a redirect leads there.
+- Up to 100 MB per file, the most an import takes, and within 60 seconds.
+
+Files that can't be had are listed with the reason, and the rest of the import goes on. If you trust the export and its files are on your own machine or network (a local Strapi, a bundle from a local deployment made with `--no-assets`), add `--allow-private-assets`. The same rules apply with `--from … --out`.
 
 ## Importing from another CMS
 
@@ -70,11 +79,11 @@ Importing a bundle into the environment it was exported from makes copies of its
 
 Every importer reports what it couldn't carry over, such as images inside rich text (Zelto's rich text holds text and entry embeds; images belong in asset fields), and field names Zelto reserves (`publishedAt` becomes `sourcePublishedAt`).
 
-## The bundle format (version 4)
+## The bundle format (version 5)
 
 | File               | Holds                                                                                                                                                                                                 |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `manifest.json`    | `format: "zelto-bundle"`, `version: 4`, `createdAt`, `source` and `counts` (models, enumerations, entries, assets, terms).                                                                            |
+| `manifest.json`    | `format: "zelto-bundle"`, `version: 5`, `createdAt`, `source` and `counts` (models, enumerations, entries, assets, terms).                                                                            |
 | `schema.json`      | The schema snapshot: models (with components), enumerations and taxonomies, with their stable ids, as `zelto pull` knows it.                                                                          |
 | `environment.json` | `defaultLocale`, `locales` (`code`, `displayName`, `fallbacks`) and `stages` (`apiId`, `displayName`, `color`); version 3 adds `segments` (`apiId`, `name`, `description`) and `maxVariantsPerEntry`. |
 | `entries.jsonl`    | One entry per line (below).                                                                                                                                                                           |
@@ -109,7 +118,7 @@ An entry:
 
 `documents` maps stage → locale → data. Locale `*` holds the fields that aren't localized and is there for every stage the entry is in; locale codes hold the localized fields. Data is keyed by field apiId, in the shapes the content APIs use: references and rich text embeds (`{ "type": "embed", "attrs": { "entryId": … } }`) hold the source's entry ids, asset fields its asset ids, taxonomy fields its term ids, enumerations value apiIds, components `{ "id": "cmp_…", "component": "<apiId>", "data": { … } }`, rich text ProseMirror JSON. Entries of hierarchical models have `parent` (the parent entry's id in the source; absent at the top level) and `position` (the order among siblings).
 
-Version 3 adds `variants` to entries that have [variants](./VARIANTS.md), in their order: `{ "id", "name"?, "segments": ["vip"], "documents" }`, where `segments` are segment apiIds and `documents` has the entry's shape with only variant fields. Version 4 adds component item ids and [translated components](#translated-components). Zelto reads bundles of versions 1 to 4; older ones have no segments, variants or translated components.
+Version 3 adds `variants` to entries that have [variants](./VARIANTS.md), in their order: `{ "id", "name"?, "segments": ["vip"], "documents" }`, where `segments` are segment apiIds and `documents` has the entry's shape with only variant fields. With a [limited role](./PERMISSIONS.md#content-rules), an export holds a variant only in the stages and locales where the role can read the entry as the variant shows it, without hidden fields. Version 4 adds component item ids and [translated components](#translated-components). Version 5 adds `visibility` to [assets](#the-bundle-format-version-5) that aren't public. Zelto reads bundles of versions 1 to 5; older ones have no segments, variants or translated components, and their assets are imported as public.
 
 ### Translated components
 
@@ -210,23 +219,25 @@ An asset:
 }
 ```
 
+An asset that isn't public has a `visibility`: `private`, or `draft` for private until published ([ASSETS.md](./ASSETS.md#private-assets)). Without it, and from other CMSs, the file is public. A file the environment already has keeps the visibility it has there.
+
 Instead of `file`, an asset may have a `url` to download it from at import time. Readers refuse bundles with a higher `version` than they know. Version 1 bundles (without terms and hierarchy places) are still read.
 
 ## Management API
 
 The CLI uses these endpoints; send the token as `Authorization: Bearer <token>`. Errors are `{ "error": { "code", "message", "details"? } }`.
 
-| Endpoint                                           | Does                                                                                                                                                                                         |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /management/v1/export`                        | The environment's schema, schema version, settings, and the stages the token exports.                                                                                                        |
-| `GET /management/v1/export/entries?limit=&cursor=` | A page of entries (up to 100) as bundle entries, with `continueCursor` and `isDone`.                                                                                                         |
-| `GET /management/v1/export/assets?limit=&cursor=`  | A page of assets with a `url` to download each file: its stable asset URL, or a signed URL (15 minutes) for private assets.                                                                  |
-| `GET /management/v1/export/terms?limit=&cursor=`   | A page of taxonomy terms as bundle terms.                                                                                                                                                    |
-| `POST /management/v1/import/assets/lookup`         | `{ source, assets: [{ id, sha256? }] }` → the assets the environment already has, by bundle id.                                                                                              |
-| `POST /management/v1/import/assets/upload-url`     | A URL to upload one file to; it answers with a `storageId`.                                                                                                                                  |
-| `POST /management/v1/import/assets`                | `{ source, asset: { id, fileName, alt?, title?, focalPoint? }, storageId }` adds the upload.                                                                                                 |
-| `POST /management/v1/import/segments`              | `{ segments, maxVariantsPerEntry? }` (needs `settings:write`) → `{ created, matched }`: adds segments missing by apiId, and the limit when none is set. Run it before entries with variants. |
-| `POST /management/v1/import/entries`               | `{ source, pass: "create" \| "link", entries, locales? }` → a result per entry: `created`, `linked`, `skipped` or `failed` with the error.                                                   |
-| `POST /management/v1/import/terms`                 | `{ source, terms }` (up to 200, parents first; needs `schema:write`) → a result per term: `created`, `matched`, `skipped` or `failed`.                                                       |
+| Endpoint                                           | Does                                                                                                                                                                                                                   |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /management/v1/export`                        | The environment's schema, schema version, settings, and the stages the token exports.                                                                                                                                  |
+| `GET /management/v1/export/entries?limit=&cursor=` | A page of entries (up to 100) as bundle entries, with `continueCursor` and `isDone`.                                                                                                                                   |
+| `GET /management/v1/export/assets?limit=&cursor=`  | A page of assets with a `url` to download each file: its stable asset URL, or a signed URL (15 minutes) for private assets.                                                                                            |
+| `GET /management/v1/export/terms?limit=&cursor=`   | A page of taxonomy terms as bundle terms.                                                                                                                                                                              |
+| `POST /management/v1/import/assets/lookup`         | `{ source, assets: [{ id, sha256? }] }` → the assets the environment already has, by bundle id.                                                                                                                        |
+| `POST /management/v1/import/assets/upload-url`     | A URL to upload one file to; it answers with a `storageId`.                                                                                                                                                            |
+| `POST /management/v1/import/assets`                | `{ source, asset: { id, fileName, alt?, title?, focalPoint?, visibility? }, storageId }` adds the upload. Only a fresh upload: sending the same one again returns its asset, and one in use elsewhere is a `CONFLICT`. |
+| `POST /management/v1/import/segments`              | `{ segments, maxVariantsPerEntry? }` (needs `settings:write`) → `{ created, matched }`: adds segments missing by apiId, and the limit when none is set. Run it before entries with variants.                           |
+| `POST /management/v1/import/entries`               | `{ source, pass: "create" \| "link", entries, locales? }` → a result per entry: `created`, `linked`, `skipped` or `failed` with the error.                                                                             |
+| `POST /management/v1/import/terms`                 | `{ source, terms }` (up to 200, parents first; needs `schema:write`) → a result per term: `created`, `matched`, `skipped` or `failed`.                                                                                 |
 
 Schema changes go through `POST /management/v1/schema/apply`, as for [schema as code](./SCHEMA-AS-CODE.md).

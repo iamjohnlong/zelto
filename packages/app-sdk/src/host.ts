@@ -6,6 +6,7 @@
  */
 import {
   type AppContext,
+  ENTRY_DATA_SCOPE,
   type EventName,
   type Events,
   hostEnvelope,
@@ -59,9 +60,16 @@ export function frameTransport(frame: HTMLIFrameElement): Transport {
   };
 }
 
+/** The context as its own scopes let the app read it: with the entry's data empty, or as it is. */
+function readable(context: AppContext): AppContext {
+  if (!context.entry || context.scopes.includes(ENTRY_DATA_SCOPE)) return context;
+  return { ...context, entry: { ...context.entry, data: {} } };
+}
+
 /**
  * Serves one app frame. `context` is read at each handshake (a reloaded frame gets the current
- * one, under a new session).
+ * one, under a new session). The open entry's data only goes to an app whose scopes include
+ * `content:read`, at every location; a field's own value always goes to the app that edits it.
  */
 export function createHost(options: {
   transport: Transport;
@@ -104,7 +112,7 @@ export function createHost(options: {
     const message = parseAppMessage(data);
     if (!message) return;
     if (message.type === "ready") {
-      const context = { ...options.context(), session: crypto.randomUUID() };
+      const context = readable({ ...options.context(), session: crypto.randomUUID() });
       session = context.session;
       scopes = context.scopes;
       transport.post(hostEnvelope({ type: "init", nonce: message.nonce, context }));
@@ -130,6 +138,7 @@ export function createHost(options: {
 
   return {
     emit: (event, payload) => {
+      if (event === "entry.data" && !scopes.includes(ENTRY_DATA_SCOPE)) return;
       if (session) transport.post(hostEnvelope({ type: "event", session, event, payload }));
     },
     connected: () => session !== null,

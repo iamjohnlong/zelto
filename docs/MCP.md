@@ -1,6 +1,6 @@
 # MCP server
 
-AI clients (Claude, Cursor, VS Code, the MCP Inspector, any MCP client) can work with an environment's content through the MCP server at `{CONVEX_SITE_URL}/mcp`. It uses Streamable HTTP, POST only (there's no server-sent stream), and speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. **Settings → API tokens → Endpoints** shows the URL.
+AI clients (Claude, Cursor, VS Code, the MCP Inspector, any MCP client) can work with an environment's content through the MCP server at `{CONVEX_SITE_URL}/mcp`. It uses Streamable HTTP, POST only (there's no server-sent stream), and speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. It answers JSON-RPC batches of up to 20 messages, for clients of version `2025-03-26`; later versions send one message per request. Each message of a batch counts as a request against the token's [rate limit](./CONTENT-API.md#limits) and on the [usage dashboard](./USAGE.md), and a larger batch is refused. **Settings → API tokens → Endpoints** shows the URL.
 
 ## Connect
 
@@ -33,7 +33,7 @@ There are three access levels:
 | **Edit content**  | also create, change, publish and delete entries, assets and releases |
 | **Manage schema** | also propose schema changes, which a person reviews and applies      |
 
-The client acts with your permissions, never more. A level your role doesn't fully cover isn't offered. A custom role's content rules and field access apply to the client too. If you later lose access to the project, the next refresh fails and the connection ends. The page shows the client's name. When the client identifies itself with a metadata document (its client ID is an https URL), the page also shows the client's domain as verified; otherwise it's marked **Unverified**, because the client named itself.
+The client acts with your permissions, never more. A level your role doesn't fully cover isn't offered. A custom role's content rules, field access and publish stages apply to the client too. Your access is checked on every request: when your role changes or loses something, the client loses it at once, and when you lose access to the project, it gets `401` and the connection can't be refreshed. A permission or stage you gain within the access level reaches the client with its next refresh. The page shows the client's name and where the access goes: the host of the address the client asked to return to, "an app on this computer" for a local address, or the scheme of an app link (such as `cursor://`). Only allow it when that's the app you started from. When the client identifies itself with a metadata document (its client ID is an https URL), the page also shows the client's domain as verified; otherwise it's marked **Unverified**, because the client named itself.
 
 Each connection is an API token named `MCP: <client>`. It's listed under **Settings → API tokens** with an **MCP** badge and its access level, and on your **Account** page under **Connected AI apps**. Revoking it there disconnects the client at once. The client can also revoke the token itself (`POST /oauth/revoke`).
 
@@ -74,7 +74,7 @@ Create a token under **Settings → API tokens**, then give the client the URL a
 }
 ```
 
-The token decides what the agent may do. A read-only token lists only the read tools.
+The token decides what the agent may do. Creating, changing, deleting and publishing entries, and every release tool, need a token that reads the `DRAFT` stage. Without `content:read`, tools that write answer only the id of what they changed. A read-only token lists only the read tools, and a token that can't publish to any stage doesn't list the ones that publish.
 
 ## Tools
 
@@ -86,11 +86,11 @@ The token decides what the agent may do. A read-only token lists only the read t
 | `get_entry`                        | read    | Reads one entry, or a singleton's                                                                                                                                                                                             |
 | `create_entry`                     | create  | Creates a draft (a singleton's entry is created or changed)                                                                                                                                                                   |
 | `update_entry`                     | update  | Changes a draft; fields left out keep their value. The change can be undone from the entry's draft history ([AI.md](AI.md#agents-on-the-page))                                                                                |
-| `publish_entry`, `unpublish_entry` | publish | Publishes or unpublishes, in every locale or the ones given, to `to` / from `from` (`PUBLISHED` by default; the tool lists the token's stages, custom ones included)                                                          |
+| `publish_entry`, `unpublish_entry` | publish | Publishes or unpublishes, in every locale or the ones given, to `to` / from `from` (`PUBLISHED` by default; the tool lists the stages the token may publish to)                                                               |
 | `delete_entry`                     | delete  | Deletes an entry                                                                                                                                                                                                              |
-| `list_releases`                    | read    | The environment's [releases](PUBLISHING.md), newest first, with their items, status and errors                                                                                                                                |
+| `list_releases`                    | read    | The environment's [releases](PUBLISHING.md), newest first, with their items (at most 500 each; `truncated` when there are more than one request reads), status and errors                                                     |
 | `create_release`                   | publish | Creates an open release                                                                                                                                                                                                       |
-| `add_to_release`                   | publish | Adds up to 100 entries with one action (publish to, or unpublish from, a stage; `PUBLISHED` by default), in every locale or the ones given                                                                                    |
+| `add_to_release`                   | publish | Adds up to 100 entries with one action (publish to, or unpublish from, a stage; `PUBLISHED` by default), in every locale or the ones given, if you may do that yourself. A release someone else scheduled goes back to open   |
 | `schedule_release`                 | publish | Runs a release at a time (ISO 8601); scheduling again moves it                                                                                                                                                                |
 | `run_release`                      | publish | Runs a release now; `list_releases` shows when it's done                                                                                                                                                                      |
 | `list_assets`                      | read    | Lists or searches the [asset library](ASSETS.md) (`search`, `kind`, `folder`, `tags`, `first`), with each asset's URL (signed for private ones), size, texts and tags                                                         |
@@ -99,6 +99,6 @@ The token decides what the agent may do. A read-only token lists only the read t
 | `update_asset`                     | update  | Changes an asset's file name, alt text and title (per locale), tags or folder                                                                                                                                                 |
 | `propose_schema_change`            | schema  | Stores schema ops as a draft changeset; nothing changes until someone applies it                                                                                                                                              |
 
-Writes go through the same validation, permissions, audit log (as `token:<id>`) and webhooks as the Content APIs and the Studio. A release runs, and a scheduled one later runs, with the token's permissions; for an OAuth connection that holds as long as the connection does. A failed call returns the API's error (`{ error: { code, message, details } }`) with `isError` set, so the agent can correct itself.
+Writes go through the same validation, permissions, audit log (as `token:<id>`) and webhooks as the Content APIs and the Studio. A release runs, and a scheduled one later runs, with the token's permissions. For an OAuth connection, that's as long as the connection lasts and you may still publish yourself: if you leave the project or lose the permission, the release fails. A failed call returns the API's error (`{ error: { code, message, details } }`) with `isError` set, so the agent can correct itself.
 
-Schema proposals appear under **Schema → Proposed changes** for people who can change the schema, listing each change. **Apply** asks first when the change deletes content; a proposal made against an older schema can only be discarded.
+Schema proposals appear under **Schema → Proposed changes** for people who can change the schema, listing each change. Applying one takes a role without [content rules or limited fields](./PERMISSIONS.md#what-a-limited-role-cant-set-up). **Apply** asks first when the change deletes content; a proposal made against an older schema can only be discarded.

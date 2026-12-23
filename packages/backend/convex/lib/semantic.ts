@@ -4,9 +4,11 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { hashToken as sha256Hex } from "./apiTokens";
-import type { QueryScope } from "./contentQuery";
+import { loadView, type QueryScope } from "./contentQuery";
+import { hidesSearchText } from "./contentRules";
 import { type EmbeddingConfig, embeddingConfig } from "./embeddings";
 import { NEUTRAL_LOCALE } from "./entryStore";
+import type { EntryView } from "./entryView";
 import type { RemoteCall } from "./remoteCalls";
 import { RemoteDataError } from "./remoteContent";
 
@@ -32,6 +34,8 @@ export const DEFAULT_SIMILAR_LIMIT = 50;
 export const MAX_SIMILAR_LIMIT = 200;
 /** The longest `_similar` text. */
 export const MAX_SIMILAR_TEXT = 2_000;
+/** Lookups one request runs at most: every `_similar` is one, and every entry's `related`. */
+export const MAX_LOOKUPS = 25;
 
 /** What `_similar` asks for: entries like `text`, or like the entry `id`. */
 export interface SimilarRequest {
@@ -164,6 +168,7 @@ export type SimilarLookup =
 export type SemanticErrorCode =
   | "SEMANTIC_SEARCH_DISABLED"
   | "SEMANTIC_SEARCH_UNAVAILABLE"
+  | "SEMANTIC_SEARCH_LIMITED"
   | "SEMANTIC_SEARCH_FAILED";
 
 /** Why live queries, mutations and the Studio's playground can't run semantic lookups. */
@@ -172,13 +177,18 @@ export const SEMANTIC_UNAVAILABLE =
 
 /**
  * Entries of `models` most similar to the request, best first, through the request's remote
- * data (`scope.remote`). An `id` request must name an entry the caller can read (the caller
- * checks); that entry itself is left out.
+ * data (`scope.remote`). `like` is the entry an `id` request compares with, as the caller reads
+ * it; it is left out itself.
+ *
+ * Similarity is worked out on all of an entry's searchable text, so a model whose text is partly
+ * hidden from the caller isn't searched or compared with, only locales the caller may read are
+ * searched, and entries the caller can't read don't take a place among the closest.
  */
 export async function lookupSimilar(
   scope: QueryScope,
   models: readonly ModelDef[],
-  request: SimilarRequest,
+  request: Pick<SimilarRequest, "text" | "threshold" | "limit">,
+  like: EntryView | null,
 ): Promise<SimilarLookup> {
   const config = embeddingConfig();
   if ("reason" in config) {
@@ -192,11 +202,22 @@ export async function lookupSimilar(
       message: `Semantic search is off in the ${scope.environment.apiId} environment: turn it on in Settings → Search`,
     };
   }
-  const indexed = indexedModels(scope.snapshot, settings);
-  const modelIds = models
-    .filter((model) => indexed.some((candidate) => candidate.id === model.id))
-    .map((model) => model.id);
-  if (modelIds.length === 0) {
+  const { guard, snapshot } = scope;
+  const indexed = indexedModels(snapshot, settings);
+  const covered = models.filter((model) => indexed.some((candidate) => candidate.id === model.id));
+  const hiding = (model: ModelDef) => hidesSearchText(guard, model, snapshot);
+  const searched = covered.filter((model) => !hiding(model));
+  const likeModel = snapshot.models.find((model) => model.apiId === like?.modelApiId);
+  const refused =
+    likeModel && hiding(likeModel) ? [likeModel] : searched.length === 0 ? covered : [];
+  if (refused.length > 0) {
+    return {
+      status: "error",
+      code: "SEMANTIC_SEARCH_DISABLED",
+      message: `Semantic search isn't available on ${refused.map((model) => model.apiId).join(", ")}: your role hides some of the text it compares`,
+    };
+  }
+  if (searched.length === 0) {
     return {
       status: "error",
       code: "SEMANTIC_SEARCH_DISABLED",
@@ -206,14 +227,20 @@ export async function lookupSimilar(
   if (!scope.remote) {
     return { status: "error", code: "SEMANTIC_SEARCH_UNAVAILABLE", message: SEMANTIC_UNAVAILABLE };
   }
+  let locales: readonly string[] = scope.chain;
+  for (const model of likeModel ? [...searched, likeModel] : searched) {
+    const target = { modelId: model.id, stage: scope.stage };
+    const readable = guard?.readableChain("read", scope.chain, target);
+    if (readable) locales = locales.filter((locale) => readable.includes(locale));
+  }
   const call = similarCall({
-    modelIds,
+    modelIds: searched.map((model) => model.id),
     stage: scope.stage,
-    locales: scope.chain,
+    locales: [...locales],
     ...(request.text !== undefined ? { text: request.text } : {}),
-    ...(request.id !== undefined ? { id: request.id } : {}),
+    ...(like ? { id: like.id } : {}),
     ...(request.threshold !== undefined ? { threshold: request.threshold } : {}),
-    limit: request.limit,
+    limit: guard?.limitsRead ? MAX_SIMILAR_LIMIT : request.limit,
   });
   let data: unknown;
   try {
@@ -227,10 +254,14 @@ export async function lookupSimilar(
         message: SEMANTIC_UNAVAILABLE,
       };
     }
+    const { code, message } = error;
     return {
       status: "error",
-      code: error.code === "SEMANTIC_SEARCH_DISABLED" ? error.code : "SEMANTIC_SEARCH_FAILED",
-      message: error.message,
+      code:
+        code === "SEMANTIC_SEARCH_DISABLED" || code === "SEMANTIC_SEARCH_LIMITED"
+          ? code
+          : "SEMANTIC_SEARCH_FAILED",
+      message,
     };
   }
   if (data === null) return { status: "pending" };
@@ -243,7 +274,12 @@ export async function lookupSimilar(
           typeof hit.score === "number",
       )
     : [];
-  return { status: "ready", hits };
+  if (!guard?.limitsRead) return { status: "ready", hits };
+  const views = await Promise.all(hits.map((hit) => loadView(scope, hit.id)));
+  return {
+    status: "ready",
+    hits: hits.filter((_, index) => views[index] !== null).slice(0, request.limit),
+  };
 }
 
 /** The RAG namespace of an environment's stage and locale. */
