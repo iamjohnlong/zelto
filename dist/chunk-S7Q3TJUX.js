@@ -25,32 +25,37 @@ function parseSourceHref(href) {
   const environment = url.searchParams.get("env");
   const locale = url.searchParams.get("locale");
   const path = url.searchParams.get("focus");
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   if (!match || !environment || !locale || !path) return null;
-  const [, prefix = "", project = "", model = "", entry = ""] = match;
-  return {
-    studio: `${url.origin}${prefix}`,
-    project: decodeURIComponent(project),
-    environment,
-    model: decodeURIComponent(model),
-    entry: decodeURIComponent(entry),
-    path,
-    locale
-  };
+  const [, prefix = "", ...segments] = match;
+  try {
+    const [project = "", model = "", entry = ""] = segments.map(decodeURIComponent);
+    return { studio: `${url.origin}${prefix}`, project, environment, model, entry, path, locale };
+  } catch {
+    return null;
+  }
 }
 var ENCODED_TYPES = { string: true, text: true, markdown: true };
 var isStegaField = (field) => ENCODED_TYPES[field.type] === true && field.config?.stega !== false;
 function encodeSource(text, ref) {
-  if (text === "") return text;
+  const visible = clean(text);
+  if (visible === "") return visible;
   const payload = { origin: STEGA_ORIGIN, href: sourceHref(ref) };
-  return vercelStegaCombine(text, payload, "auto");
+  return vercelStegaCombine(visible, payload, "auto");
 }
 var hasStega = (text) => {
   VERCEL_STEGA_REGEX.lastIndex = 0;
   return VERCEL_STEGA_REGEX.test(text);
 };
+function decodeRun(run) {
+  try {
+    return vercelStegaDecodeAll(run) ?? [];
+  } catch {
+    return [];
+  }
+}
 function decodeSources(text) {
-  if (!hasStega(text)) return [];
-  return vercelStegaDecodeAll(text).flatMap((payload) => {
+  return (text.match(VERCEL_STEGA_REGEX) ?? []).flatMap(decodeRun).flatMap((payload) => {
     if (typeof payload !== "object" || payload === null) return [];
     if (!("origin" in payload) || payload.origin !== STEGA_ORIGIN) return [];
     const ref = "href" in payload && typeof payload.href === "string" && parseSourceHref(payload.href);

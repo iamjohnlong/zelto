@@ -8,7 +8,7 @@ import {
   parseSourceHref,
   sourceHref,
   split
-} from "./chunk-VOPMIKEO.js";
+} from "./chunk-S7Q3TJUX.js";
 import {
   PREVIEW_SOURCE,
   PROTOCOL_VERSION,
@@ -20,6 +20,11 @@ import {
   previewEnvelope,
   studioEnvelope
 } from "./chunk-UQUXUTYD.js";
+
+// src/studioOrigins.ts
+var originOf = (studio) => new URL(studio).origin;
+var studioOriginSet = (studioOrigins) => new Set(studioOrigins.map(originOf));
+var sourceIn = (text, allowed) => decodeSources(text).find((ref) => allowed?.has(originOf(ref.studio)) ?? true) ?? null;
 
 // src/overlay.ts
 var BLOCK_PATTERN = /^([A-Za-z][A-Za-z0-9_]*)\[(\d{1,4})\]$/;
@@ -47,14 +52,15 @@ var STYLES = `
 `;
 var closestAttr = (el, name) => el.closest(`[${name}]`)?.getAttribute(name) ?? void 0;
 function enableVisualEditing(options = {}) {
-  const editLinks = options.editLinks ?? true;
+  const allowed = options.studioOrigins ? studioOriginSet(options.studioOrigins) : null;
+  const editLinks = allowed !== null && (options.editLinks ?? true);
   const framed = window.parent !== window;
   const targets = /* @__PURE__ */ new WeakMap();
   const blocks = /* @__PURE__ */ new WeakMap();
   let blockList = [];
   let targetList = [];
   let pageRef = null;
-  const trusted = new Set(options.studioOrigins ?? []);
+  const trusted = new Set(allowed);
   const greeted = /* @__PURE__ */ new Set();
   let session = null;
   let studioOrigin = null;
@@ -104,10 +110,10 @@ function enableVisualEditing(options = {}) {
       const text = node.nodeValue ?? "";
       const el = node.parentElement;
       if (!el || !hasStega(text)) continue;
-      const [ref] = decodeSources(text);
+      const ref = sourceIn(text, allowed);
       if (!ref) continue;
       pageRef ??= ref;
-      if (!options.studioOrigins) trusted.add(new URL(ref.studio).origin);
+      trusted.add(originOf(ref.studio));
       const target = { el, ref };
       targets.set(el, target);
       nextTargets.push(target);

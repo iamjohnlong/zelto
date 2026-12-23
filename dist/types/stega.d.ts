@@ -40,8 +40,9 @@ export interface StegaField {
 /** Whether a field's values are stega-encoded: plain text types, unless the field opts out. */
 export declare const isStegaField: (field: StegaField) => boolean;
 /**
- * `text` with `ref` encoded into it. Empty strings, URLs and ISO dates stay as they are: the
- * invisible characters would make an empty value truthy or break a link or a date.
+ * `text` with `ref` encoded into it, and no other stega: whatever the text already carried is
+ * removed first. Empty strings, URLs and ISO dates get no source: the invisible characters
+ * would make an empty value truthy or break a link or a date.
  */
 export declare function encodeSource(text: string, ref: SourceRef): string;
 /** Whether `text` carries stega (anyone's). */

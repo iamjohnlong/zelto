@@ -21,7 +21,11 @@ In preview mode only, read content with stega (`@zelto/client` with `stega: true
 import { enableVisualEditing } from "@zelto/visual-editing";
 import { clean } from "@zelto/visual-editing/stega";
 
-const overlay = enableVisualEditing(); // overlay.disable() when leaving preview mode
+// Your Studio: the only one that may drive the overlay, and the only one edit links open.
+const overlay = enableVisualEditing({
+  studioOrigins: ["https://studio.example.com"],
+});
+// overlay.disable() when leaving preview mode
 clean(post.title); // the text without its source map, for comparisons and attributes
 ```
 
