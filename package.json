@@ -1,6 +1,6 @@
 {
   "name": "@zelto/management",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Typed client for the Zelto Management API: schema and changesets, settings, API tokens, environments and releases, from scripts and CI.",
   "license": "MIT",
   "repository": {

@@ -7,12 +7,12 @@ A typed client for [Zelto](https://github.com/iamjohnlong/zelto)'s Management AP
 Install from Zelto's GitHub repository at a version tag, with `convex` beside it:
 
 ```sh
-pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#management-v0.1.0 convex
-bun add git+ssh://git@github.com/iamjohnlong/zelto.git#management-v0.1.0 convex
-npm i git+ssh://git@github.com/iamjohnlong/zelto.git#management-v0.1.0 convex
+pnpm add git+ssh://git@github.com/iamjohnlong/zelto.git#management-v0.3.0 convex
+bun add git+ssh://git@github.com/iamjohnlong/zelto.git#management-v0.3.0 convex
+npm i git+ssh://git@github.com/iamjohnlong/zelto.git#management-v0.3.0 convex
 ```
 
-If the repository is public, `pnpm add github:iamjohnlong/zelto#management-v0.1.0` (or `npm i -D github:iamjohnlong/zelto#management-v0.1.0`) works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md).
+If the repository is public, `pnpm add github:iamjohnlong/zelto#management-v0.3.0` (or `npm i -D github:iamjohnlong/zelto#management-v0.3.0`) works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md).
 
 `convex` is a peer dependency (`^1.51.1`), so the package shares your app's copy.
 

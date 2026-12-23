@@ -1,5 +1,14 @@
 # @zelto/management
 
+## 0.3.0
+
+### Minor Changes
+
+- 315b542: API tokens have `publishStages`, the stages they may publish to now, and `createdBy`, who or which token made them. Without `content:read`, writing content answers only the entry's id.
+- 315b542: `listReleases` and `listSchedules` leave out entries the token's role can't read; a release's new `hidden` says how many of its items those are. When the releases hold more items than one request can read, the ones still to run are filled first and a release with items missing has `truncated: true`.
+- A token publishes and unpublishes only when it reads `DRAFT`, which holds what it publishes. `createToken` answers `VALIDATION_FAILED` for a token with `content:publish` that doesn't read `DRAFT` or couldn't publish to any of its stages, and older tokens without `DRAFT` stop publishing until you replace them. Listing releases and schedules, `zelto import`, `zelto migrate` and `zelto translations` need a token that reads `DRAFT`, too.
+- 315b542: `zelto listen`, and `zelto apply` for webhooks that send entry data and preview URLs that take a token or a field, need a token with `content:read` in every stage as well as `settings:write`; a token that follows a role limited to some content can't use them, apply schema changes, change custom validators, or change which locales fall back to which. Removing a stage that holds entries takes `content:publish` in that stage and a token without such limits. Tokens without `settings:write` see only the origin of webhook URLs, so `zelto pull` leaves webhooks out for them.
+
 ## 0.2.0
 
 ### Minor Changes
