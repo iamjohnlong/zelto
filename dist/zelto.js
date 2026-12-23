@@ -367,6 +367,93 @@ function describeValue(field, snapshot, value) {
   return json.length > 200 ? `${json.slice(0, 199)}\u2026` : json;
 }
 
+// ../core/src/netAddress.ts
+var PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
+var PRIVATE_V4 = [
+  [0, 8],
+  // 0.0.0.0/8 "this network"
+  [167772160, 8],
+  // 10/8
+  [1681915904, 10],
+  // 100.64/10 carrier-grade NAT (Alibaba Cloud metadata)
+  [2130706432, 8],
+  // 127/8 loopback
+  [2851995648, 16],
+  // 169.254/16 link-local (cloud metadata)
+  [2822734096, 32],
+  // 168.63.129.16 Azure's platform services
+  [2886729728, 12],
+  // 172.16/12
+  [3221225472, 24],
+  // 192.0.0/24 protocol assignments (Oracle Cloud metadata)
+  [3221225984, 24],
+  // 192.0.2/24 documentation
+  [3227017984, 24],
+  // 192.88.99/24 6to4 relays (deprecated)
+  [3232235520, 16],
+  // 192.168/16
+  [3323068416, 15],
+  // 198.18/15 benchmarking
+  [3325256704, 24],
+  // 198.51.100/24 documentation
+  [3405803776, 24],
+  // 203.0.113/24 documentation
+  [3758096384, 3]
+  // 224/3 multicast and reserved
+];
+function ipv4Number(host) {
+  const parts = host.split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part))) return void 0;
+  const octets = parts.map(Number);
+  if (octets.some((octet) => octet > 255)) return void 0;
+  return octets.reduce((value, octet) => value * 256 + octet, 0);
+}
+var privateIpv4 = (address) => PRIVATE_V4.some(([network, bits2]) => address >= network && address < network + 2 ** (32 - bits2));
+function ipv6Groups(host) {
+  let text2 = host.replace(/%.*$/, "");
+  const dotted = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text2);
+  if (dotted?.[1] && dotted[2]) {
+    const v4 = ipv4Number(dotted[2]);
+    if (v4 === void 0) return void 0;
+    text2 = `${dotted[1]}${Math.floor(v4 / 65536).toString(16)}:${(v4 % 65536).toString(16)}`;
+  }
+  const halves = text2.split("::");
+  if (halves.length > 2) return void 0;
+  const parse3 = (part) => part === "" ? [] : part.split(":").map(
+    (group) => /^[0-9a-f]{1,4}$/i.test(group) ? Number.parseInt(group, 16) : Number.NaN
+  );
+  const head = parse3(halves[0] ?? "");
+  const tail = halves.length === 2 ? parse3(halves[1] ?? "") : [];
+  if ([...head, ...tail].some(Number.isNaN)) return void 0;
+  if (halves.length === 1) return head.length === 8 ? head : void 0;
+  const fill = 8 - head.length - tail.length;
+  return fill < 1 ? void 0 : [...head, ...new Array(fill).fill(0), ...tail];
+}
+function privateIpv6(groups) {
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = groups;
+  const embedded = (high, low) => privateIpv4(high * 65536 + low);
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0) {
+    if (g5 === 65535 || g5 === 0) return g5 === 0 && g6 === 0 && g7 <= 1 || embedded(g6, g7);
+  }
+  return (g0 & 57344) !== 8192 || g0 === 8193 && g1 < 512 || // 2001::/23 protocol assignments (Teredo, benchmarking…)
+  g0 === 8193 && g1 === 3512 || // 2001:db8::/32 documentation
+  g0 === 8194 && embedded(g1, g2) || // 6to4 around a private IPv4
+  g0 === 16383 && g1 < 4096;
+}
+function blockedHostReason(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (host === "localhost" || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    return `${host} is a local name`;
+  }
+  const v4 = ipv4Number(host);
+  if (v4 !== void 0) return privateIpv4(v4) ? `${host} is a private address` : void 0;
+  if (host.includes(":")) {
+    const groups = ipv6Groups(host);
+    return !groups || privateIpv6(groups) ? `${host} is a private address` : void 0;
+  }
+  return void 0;
+}
+
 // ../core/src/schemaTypes.ts
 import { v } from "convex/values";
 var fieldTypeV = v.union(...FIELD_TYPES.map((type) => v.literal(type)));
@@ -1675,7 +1762,8 @@ var stringOf = (value) => typeof value === "string" ? value : void 0;
 
 // ../importers/src/bundle.ts
 var BUNDLE_FORMAT = "zelto-bundle";
-var BUNDLE_VERSION = 4;
+var BUNDLE_VERSION = 5;
+var ASSET_VISIBILITIES = ["public", "private", "draft"];
 var NEUTRAL_LOCALE = "*";
 var BundleError = class extends Error {
 };
@@ -1792,6 +1880,11 @@ function readBundle(files) {
   for (const [index, asset] of assets.entries()) {
     if (!isRecord(asset) || typeof asset.id !== "string" || typeof asset.fileName !== "string" || typeof asset.mimeType !== "string") {
       throw new BundleError(`assets.jsonl line ${index + 1} needs id, fileName and mimeType`);
+    }
+    if (asset.visibility !== void 0 && !ASSET_VISIBILITIES.some((visibility) => visibility === asset.visibility)) {
+      throw new BundleError(
+        `assets.jsonl line ${index + 1} has a visibility other than ${ASSET_VISIBILITIES.join(", ")}`
+      );
     }
   }
   const terms = parseJsonl(files, "terms.jsonl");
@@ -7772,7 +7865,7 @@ async function importPayload(options) {
   const localized = isRecord(options.config) && isRecord(options.config.localization);
   const base = options.url?.replace(/\/+$/, "") ?? "";
   const fetchImpl = options.fetch ?? fetch;
-  const get = async (path) => {
+  const get2 = async (path) => {
     const token = options.token ?? "";
     const response = await fetchImpl(`${base}${path}`, {
       headers: {
@@ -7796,14 +7889,14 @@ async function importPayload(options) {
       ...draft ? { draft: "true" } : {}
     });
     if (global) {
-      const doc = await get(`/api/globals/${slug}?${params}`);
+      const doc = await get2(`/api/globals/${slug}?${params}`);
       return isRecord(doc) ? [doc] : [];
     }
     const docs = [];
     for (let page = 1; ; page++) {
       params.set("limit", String(options.pageSize ?? 100));
       params.set("page", String(page));
-      const body = await get(`/api/${slug}?${params}`);
+      const body = await get2(`/api/${slug}?${params}`);
       docs.push(...arrayOf(isRecord(body) ? body.docs : void 0).filter(isRecord));
       if (!isRecord(body) || body.hasNextPage !== true) break;
     }
@@ -8299,7 +8392,7 @@ async function importStrapi(options) {
   const fetchImpl = options.fetch ?? fetch;
   const base = options.url.replace(/\/+$/, "");
   const pageSize = options.pageSize ?? 100;
-  const get = async (path) => {
+  const get2 = async (path) => {
     const response = await fetchImpl(`${base}${path}`, {
       headers: { Authorization: `Bearer ${options.token}`, Accept: "application/json" }
     });
@@ -8308,14 +8401,14 @@ async function importStrapi(options) {
   };
   const warnings = new Warnings();
   const { schema, types } = mapSchema4(
-    await get("/api/content-type-builder/content-types"),
-    await get("/api/content-type-builder/components"),
+    await get2("/api/content-type-builder/content-types"),
+    await get2("/api/content-type-builder/components"),
     warnings
   );
   let locales = [];
   let defaultLocale = "en";
   try {
-    const sourceLocales = arrayOf(await get("/api/i18n/locales")).filter(isRecord);
+    const sourceLocales = arrayOf(await get2("/api/i18n/locales")).filter(isRecord);
     locales = sourceLocales.flatMap(
       (locale) => typeof locale.code === "string" ? [{ code: locale.code, displayName: stringOf(locale.name) ?? locale.code, fallbacks: [] }] : []
     );
@@ -8393,7 +8486,7 @@ async function importStrapi(options) {
           });
           let body;
           try {
-            body = await get(`${type.path}?${query}`);
+            body = await get2(`${type.path}?${query}`);
           } catch (error) {
             if (singleton) break;
             throw error;
@@ -9800,6 +9893,106 @@ function untarGz(bytes) {
   return files;
 }
 
+// src/download.ts
+import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
+import zlib from "node:zlib";
+var DownloadError = class extends Error {
+  constructor(message, refused = false) {
+    super(message);
+    this.refused = refused;
+  }
+};
+var TIMEOUT_MS = 6e4;
+var MAX_REDIRECTS = 5;
+var systemResolver = (hostname) => lookup(hostname, { all: true, verbatim: true });
+var DECODERS = {
+  gzip: zlib.createGunzip,
+  "x-gzip": zlib.createGunzip,
+  deflate: zlib.createInflate,
+  br: zlib.createBrotliDecompress
+};
+function checkedUrl(text2, base, allowPrivate) {
+  if (!URL.canParse(text2, base)) throw new DownloadError(`"${text2}" isn't a URL`);
+  const url = new URL(text2, base);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new DownloadError(`${url.protocol} addresses aren't downloaded, only http and https`);
+  }
+  if (url.username || url.password) {
+    throw new DownloadError("the address has a user name or password in it");
+  }
+  const reason = allowPrivate ? void 0 : blockedHostReason(url.hostname);
+  if (reason) throw new DownloadError(reason, true);
+  return url;
+}
+function get(url, options, signal) {
+  const resolve4 = options.resolve ?? systemResolver;
+  const checkedLookup = (hostname, { all }, callback) => {
+    resolve4(hostname).then(
+      (answers) => {
+        const [first2] = answers;
+        const blocked = options.allowPrivate ? void 0 : answers.find(({ address }) => blockedHostReason(address));
+        if (blocked) {
+          const message = `${hostname} resolves to ${blocked.address}, a private address`;
+          callback(new DownloadError(message, true), "", 0);
+        } else if (!first2) callback(new DownloadError(`${hostname} has no address`), "", 0);
+        else if (all) callback(null, answers);
+        else callback(null, first2.address, first2.family);
+      },
+      (error) => callback(error, "", 0)
+    );
+  };
+  return new Promise((resolveResponse, reject) => {
+    (url.protocol === "https:" ? https : http).get(
+      url,
+      { lookup: checkedLookup, signal, headers: { "Accept-Encoding": "identity" } },
+      resolveResponse
+    ).on("error", reject);
+  });
+}
+async function readBody(response, maxBytes) {
+  const tooLarge = () => new DownloadError(`the file is over ${maxBytes / 1024 / 1024} MB`);
+  if (Number(response.headers["content-length"] ?? 0) > maxBytes) throw tooLarge();
+  const decoder2 = DECODERS[response.headers["content-encoding"]?.trim().toLowerCase() ?? ""]?.();
+  if (decoder2) response.on("error", (error) => decoder2.destroy(error));
+  const body = decoder2 ? response.pipe(decoder2) : response;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of body) {
+    size += chunk.byteLength;
+    if (size > maxBytes) throw tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+async function download(address, options) {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  try {
+    let url = checkedUrl(address, void 0, options.allowPrivate);
+    for (let redirects = 0; ; redirects++) {
+      const response = await get(url, options, signal);
+      try {
+        const status = response.statusCode ?? 0;
+        const { location } = response.headers;
+        if (status >= 300 && status < 400 && location) {
+          if (redirects === MAX_REDIRECTS) throw new DownloadError("too many redirects");
+          url = checkedUrl(location, url, options.allowPrivate);
+          continue;
+        }
+        if (status < 200 || status >= 300) throw new DownloadError(`the server answered ${status}`);
+        return await readBody(response, options.maxBytes ?? Number.POSITIVE_INFINITY);
+      } finally {
+        if (!response.complete) response.destroy();
+      }
+    }
+  } catch (error) {
+    if (error instanceof DownloadError) throw error;
+    if (signal.aborted) throw new DownloadError(`no answer within ${TIMEOUT_MS / 1e3} seconds`);
+    throw new DownloadError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 // src/transferApi.ts
 var fetchExportHeader = (remote) => call(remote, "/management/v1/export");
 async function pageThrough(remote, path, key, onPage) {
@@ -9855,7 +10048,8 @@ async function uploadAsset(remote, source, asset, bytes) {
         fileName: asset.fileName,
         alt: asset.alt,
         title: asset.title,
-        ...asset.focalPoint ? { focalPoint: asset.focalPoint } : {}
+        ...asset.focalPoint ? { focalPoint: asset.focalPoint } : {},
+        ...asset.visibility ? { visibility: asset.visibility } : {}
       }
     })
   });
@@ -9882,6 +10076,8 @@ Import options:
   --locale <from=to>     Import the bundle's locale <from> as <to> (repeatable)
   --batch <n>            Entries per request (default 25)
   --out <path>           With --from: write the converted bundle instead of importing
+  --allow-private-assets Also download asset files from this machine or a private network;
+                         without it, only from public addresses
   --source-url <url>     strapi, hygraph, payload: the source's server or Content API endpoint
   --source-token <t>     Its token (payload: the Authorization value, e.g. "users API-Key \u2026")
   --payload-config <f>   payload: the config's collections and globals as JSON
@@ -9898,20 +10094,40 @@ function remoteOf(values) {
   }
   return { url, token };
 }
-async function download(url) {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(6e4) });
-    return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
-  } catch {
-    return null;
-  }
+var MAX_ASSET_BYTES = 100 * 1024 * 1024;
+function assetDownloads(options) {
+  const failures = [];
+  let refused = false;
+  return {
+    /** The asset's file; null when it can't be had. */
+    async fetch(asset, url) {
+      try {
+        return await download(url, options);
+      } catch (error) {
+        if (!(error instanceof DownloadError)) throw error;
+        failures.push(`${asset.fileName}: ${error.message}`);
+        refused ||= error.refused;
+        return null;
+      }
+    },
+    report(log) {
+      for (const failure of failures.slice(0, 20)) log(`  ${failure}`);
+      if (failures.length > 20) log(`  \u2026 and ${failures.length - 20} more`);
+      if (refused) {
+        log(
+          "Asset files aren't downloaded from this machine or a private network. If you trust where this export comes from, run it again with --allow-private-assets."
+        );
+      }
+    }
+  };
 }
-async function embedAssetFiles(bundle, log) {
+async function embedAssetFiles(bundle, options, log) {
   await finalizeAssetFiles(bundle);
+  const downloads = assetDownloads(options);
   let missing = 0;
   for (const asset of bundle.assets) {
     if (asset.file || !asset.url) continue;
-    const bytes = await download(asset.url);
+    const bytes = await downloads.fetch(asset, asset.url);
     if (!bytes) {
       missing++;
       continue;
@@ -9921,6 +10137,7 @@ async function embedAssetFiles(bundle, log) {
   }
   if (missing > 0)
     log(`${missing} asset file(s) couldn't be downloaded; their URLs stay in the bundle.`);
+  downloads.report(log);
 }
 async function runExport(argv) {
   const { values } = parseArgs({
@@ -9967,7 +10184,9 @@ async function runExport(argv) {
     terms,
     files: {}
   };
-  if (!values["no-assets"]) await embedAssetFiles(bundle, (line) => console.log(line));
+  if (!values["no-assets"]) {
+    await embedAssetFiles(bundle, { allowPrivate: true }, (line) => console.log(line));
+  }
   await writeBundlePath(values.out, bundle);
   console.log(
     `Wrote ${entries.length} entries, ${assets.length} assets, ${terms.length} taxonomy terms and ${header.snapshot.models.length} models to ${values.out}.`
@@ -10095,6 +10314,7 @@ async function runImport(argv) {
       yes: { type: "boolean", default: false },
       locale: { type: "string", multiple: true, default: [] },
       batch: { type: "string", default: "25" },
+      "allow-private-assets": { type: "boolean", default: false },
       "source-url": { type: "string" },
       "source-token": { type: "string" },
       "source-locale": { type: "string" },
@@ -10105,6 +10325,10 @@ async function runImport(argv) {
     }
   });
   const log = (line) => console.log(line);
+  const downloadOptions = {
+    allowPrivate: values["allow-private-assets"],
+    maxBytes: MAX_ASSET_BYTES
+  };
   const [path] = positionals;
   let bundle;
   if (values.from) {
@@ -10121,7 +10345,7 @@ async function runImport(argv) {
     );
     for (const warning of result.warnings) log(`  ! ${warning}`);
     if (values.out) {
-      await embedAssetFiles(bundle, log);
+      await embedAssetFiles(bundle, downloadOptions, log);
       await writeBundlePath(values.out, bundle);
       log(`Wrote the bundle to ${values.out}.`);
       return 0;
@@ -10233,11 +10457,12 @@ ${TRANSFER_USAGE}`);
     );
     for (const [id, assetId] of Object.entries(found)) known.set(id, assetId);
   }
+  const downloads = assetDownloads(downloadOptions);
   let uploaded = 0;
   let failedAssets = 0;
   for (const asset of bundle.assets) {
     if (known.has(asset.id)) continue;
-    const bytes = (asset.file ? bundle.files[asset.file] : void 0) ?? (asset.url ? await download(asset.url) : null);
+    const bytes = (asset.file ? bundle.files[asset.file] : void 0) ?? (asset.url ? await downloads.fetch(asset, asset.url) : null);
     if (!bytes) {
       failedAssets++;
       continue;
@@ -10253,6 +10478,7 @@ ${TRANSFER_USAGE}`);
   log(
     `Assets: ${uploaded} uploaded, ${bundle.assets.length - uploaded - failedAssets} already there${failedAssets ? `, ${failedAssets} without a file` : ""}.`
   );
+  downloads.report(log);
   const segments = bundle.environment.segments ?? [];
   if (segments.length > 0 || bundle.environment.maxVariantsPerEntry !== void 0) {
     const counts = await importSegments(remote, {
@@ -10509,11 +10735,12 @@ var LISTEN_USAGE = `Local webhooks:
       narrow what's sent (default: every event and model); --webhook copies an existing
       webhook's filters and payload template, to try them locally. Verify requests with the
       signing secret it prints. Deliveries show in the Studio's delivery log. The token needs
-      settings:write. --convex-url (or $ZELTO_CONVEX_URL) overrides where it subscribes,
-      when the deployment's own URL isn't reachable from here.`;
+      settings:write and content:read, must read every stage, and can't follow a role limited
+      to some content. --convex-url (or $ZELTO_CONVEX_URL) overrides where it subscribes, when
+      the deployment's own URL isn't reachable from here.`;
 var HEARTBEAT_MS = 3e4;
 var STOP_TIMEOUT_MS = 3e3;
-var TIMEOUT_MS = 1e4;
+var TIMEOUT_MS2 = 1e4;
 var pendingRef = makeFunctionReference("webhookListeners:pending");
 var reportRef = makeFunctionReference("webhookListeners:report");
 var heartbeatRef = makeFunctionReference("webhookListeners:heartbeat");
@@ -10526,7 +10753,7 @@ async function forwardDelivery(forward, secret, delivery, fetchImpl = fetch) {
     const response = await fetchImpl(forward, {
       method: "POST",
       redirect: "manual",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(TIMEOUT_MS2),
       headers: {
         "Content-Type": "application/json",
         "User-Agent": "Zelto-Webhooks/1 (zelto listen)",
@@ -11192,6 +11419,7 @@ function humanizeUpperId(apiId) {
 }
 var sha256Hex2 = (value) => createHash2("sha256").update(value).digest("hex");
 var quote = (value) => JSON.stringify(value);
+var hasShortUrl = (webhook) => webhook.url === new URL(webhook.url).origin;
 function changedKeys(before, after) {
   const keys = /* @__PURE__ */ new Set([...Object.keys(before), ...Object.keys(after)]);
   return [...keys].filter((key) => !isDeepEqual(before[key] ?? null, after[key] ?? null));
@@ -11420,6 +11648,12 @@ function planSettings(options) {
       }
       matched.add(current.id);
       const { id: _id, secretSha256: _secret, ...before } = current;
+      if (hasShortUrl(current)) {
+        notes.push(
+          `webhook ${quote(input.name)}: the token sees only its URL's origin; give it settings:write to compare the rest`
+        );
+        if (new URL(desired.url).origin === current.url) before.url = desired.url;
+      }
       const keys = changedKeys(before, desired);
       if (secret !== void 0) keys.push(`secret (from $${input.secretEnv})`);
       if (keys.length > 0) {
@@ -11742,20 +11976,22 @@ function settingsToConfig(remote, snapshot) {
         } : {}
       })
     ),
-    webhooks: live.webhooks.map(
-      (webhook) => ({
-        id: webhook.id,
-        name: webhook.name,
-        url: webhook.url,
-        ...webhook.enabled ? {} : { enabled: false },
-        events: webhook.events.filter(
-          (event) => WEBHOOK_EVENTS.some((known) => known === event)
-        ),
-        ...webhook.modelIds.length > 0 ? { models: webhook.modelIds.map(modelApiId) } : {},
-        ...webhook.stages.length > 0 ? { stages: webhook.stages } : {},
-        ...webhook.includePayload ? { includePayload: true } : {}
-      })
-    ),
+    ...live.webhooks.some(hasShortUrl) ? {} : {
+      webhooks: live.webhooks.map(
+        (webhook) => ({
+          id: webhook.id,
+          name: webhook.name,
+          url: webhook.url,
+          ...webhook.enabled ? {} : { enabled: false },
+          events: webhook.events.filter(
+            (event) => WEBHOOK_EVENTS.some((known) => known === event)
+          ),
+          ...webhook.modelIds.length > 0 ? { models: webhook.modelIds.map(modelApiId) } : {},
+          ...webhook.stages.length > 0 ? { stages: webhook.stages } : {},
+          ...webhook.includePayload ? { includePayload: true } : {}
+        })
+      )
+    },
     workflows: live.workflows.map(
       (workflow) => ({
         id: workflow.id,
@@ -13092,10 +13328,12 @@ async function configCommand(command, argv) {
       return 1;
     }
     const settings = await settingsOrNull(remote);
+    const withoutWebhooks = settings?.settings.webhooks.some(hasShortUrl) ?? false;
+    const written = settings ? SETTINGS_KEYS.filter((key) => key !== "webhooks" || !withoutWebhooks) : [];
     const kept = existsSync3(configPath) ? await keptConfig(
       values.config,
       await readFile6(configPath, "utf8"),
-      /* @__PURE__ */ new Set(["models", "enumerations", "taxonomies", ...settings ? SETTINGS_KEYS : []])
+      /* @__PURE__ */ new Set(["models", "enumerations", "taxonomies", ...written])
     ) : void 0;
     await writeFile5(
       configPath,
@@ -13106,6 +13344,11 @@ async function configCommand(command, argv) {
     );
     if (!settings)
       console.log("The token can't read settings (settings:read), so they're left out.");
+    if (withoutWebhooks) {
+      console.log(
+        "The token can't see webhooks' full URLs (settings:write), so webhooks are left out."
+      );
+    }
     return 0;
   }
   const config = await loadConfig(configPath);
