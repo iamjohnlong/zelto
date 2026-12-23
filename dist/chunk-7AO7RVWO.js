@@ -5,7 +5,7 @@ import {
   isRecord,
   isText,
   matches
-} from "./chunk-LVEB367P.js";
+} from "./chunk-ATMVYMVU.js";
 
 // src/protocol.ts
 var PROTOCOL_VERSION = 1;
@@ -31,9 +31,10 @@ function isJsonValue(value, depth = 0) {
 }
 var isJsonObject = (value) => isRecord(value) && isJsonValue(value);
 var isTheme = (value) => value === "light" || value === "dark";
+var ENTRY_DATA_SCOPE = "content:read";
 var METHOD_SCOPES = {
   "field.setValue": "content:update",
-  "entry.getData": "content:read",
+  "entry.getData": ENTRY_DATA_SCOPE,
   "entry.setField": "content:update",
   "picker.entry": "content:read",
   "picker.asset": "assets:read"
@@ -187,7 +188,11 @@ function parseContext(value) {
     if (!isRecord(entry) || !(entry.id === null || matches(entry.id, ID_PATTERN)) || !matches(entry.modelApiId, API_ID_PATTERN) || !isJsonObject(entry.data)) {
       return null;
     }
-    context.entry = { id: entry.id, modelApiId: entry.modelApiId, data: entry.data };
+    context.entry = {
+      id: entry.id,
+      modelApiId: entry.modelApiId,
+      data: entry.data
+    };
   }
   if (value.selection !== void 0) {
     const selection = value.selection;
@@ -278,6 +283,7 @@ export {
   isJsonValue,
   isJsonObject,
   isTheme,
+  ENTRY_DATA_SCOPE,
   METHOD_SCOPES,
   parseParams,
   parseEvent,

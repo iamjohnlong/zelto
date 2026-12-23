@@ -41,8 +41,8 @@ var APP_SCOPE_INFO = {
     permission: "content:publish"
   },
   "assets:read": {
-    label: "Read assets",
-    description: "Choose assets in the asset picker and read them through the API.",
+    label: "Choose assets",
+    description: "Pick assets in the Studio's asset picker. Reading them through the API takes content:read.",
     permission: "content:read"
   },
   "schema:read": {

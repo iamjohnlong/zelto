@@ -28,7 +28,8 @@ export interface Host {
 export declare function frameTransport(frame: HTMLIFrameElement): Transport;
 /**
  * Serves one app frame. `context` is read at each handshake (a reloaded frame gets the current
- * one, under a new session).
+ * one, under a new session). The open entry's data only goes to an app whose scopes include
+ * `content:read`, at every location; a field's own value always goes to the app that edits it.
  */
 export declare function createHost(options: {
     transport: Transport;

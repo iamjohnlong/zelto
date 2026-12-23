@@ -20,7 +20,10 @@ export declare function createFieldState(sdk: AppSdk): {
     errors: Accessor<string[]>;
     disabled: Accessor<boolean>;
 };
-/** The open entry's data (API values by apiId), live as it's edited; empty elsewhere. */
+/**
+ * The open entry's data (API values by apiId), live as it's edited. Empty without an open entry
+ * or the `content:read` scope.
+ */
 export declare function createEntryData(sdk: AppSdk): Accessor<JsonObject>;
 /** The Studio's theme, to match it. */
 export declare function createTheme(sdk: AppSdk): Accessor<Theme>;

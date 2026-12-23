@@ -52,7 +52,10 @@ export interface AppContext {
     scopes: AppScope[];
     /** field and fieldCell. */
     field?: FieldContext;
-    /** The entry open in the editor (field, sidebar, entryAction), or a cell's row. */
+    /**
+     * The entry open in the editor (field, sidebar, entryAction), or a cell's row. `data` is
+     * empty without the `content:read` scope.
+     */
     entry?: {
         id: string | null;
         modelApiId: string;
@@ -197,6 +200,8 @@ export interface Events {
     };
 }
 export type EventName = keyof Events;
+/** The scope the open entry's data needs, in the context, in `entry.data` events and on request. */
+export declare const ENTRY_DATA_SCOPE: AppScope;
 /** The scope a method needs; methods not listed need none. */
 export declare const METHOD_SCOPES: Partial<Record<Method, AppScope>>;
 export interface AppError {

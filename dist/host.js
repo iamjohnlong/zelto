@@ -1,10 +1,11 @@
 import {
+  ENTRY_DATA_SCOPE,
   METHOD_SCOPES,
   hostEnvelope,
   parseAppMessage,
   parseParams
-} from "./chunk-TMMWMPGK.js";
-import "./chunk-LVEB367P.js";
+} from "./chunk-7AO7RVWO.js";
+import "./chunk-ATMVYMVU.js";
 
 // src/host.ts
 var HostError = class extends Error {
@@ -26,6 +27,10 @@ function frameTransport(frame) {
       return () => window.removeEventListener("message", onMessage);
     }
   };
+}
+function readable(context) {
+  if (!context.entry || context.scopes.includes(ENTRY_DATA_SCOPE)) return context;
+  return { ...context, entry: { ...context.entry, data: {} } };
 }
 function createHost(options) {
   const { transport, handlers } = options;
@@ -54,7 +59,7 @@ function createHost(options) {
     const message = parseAppMessage(data);
     if (!message) return;
     if (message.type === "ready") {
-      const context = { ...options.context(), session: crypto.randomUUID() };
+      const context = readable({ ...options.context(), session: crypto.randomUUID() });
       session = context.session;
       scopes = context.scopes;
       transport.post(hostEnvelope({ type: "init", nonce: message.nonce, context }));
@@ -79,6 +84,7 @@ function createHost(options) {
   });
   return {
     emit: (event, payload) => {
+      if (event === "entry.data" && !scopes.includes(ENTRY_DATA_SCOPE)) return;
       if (session) transport.post(hostEnvelope({ type: "event", session, event, payload }));
     },
     connected: () => session !== null,

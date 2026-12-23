@@ -44,8 +44,9 @@ export interface AppSdk {
     readonly entry: {
         readonly id: string | null;
         readonly modelApiId: string;
-        data(): JsonObject;
-        /** Fresh data from the editor. */
+        /** The entry's data, live as it's edited; undefined without the `content:read` scope. */
+        data(): JsonObject | undefined;
+        /** Fresh data from the editor; needs the `content:read` scope. */
         getData(): Promise<JsonObject>;
         /** Sets one field (by apiId); the editor saves the draft. */
         setField(field: string, value: JsonValue): Promise<void>;

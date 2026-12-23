@@ -1,5 +1,6 @@
 import {
   APP_SOURCE,
+  ENTRY_DATA_SCOPE,
   HOST_SOURCE,
   METHOD_SCOPES,
   PROTOCOL_VERSION,
@@ -14,10 +15,11 @@ import {
   parseHostMessage,
   parseParams,
   randomId
-} from "./chunk-TMMWMPGK.js";
-import "./chunk-LVEB367P.js";
+} from "./chunk-7AO7RVWO.js";
+import "./chunk-ATMVYMVU.js";
 export {
   APP_SOURCE,
+  ENTRY_DATA_SCOPE,
   HOST_SOURCE,
   METHOD_SCOPES,
   PROTOCOL_VERSION,

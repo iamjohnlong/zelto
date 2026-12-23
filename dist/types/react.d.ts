@@ -9,7 +9,10 @@ export declare function useFieldState(sdk: AppSdk | null): {
     errors: string[];
     disabled: boolean;
 };
-/** The open entry's data (API values by apiId), live as it's edited; empty elsewhere. */
+/**
+ * The open entry's data (API values by apiId), live as it's edited. Empty without an open entry
+ * or the `content:read` scope.
+ */
 export declare function useEntryData(sdk: AppSdk | null): JsonObject;
 /** The installation's config. */
 export declare function useConfig(sdk: AppSdk | null): JsonObject;

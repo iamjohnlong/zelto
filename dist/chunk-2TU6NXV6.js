@@ -1,9 +1,10 @@
 import {
+  ENTRY_DATA_SCOPE,
   appEnvelope,
   parseEvent,
   parseHostMessage,
   randomId
-} from "./chunk-TMMWMPGK.js";
+} from "./chunk-7AO7RVWO.js";
 
 // src/client.ts
 var AppRequestError = class extends Error {
@@ -50,7 +51,7 @@ function createAppClient(transport, context, options = {}) {
   const state = {
     locale: context.locale,
     theme: context.theme,
-    entryData: context.entry?.data ?? {}
+    entryData: context.scopes.includes(ENTRY_DATA_SCOPE) ? context.entry?.data : void 0
   };
   let session;
   const updates = {
@@ -114,13 +115,14 @@ function createAppClient(transport, context, options = {}) {
     return session;
   };
   const apiFetch = async (path, init = {}) => {
-    if (!path.startsWith("/") || path.startsWith("//")) {
+    const { url, token } = await apiSession();
+    const target = path.startsWith("/") && URL.canParse(path, url) ? new URL(path, url) : null;
+    if (target?.origin !== new URL(url).origin) {
       throw new AppRequestError({ code: "INVALID_REQUEST", message: "Pass a path, like /graphql" });
     }
-    const { url, token } = await apiSession();
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${token}`);
-    return await fetch(new URL(path, url), { ...init, headers });
+    return await fetch(target, { ...init, headers });
   };
   const sdk = {
     context,

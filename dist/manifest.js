@@ -8,7 +8,7 @@ import {
   locationUrl,
   parseConfig,
   parseManifest
-} from "./chunk-LVEB367P.js";
+} from "./chunk-ATMVYMVU.js";
 export {
   APP_CONFIG_TYPES,
   APP_LOCATION_INFO,

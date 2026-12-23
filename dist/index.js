@@ -3,9 +3,10 @@ import {
   connect,
   createAppClient,
   parentTransport
-} from "./chunk-RXBNUWZR.js";
+} from "./chunk-2TU6NXV6.js";
 import {
   APP_SOURCE,
+  ENTRY_DATA_SCOPE,
   HOST_SOURCE,
   METHOD_SCOPES,
   PROTOCOL_VERSION,
@@ -20,7 +21,7 @@ import {
   parseHostMessage,
   parseParams,
   randomId
-} from "./chunk-TMMWMPGK.js";
+} from "./chunk-7AO7RVWO.js";
 import {
   APP_CONFIG_TYPES,
   APP_LOCATION_INFO,
@@ -31,7 +32,7 @@ import {
   locationUrl,
   parseConfig,
   parseManifest
-} from "./chunk-LVEB367P.js";
+} from "./chunk-ATMVYMVU.js";
 export {
   APP_CONFIG_TYPES,
   APP_LOCATION_INFO,
@@ -40,6 +41,7 @@ export {
   APP_SCOPE_INFO,
   APP_SOURCE,
   AppRequestError,
+  ENTRY_DATA_SCOPE,
   HOST_SOURCE,
   METHOD_SCOPES,
   PROTOCOL_VERSION,
