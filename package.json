@@ -1,6 +1,6 @@
 {
   "name": "@zelto/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zelto's CLI: schema and settings as code, content migrations, environments, import and export, TypeScript types.",
   "license": "MIT",
   "repository": {

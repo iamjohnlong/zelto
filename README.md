@@ -7,14 +7,14 @@ The `zelto` command for [Zelto](https://github.com/iamjohnlong/zelto): the schem
 Install from Zelto's GitHub repository at a version tag, with `convex` beside it:
 
 ```sh
-pnpm add -D git+ssh://git@github.com/iamjohnlong/zelto.git#cli-v0.1.0 convex
+pnpm add -D git+ssh://git@github.com/iamjohnlong/zelto.git#cli-v0.3.0 convex
 pnpm exec zelto --help
 
-bun add -d git+ssh://git@github.com/iamjohnlong/zelto.git#cli-v0.1.0 convex
+bun add -d git+ssh://git@github.com/iamjohnlong/zelto.git#cli-v0.3.0 convex
 bun x zelto --help
 ```
 
-If the repository is public, `pnpm add -D github:iamjohnlong/zelto#cli-v0.1.0` works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md). pnpm asks you to approve esbuild's build script once (`pnpm approve-builds`); the CLI uses esbuild to load `zelto.config.ts`.
+If the repository is public, `pnpm add -D github:iamjohnlong/zelto#cli-v0.3.0` works too. Access to the private repository, upgrading and CI are in [Installing the packages](https://github.com/iamjohnlong/zelto/blob/main/docs/INSTALLING.md). pnpm asks you to approve esbuild's build script once (`pnpm approve-builds`); the CLI uses esbuild to load `zelto.config.ts`.
 
 `convex` is a peer dependency (`^1.51.1`), so the CLI uses your project's copy.
 
