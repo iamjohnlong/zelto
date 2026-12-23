@@ -14,6 +14,13 @@ export interface Release {
         status: string;
         error: string | null;
     }[];
+    /**
+     * How many items are in stages the token doesn't read, or on entries its role can't, and so
+     * aren't in `items`.
+     */
+    hidden: number;
+    /** Whether there are more items than one request looks at; `hidden` counts only those. */
+    truncated: boolean;
 }
 export interface ScheduledAction {
     id: string;
