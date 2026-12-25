@@ -201,7 +201,7 @@ export async function signedAssetUrl(
 ): Promise<string | null> {
   const secret = await signingSecret(ctx);
   if (!secret) return null;
-  const now = Math.floor((options.now ?? Date.now()) / 1000);
+  const now = (options.now ?? Date.now()) / 1000;
   const expires = Math.ceil((now + (options.ttlSeconds ?? signedUrlTtlSeconds())) / 60) * 60;
   const transform = options.transform ? encodeTransform(options.transform) : "";
   const sig = await hmac(secret, signedMessage(asset._id, expires, transform));

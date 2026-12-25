@@ -731,7 +731,8 @@ describe("private assets", () => {
   it("serves signed URLs until they expire, and refuses tampered ones", async () => {
     const { t, owner, assetId } = await privateSetup();
     await owner.mutation(api.assets.update, { assetId, visibility: "private" });
-    // The lifetime counts from the mutation's own clock, which is no earlier than `before`.
+    // Just past the start of a minute, where rounding the expiry up adds the least.
+    vi.setSystemTime(Math.ceil(Date.now() / 60_000) * 60_000 + 735);
     const before = Date.now();
     const { url, expiresAt } = await owner.mutation(api.assets.createSignedUrl, { assetId });
     const path = url.slice(url.indexOf("/assets/"));
