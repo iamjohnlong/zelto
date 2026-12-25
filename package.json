@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
-    "typecheck": "turbo run typecheck",
+    "typecheck": "turbo run typecheck --concurrency=3",
     "test": "turbo run test",
     "codegen": "turbo run codegen",
     "lint": "biome check . && node packages/backend/scripts/bundle-docs.mjs --check",

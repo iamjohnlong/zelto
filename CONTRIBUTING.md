@@ -30,6 +30,8 @@ A change to the Copilot (its tools, instructions or model handling) should also 
 
 While working on one package, its own checks are quicker: `pnpm --filter @zelto/core test`, `pnpm --filter @zelto/backend typecheck`, and so on.
 
+Backend test runs take turns, two at a time per machine, so terminals and agents working in parallel don't run it out of memory. A run that has to wait says so. For the same reason, `pnpm typecheck` checks three packages at a time instead of Turborepo's ten: on an 8 GB machine that takes about half as long.
+
 Add tests for behavior a user or API consumer would notice breaking. Backend tests sign up real users through Convex Auth (`packages/backend/test/setup.ts`), so permission checks are exercised as they run in production.
 
 ## Conventions

@@ -6,6 +6,10 @@ export default defineConfig({
   plugins: [wasmModule()],
   test: {
     environment: "edge-runtime",
+    // Two runs at a time on one machine, so agents testing in parallel don't swap it to a halt.
+    globalSetup: "./test/takeTurns.ts",
+    // Two runs of 4 fill 8 cores; one alone is as fast there as with the default, 7.
+    maxWorkers: 4,
     // The files run in parallel and many tests sign up with Argon2id or run the sandbox, so a
     // loaded machine pushes slow-but-correct tests past the 5 s default.
     testTimeout: 30_000,

@@ -6,7 +6,8 @@ import base from "./vitest.config";
  * since they need provider keys and take minutes.
  */
 export default mergeConfig(
-  base,
+  // Evals mostly wait on the model, so they don't take turns with the test runs.
+  { ...base, test: { ...base.test, globalSetup: [] } },
   defineConfig({
     test: {
       include: ["evals/**/*.eval.ts"],
